@@ -6,6 +6,7 @@ import os
 import re
 import time
 from dataclasses import dataclass, field
+from functools import lru_cache
 from uuid import uuid4
 
 import httpx
@@ -124,6 +125,7 @@ class UserVaultAuthority:
         self.issuer, self.caller, self.user_origin = issuer, caller, user_origin
         self.signer_factory, self.token_factory = signer_factory, token_factory
         self.transport, self.clock, self.wall_clock = transport, clock, wall_clock
+        self._last_verified_history = None
 
     def read(
         self,
@@ -329,23 +331,46 @@ class UserVaultAuthority:
             authenticated_start=value["registryStart"],
             **scope,
         )
-        registry = start.registry
-        prefixes = [registry] if prefix_cache is not None else None
-        signature_memo = RegistryCertificateMemo()
-        for bundle in later:
-            following = verify_registry(
-                bundle, previous=registry, signature_memo=signature_memo, **scope
+        # Reuse only the signed chain. The nonce-bound User response, current root
+        # transition, source digest, head and transaction fence are checked on every read.
+        history_key = hashlib.sha256(
+            canonical_json(
+                [
+                    lookup["ownerSubject"],
+                    lookup["vaultId"],
+                    value["rootKeyId"],
+                    value["rootJwk"],
+                    start.head(),
+                    value["registryHistory"],
+                ]
             )
-            if following.registry_sequence != registry.registry_sequence + 1:
+        ).digest()
+        cached = self._last_verified_history
+        if cached is not None and cached[0] == history_key:
+            prefixes = cached[1]
+            # Consecutive checkpoints have nondecreasing issue times.
+            if prefixes[-1].issued_at > now:
                 raise ContractError("registry_conflict")
-            registry = following
-            if prefixes is not None:
-                prefixes.append(registry)
-        result = PrivateRegistryCursor(registry, start.registry_epoch)
+        else:
+            verified = [start.registry]
+            signature_memo = RegistryCertificateMemo()
+            for bundle in later:
+                previous = verified[-1]
+                following = verify_registry(
+                    bundle, previous=previous, signature_memo=signature_memo, **scope
+                )
+                if following.registry_sequence != previous.registry_sequence + 1:
+                    raise ContractError("registry_conflict")
+                verified.append(following)
+            prefixes = tuple(verified)
+        result = PrivateRegistryCursor(prefixes[-1], start.registry_epoch)
         if result.head() != value["registry"]:
             raise ContractError("registry_conflict")
+        # One immutable entry per configured client. Concurrent replacements only
+        # cause another verification. Never retain the response or its source list.
+        self._last_verified_history = (history_key, prefixes)
         if prefix_cache is not None:
-            prefix_cache._remember(value["ownerSubject"], value, tuple(prefixes))
+            prefix_cache._remember(value["ownerSubject"], value, prefixes)
         return result
 
 
@@ -378,6 +403,11 @@ class ScopedUserVaults:
         return self.client.read(uid, selected_vault, fence, **options)
 
 
+@lru_cache(maxsize=1)
+def _user_authority(issuer, caller, user_origin):
+    return UserVaultAuthority(issuer=issuer, caller=caller, user_origin=user_origin)
+
+
 def scoped_user_vaults(store):
     if os.getenv("HUB_USER_VAULT_AUTHORITY_ENABLED") != "1":
         return ScopedUserVaults(store)
@@ -385,7 +415,7 @@ def scoped_user_vaults(store):
     return ScopedUserVaults(
         store,
         owner=owner,
-        client=UserVaultAuthority(
+        client=_user_authority(
             issuer=os.getenv("HUB_SERVICE_AUDIENCE", ""),
             caller=os.getenv("HUB_CATALOGUE_CALLER_EMAIL", ""),
             user_origin=os.getenv("HUB_USER_ORIGIN", ""),
