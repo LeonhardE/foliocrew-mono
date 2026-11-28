@@ -38,6 +38,7 @@ COLLECTIONS = frozenset(
     {
         HOLDS,
         OWNERSHIP,
+        "hub_subscription_trials",
         "hub_vaults",
         "hub_private_display_names",
         "hub_private_resource_writer_fences",
