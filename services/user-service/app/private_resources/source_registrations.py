@@ -7,9 +7,7 @@ from google.cloud import firestore
 from pydantic import ValidationError
 
 from folioview_shared.encrypted.authority import (
-    RegistryCertificateMemo,
     verify_control_command,
-    verify_registry,
 )
 from folioview_shared.encrypted.constants import CONTRACT_VERSION, MAX_RESOURCES, MAX_SAFE_INTEGER
 from folioview_shared.encrypted.crypto import _signed_parts, signing_input_fingerprint
@@ -29,7 +27,6 @@ from .authority_cutover import UserAuthorityCutover
 from .legacy_baselines import _sha
 from .recovery import COLLECTION as HEADS
 from .recovery import RecoveryHeads
-from .registry_pages import HISTORY_READ_BATCH_SIZE
 from .report_sources import HOLDINGS_FENCES, holdings_fence_key
 from .source_invalidations import SOURCE_INDEX
 
@@ -45,37 +42,17 @@ def current_registry(cutover, uid, vault, now, *, allow_deleted=False):
     scope = {key: evidence[key] for key in ("ownerSubject", "vaultId", "rootKeyId")}
     root = evidence["rootJwk"]
     target = evidence["registry"]
-    registry = start.registry
-    bundles = [evidence["firstBundle"]]
     current = start.head()
     if target["registryEpoch"] != start.registry_epoch or not (
         0 <= target["registrySequence"] - current["registrySequence"] <= _MAX_REGISTRY_EXTENSION
     ):
         raise ContractError("registry_conflict")
-    memo = RegistryCertificateMemo()
-    tail = target["registrySequence"]
-    for first in range(current["registrySequence"] + 1, tail + 1, HISTORY_READ_BATCH_SIZE):
-        sequences = range(first, min(tail + 1, first + HISTORY_READ_BATCH_SIZE))
-        entries = cutover.verifier.history._read(
-            scope, start.registry_epoch, list(sequences), memo=memo
-        )
-        for sequence, entry in zip(sequences, entries, strict=True):
-            registry = verify_registry(
-                entry["bundle"],
-                root_jwk=root,
-                pinned_root_key_id=scope["rootKeyId"],
-                owner_subject=scope["ownerSubject"],
-                vault_id=vault,
-                previous=registry,
-                now=now,
-                signature_memo=memo,
-            )
-            if registry.registry_sequence != sequence:
-                raise ContractError("registry_conflict")
-            bundles.append(entry["bundle"])
+    registry, later = cutover.verifier.history.successors(
+        scope, start, target["registrySequence"], root, now
+    )
     if PrivateRegistryCursor(registry, start.registry_epoch).head() != target:
         raise ContractError("registry_conflict")
-    return evidence, registry, bundles
+    return evidence, registry, [evidence["firstBundle"], *later]
 
 
 def _matches_current(head, sample):

@@ -1,10 +1,12 @@
 """Exercise the transferred registry head and immutable checkpoint write together."""
 
+import copy
 import unittest
 from unittest.mock import patch
 
 import test_registry_transition as fixture
 
+from app.private_resources import registry_pages
 from app.private_resources.authority_cutover import UserAuthorityCutover
 from app.private_resources.authority_views import PrivateAuthorityViews
 from app.private_resources.registry_updates import (
@@ -121,11 +123,37 @@ class RegistryUpdateTests(unittest.TestCase):
                 }
             )
         history = self.cutover.verifier.history
-        with patch.object(history, "_read", wraps=history._read) as read:
+        with (
+            patch.object(history, "_entries", wraps=history._entries) as read,
+            patch.object(
+                registry_pages, "verify_registry", wraps=registry_pages.verify_registry
+            ) as verify,
+        ):
             evidence, registry, verified = current_registry(
                 self.cutover, fixture.UID, fixture.VAULT, 1001
             )
+        self.assertEqual(verify.call_count, 13)
+        self.assertTrue(all(call.kwargs["previous"] is not None for call in verify.call_args_list))
         self.assertEqual(verified, bundles)
         self.assertEqual(evidence["registry"], receipt["registry"])
         self.assertEqual(registry.checkpoint_digest, receipt["registry"]["checkpointDigest"])
         self.assertEqual([len(call.args[2]) for call in read.call_args_list], [12, 1])
+
+    def test_corrupt_successor_fails_as_unavailable_without_exposing_a_partial_chain(self):
+        self.writer.update(fixture.UID, self.request)
+        history = self.cutover.verifier.history
+        entries = history._entries
+
+        def corrupted(*args):
+            rows = copy.deepcopy(entries(*args))
+            signature = rows[0]["bundle"]["checkpoint"]["signature"]
+            rows[0]["bundle"]["checkpoint"]["signature"] = (
+                "A" if signature[0] != "A" else "B"
+            ) + signature[1:]
+            return rows
+
+        with (
+            patch.object(history, "_entries", side_effect=corrupted),
+            self.assertRaisesRegex(ContractError, "authorization_unavailable"),
+        ):
+            current_registry(self.cutover, fixture.UID, fixture.VAULT, 1001)
