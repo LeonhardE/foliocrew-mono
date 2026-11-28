@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import os
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from urllib.parse import urlsplit
 
 from starlette.concurrency import run_in_threadpool
@@ -17,7 +17,14 @@ from folioview_shared.encrypted.errors import ContractError
 from folioview_shared.encrypted.jsonutil import strict_json_loads
 
 from .mcp_transport import failure, protocol_response
-from .native_origin import branded_native_request
+from .native_origin import TRIAL_QUERY, branded_native_request
+from .native_subscription_trial import (
+    OBSERVATION,
+    VERSIONS,
+    SubscriptionTrial,
+    known,
+    observe_principal,
+)
 from .native_transport import SCOPE
 from .native_transport_routes import get_native_transport as get_native_service
 
@@ -57,6 +64,7 @@ def create_native_server(oauth):
         async def verify_token(self, token):
             try:
                 p = await run_in_threadpool(oauth.authenticate, token)
+                observe_principal(p.connection_id)
                 return AccessToken(
                     token=token,
                     client_id=p.client_id,
@@ -231,6 +239,7 @@ def create_native_server(oauth):
 class NativeMCPBoundary:
     def __init__(self, factory=get_native_service):
         self.factory, self.application, self.issuer = factory, None, None
+        self.trial = None
 
     @asynccontextmanager
     async def lifespan(self):
@@ -244,12 +253,16 @@ class NativeMCPBoundary:
             # Misconfiguration cannot make health depend on Firebase/ADC.
             yield
             return
-        async with server.session_manager.run():
+        async with AsyncExitStack() as stack:
+            await stack.enter_async_context(server.session_manager.run())
             self.application, self.issuer = application, oauth.config.base.issuer
+            self.trial = SubscriptionTrial.from_environment(self.issuer, oauth.store)
+            if self.trial is not None:
+                await stack.enter_async_context(self.trial.lifespan())
             try:
                 yield
             finally:
-                self.application, self.issuer = None, None
+                self.application, self.issuer, self.trial = None, None, None
 
     async def __call__(self, scope, receive, send):
         async def reject(code, status):
@@ -282,16 +295,24 @@ class NativeMCPBoundary:
         ):
             await reject("invalid_origin", 403)
             return
-        if scope.get("query_string") or any(
+        query = scope.get("query_string", b"")
+        trial = self.trial if query == TRIAL_QUERY and branded_native_request() else None
+        if (query and trial is None) or any(
             h in headers for h in (b"x-folioview-delegation", b"x-serverless-authorization")
         ):
             await reject("malformed_request", 400)
             return
         auth = headers.get(b"authorization", [])
+        if trial is not None and (len(auth) != 1 or not trial.accepts(auth[0])):
+            await reject("invalid_trial", 403)
+            return
         if len(auth) != 1 or not auth[0].startswith("Bearer ") or auth[0].count(" ") != 1:
             await reject("invalid_token", 401)
             return
-        # JSON response mode has no SSE listener, DELETE session or legacy endpoint.
+        if trial is not None and scope["method"] in {"GET", "DELETE"}:
+            await trial.legacy_transport(scope, receive, send)
+            return
+        # The ordinary bootstrap has no SSE listener or DELETE session.
         if scope["method"] != "POST":
             await reject("method_not_allowed", 405)
             return
@@ -333,7 +354,7 @@ class NativeMCPBoundary:
             await reject("malformed_request", 400)
             return
         try:
-            strict_json_loads(bytes(body), max_bytes=MAX_HTTP_WRITE_BYTES)
+            payload = strict_json_loads(bytes(body), max_bytes=MAX_HTTP_WRITE_BYTES)
         except ContractError:
             await reject("malformed_request", 400)
             return
@@ -345,6 +366,11 @@ class NativeMCPBoundary:
                 delivered = True
                 return {"type": "http.request", "body": bytes(body), "more_body": False}
             return await receive()
+
+        child = {**scope, "root_path": scope.get("root_path", "") + "/mcp"}
+        if trial is not None:
+            await trial.serve(child, replay, send, payload)
+            return
 
         response_start, response_body, overflow = None, bytearray(), False
 
@@ -380,8 +406,35 @@ class NativeMCPBoundary:
                         await send(response_start)
                         await send({"type": "http.response.body", "body": outgoing})
 
-        child = {**scope, "root_path": scope.get("root_path", "") + "/mcp"}
-        await self.application(child, replay, no_store)
+        if self.trial is not None and self.trial.active() and self.trial.observed:
+            method, version = self.trial.metadata(scope, payload)
+            entry = {"expected": self.trial.observed, "matched": False}
+            tag = OBSERVATION.set(entry)
+            try:
+                await self.application(child, replay, no_store)
+                if entry["matched"]:
+                    selected = "other"
+                    if method == "initialize" and response_body and not overflow:
+                        try:
+                            response = strict_json_loads(
+                                bytes(response_body), max_bytes=MAX_READ_BYTES
+                            )
+                            result = response.get("result") if isinstance(response, dict) else None
+                            if isinstance(result, dict):
+                                selected = known(result.get("protocolVersion"), VERSIONS)
+                        except ContractError:
+                            pass
+                    logging.getLogger("uvicorn.error.hub_subscription_trial").info(
+                        "Native trial observation method=%s requested=%s negotiated=%s status=%s",
+                        method,
+                        version,
+                        selected,
+                        response_start["status"] if response_start else 0,
+                    )
+            finally:
+                OBSERVATION.reset(tag)
+        else:
+            await self.application(child, replay, no_store)
 
 
 def install_native_mcp(app, *, factory=get_native_service, branded_factory=None):

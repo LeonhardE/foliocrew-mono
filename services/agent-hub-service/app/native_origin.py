@@ -20,6 +20,7 @@ from .oauth_config import OAuthConfig
 BRAND_ORIGIN = "https://mcp.foliocrew.app"
 BRAND_RESOURCE = BRAND_ORIGIN + "/mcp/v3"
 BRAND_HOST = b"mcp.foliocrew.app"
+TRIAL_QUERY = b"trial=resource-subscriptions"
 PROOF_HEADER = b"x-foliocrew-agent-edge-proof"
 PROOF_VERSION = "foliocrew.agent-edge-origin.v1"
 PROOF = re.compile(rb"([1-9][0-9]{9})\.([A-Za-z0-9_-]{86})")
@@ -77,7 +78,9 @@ def native_oauth_configuration(*, branded=None):
     ), primary.issuer
 
 
-def _allowed(method, path):
+def _allowed(method, path, query=b""):
+    if path == "/mcp/v3" and query == TRIAL_QUERY and method in {"GET", "DELETE"}:
+        return True
     if method == "GET":
         return path in GET_PATHS or GET_ASSET.fullmatch(path) is not None
     return method == "POST" and (
@@ -154,7 +157,7 @@ class AgentEdgeIngress:
                 scope, receive, send
             )
             return
-        if not _allowed(scope["method"], scope["path"]):
+        if not _allowed(scope["method"], scope["path"], scope["query_string"]):
             await Response(status_code=404, headers={"Cache-Control": "no-store"})(
                 scope, receive, send
             )
