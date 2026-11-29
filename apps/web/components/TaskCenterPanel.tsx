@@ -204,6 +204,9 @@ export function TaskCenterView({
   }, [resultsFocusKey]);
   const busy = model.busy || center.busy || localBusy,
     writable = model.canWrite && !model.historical && selected?.status !== "archived";
+  const recoveryOperations = model.pendingOperations.filter(
+    (operation) => !model.busy || operation.operationId !== model.pending?.operationId,
+  );
   const canStartRun = Boolean(
     center.runState === "ready" &&
     record &&
@@ -743,6 +746,7 @@ export function TaskCenterView({
           {t("manualProcessing")}
         </div>
       ) : (
+        !center.busy &&
         center.pending && (
           <div className={styles.notice} role="status">
             <span>
@@ -768,10 +772,10 @@ export function TaskCenterView({
           </div>
         )
       )}
-      {model.pendingOperations.length > 0 && (
+      {recoveryOperations.length > 0 && (
         <div className={styles.notice}>
           <span>{t("unknownSave")}</span>
-          {model.pendingOperations.map((p) => (
+          {recoveryOperations.map((p) => (
             <button
               key={p.operationId}
               disabled={busy}
@@ -780,7 +784,7 @@ export function TaskCenterView({
               {t("checkSave")}
             </button>
           ))}
-          {model.pending && (
+          {recoveryOperations.some((p) => p.operationId === model.pending?.operationId) && (
             <button disabled={busy} onClick={() => void model.resendPending()}>
               {t("retryOriginal")}
             </button>
