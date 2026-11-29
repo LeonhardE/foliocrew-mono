@@ -951,6 +951,8 @@ export function useTaskCenter(
   const recordFailed = current?.detailFailure === selectedKey;
   useEffect(() => {
     if (!active || !scope || !task || (!record && !recordFailed)) return;
+    // A returning visit can still see the old record in the render that starts its refresh.
+    if (reads.current.has(task)) return;
     const control = new AbortController();
     const generation = generations.current.get(task);
     if (recordFailed && generation && failedControls.current === generation) {
