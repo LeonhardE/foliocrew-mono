@@ -289,3 +289,9 @@ or PR-merge approval is not that confirmation. Do not add warming or a runner.
 Verify same-image Ready100 and all six identity/capacity/fee boundaries afterward.
 Rollback needs a fresh complete reviewed plan setting only these two gates false;
 it cannot erase signed operations, outstanding intents or retained receipts.
+
+### ChatGPT Work delivery
+
+Provision a 32-byte random key as base64 in the same project's `chatgpt-work-callback` secret and grant the Hub runtime access to that secret alone. Set `chatgpt_work_key_version` to its numeric version to test immediate notifications. Set `chatgpt_work_scheduler_enabled` to true for recurring schedules and automatic retries. Keep that version available to decrypt existing subscriptions. The dispatch service account has no database or secret roles. Cloud Scheduler authenticates to the precise internal dispatch URL once per minute. An empty queue incurs one indexed read and no provider request.
+
+Release the matching API image and promote the new environment and secret reference on its revision before starting the schedule. Verify manual and scheduled original-task receipts separately in ChatGPT Work. For rollback, pause the Work schedule and disable the event flag on the Hub revision.

@@ -531,3 +531,52 @@ run "private_authority_requires_exact_peers" {
   variables { private_authority_owner = sha256("synthetic-owner") }
   expect_failures = [var.private_authority_owner]
 }
+
+run "work_events_omitted_by_default" {
+  command = plan
+  assert {
+    condition = length(google_cloud_scheduler_job.chatgpt_work) == 0 && length(google_service_account.work_dispatch) == 0 && !contains(
+      keys(output.creation_configuration.environment), "HUB_CHATGPT_WORK_EVENTS_ENABLED"
+    )
+    error_message = "The default must omit Work scheduling and event discovery."
+  }
+}
+
+run "work_events_can_send_manual_without_clock" {
+  command = plan
+  variables { chatgpt_work_key_version = "1" }
+  assert {
+    condition = (
+      output.creation_configuration.environment.HUB_CHATGPT_WORK_EVENTS_ENABLED == "1" &&
+      !contains(keys(output.creation_configuration.environment), "HUB_WORK_SCHEDULER_EMAIL") &&
+      length(google_cloud_scheduler_job.chatgpt_work) == 0 && length(google_service_account.work_dispatch) == 0
+    )
+    error_message = "Manual event setup must not start a recurring job."
+  }
+}
+
+run "work_events_dispatch_uses_specific_oidc_audience" {
+  command = plan
+  variables {
+    chatgpt_work_key_version       = "1"
+    chatgpt_work_scheduler_enabled = true
+  }
+  override_resource {
+    target = google_service_account.work_dispatch[0]
+    values = {
+      email     = "fa-hub-work-dispatch@example-project-1234.iam.gserviceaccount.com"
+      unique_id = "123456789012345678901"
+    }
+  }
+  assert {
+    condition = (
+      google_cloud_scheduler_job.chatgpt_work[0].schedule == "* * * * *" &&
+      google_cloud_scheduler_job.chatgpt_work[0].http_target[0].oidc_token[0].audience == "https://hub.example.invalid/internal/v2/chatgpt-work/dispatch" &&
+      google_cloud_scheduler_job.chatgpt_work[0].http_target[0].uri == google_cloud_scheduler_job.chatgpt_work[0].http_target[0].oidc_token[0].audience &&
+      output.creation_configuration.environment.HUB_CHATGPT_WORK_EVENTS_ENABLED == "1" &&
+      local.work_secret_environment.HUB_WORK_CALLBACK_KEY.version == "1" &&
+      length(google_cloud_scheduler_job.task_retention) == 0
+    )
+    error_message = "The Work tick must use its own authenticated route, audience and versioned secret."
+  }
+}

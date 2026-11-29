@@ -25,6 +25,8 @@ FIELDS = {
     "native_edge_public_key",
     "prefer_branded_workspace",
     "task_retention_image",
+    "chatgpt_work_key_version",
+    "chatgpt_work_scheduler_enabled",
     "task_retention_schedule_enabled",
     *FLAGS,
 }
@@ -139,6 +141,13 @@ def validate_full_input(value):
         value.get("bootstrap_image") in (None, deployment["creation_image"]),
         "conflicting_creation_image",
     )
+    version = value.get("chatgpt_work_key_version", "")
+    require(
+        type(version) is str and (not version or re.fullmatch(r"[1-9][0-9]*", version)),
+        "invalid_work_key_version",
+    )
+    scheduled = value.get("chatgpt_work_scheduler_enabled", False)
+    require(type(scheduled) is bool and (not scheduled or version), "invalid_work_schedule")
     retention = value.get("task_retention_image", "")
     repository = (
         f"{deployment['region']}-docker.pkg.dev/{deployment['project_id']}/"
