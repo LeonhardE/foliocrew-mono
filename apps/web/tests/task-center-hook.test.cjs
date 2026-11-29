@@ -1223,6 +1223,35 @@ test("one verified control read serves state and history, with explicit legacy a
   }
 });
 
+test("returning to an expired task reads history from the refreshed controls once", async (t) => {
+  const { controls } = require("./task-overview-fixtures.cjs");
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const task = meta("task_A", { vaultId: "vault_A" });
+  const h = harness({
+    initial: task,
+    bodyReady: true,
+    transport: (path) => {
+      if (path.endsWith("/detail/query")) return Response.json(controls("task_A"));
+    },
+  });
+  try {
+    assert.equal((await h.ready()).runState, "ready");
+    h.select(null);
+    await h.ready();
+    now += 16_000;
+    h.calls.length = 0;
+    h.select(task);
+    assert.equal((await h.ready()).runState, "ready");
+    assert.deepEqual(
+      h.calls.filter((c) => c.path.includes("/tasks/")).map((c) => c.path.split("/").at(-1)),
+      ["query"],
+    );
+  } finally {
+    h.close();
+  }
+});
+
 test("returning to a selected task ignores an older unfinished control read and can finish the new visit", async () => {
   const { controls } = require("./task-overview-fixtures.cjs");
   const queues = [];
