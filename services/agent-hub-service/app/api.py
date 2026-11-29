@@ -454,6 +454,10 @@ def require_fence_caller(
     request: Request,
     verifier: Annotated[GoogleCallerVerifier, Depends(get_fence_verifier)],
 ):
+    return verify_workload(request, verifier)
+
+
+def verify_workload(request, verifier):
     _invoke(lambda: transport(request))
     # Only a full signed Authorization token is accepted. Cloud Run may strip
     # X-Serverless-Authorization signatures; that header is never proof here.
@@ -476,6 +480,42 @@ def require_fence_caller(
         raise HTTPException(403, {"code": "insufficient_scope"}) from None
     except IdentityVerificationUnavailable:
         raise HTTPException(503, {"code": "authorization_unavailable"}) from None
+
+
+@lru_cache(maxsize=2)
+def work_verifier(base, subject, email):
+    return GoogleCallerVerifier(
+        origin(base) + "/internal/v2/chatgpt-work/dispatch", {subject: email}
+    )
+
+
+def require_work_scheduler(request: Request):
+    from .work_events import configured
+
+    if not configured():
+        raise HTTPException(404, {"code": "not_found"})
+    try:
+        verifier = work_verifier(
+            os.environ["HUB_SERVICE_AUDIENCE"],
+            os.environ["HUB_WORK_SCHEDULER_SUBJECT"],
+            os.environ["HUB_WORK_SCHEDULER_EMAIL"],
+        )
+    except (KeyError, ValueError, ContractError):
+        raise HTTPException(503, {"code": "authorization_unavailable"}) from None
+    return verify_workload(request, verifier)
+
+
+@internal_router.post("/chatgpt-work/dispatch")
+async def dispatch_work(
+    request: Request, caller: Annotated[object, Depends(require_work_scheduler)]
+):
+    from .work_dispatch import drain
+
+    await body(request, {"contractVersion"}, max_bytes=128)
+    result = await run_in_threadpool(drain, get_store())
+    if result["failed"]:
+        raise HTTPException(503, {"code": "authorization_unavailable"})
+    return result
 
 
 @internal_router.post("/source-fences")

@@ -1,6 +1,7 @@
 """Bootstrap-only MCP v3; financial APIs remain current Agent PoP endpoints."""
 
 import asyncio
+import json
 import logging
 import os
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -16,6 +17,7 @@ from folioview_shared.encrypted.constants import (
 from folioview_shared.encrypted.errors import ContractError
 from folioview_shared.encrypted.jsonutil import strict_json_loads
 
+from . import work_events
 from .mcp_transport import failure, protocol_response
 from .native_origin import TRIAL_QUERY, branded_native_request
 from .native_subscription_trial import (
@@ -65,6 +67,9 @@ def create_native_server(oauth):
             try:
                 p = await run_in_threadpool(oauth.authenticate, token)
                 observe_principal(p.connection_id)
+                discovery = work_events.DISCOVERY.get()
+                if discovery is not None:
+                    discovery["enabled"] = work_events.enabled_for(oauth, p.client_id)
                 return AccessToken(
                     token=token,
                     client_id=p.client_id,
@@ -217,6 +222,7 @@ def create_native_server(oauth):
             required_scopes=[SCOPE],
             validate_token_resource=True,
         ),
+        extensions=[work_events.sdk_extension(oauth)] if work_events.configured() else [],
         subscriptions=False,
         log_level="CRITICAL",
     )
@@ -395,6 +401,13 @@ class NativeMCPBoundary:
                     else:
                         try:
                             outgoing = protocol_response(response_body)
+                            discovery = work_events.DISCOVERY.get()
+                            if discovery and discovery.get("enabled") and outgoing:
+                                message = json.loads(outgoing)
+                                caps = message.get("result", {}).get("capabilities")
+                                if isinstance(caps, dict):
+                                    caps["events"] = {}
+                                    outgoing = json.dumps(message, separators=(",", ":")).encode()
                         except ContractError:
                             await reject("authorization_unavailable", 503)
                             return
@@ -405,6 +418,18 @@ class NativeMCPBoundary:
                         ] + [(b"content-length", str(len(outgoing)).encode())]
                         await send(response_start)
                         await send({"type": "http.response.body", "body": outgoing})
+
+        if (
+            work_events.configured()
+            and isinstance(payload, dict)
+            and payload.get("method") in {"initialize", "server/discover"}
+        ):
+            tag = work_events.DISCOVERY.set({})
+            try:
+                await self.application(child, replay, no_store)
+            finally:
+                work_events.DISCOVERY.reset(tag)
+            return
 
         if self.trial is not None and self.trial.active() and self.trial.observed:
             method, version = self.trial.metadata(scope, payload)

@@ -67,6 +67,7 @@ class NativeCredentialService:
     def inspect(self, token):
         p, conn, state = self._context(token)
         from .agent_client_assets import client_metadata
+        from .work_events import EVENT, configured
 
         lease = state["lease"]
         return {
@@ -91,6 +92,14 @@ class NativeCredentialService:
                 "Never print private keys, upload credentials, or silently replace active keys. "
                 "Use the reviewed local client for PoP requests, local ciphertext decryption "
                 "and Owner-encrypted reports. Native OAuth is bootstrap only."
+                + (
+                    f" During initial ChatGPT Work setup ask the user to confirm one subscription "
+                    f"to {EVENT}. Use that same subscription for all authorized tasks. "
+                    "For each event use the private client on this host to execute only the "
+                    "original task and trigger, submit to that run and verify the receipt."
+                    if configured() and conn["provider"] == "chatgpt"
+                    else ""
+                )
             ),
         }
 

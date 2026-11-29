@@ -39,6 +39,8 @@ COLLECTIONS = frozenset(
         HOLDS,
         OWNERSHIP,
         "hub_subscription_trials",
+        "hub_work_subscriptions",
+        "hub_work_dispatch",
         "hub_vaults",
         "hub_private_display_names",
         "hub_private_resource_writer_fences",
@@ -430,6 +432,16 @@ class SQLiteHubStore:
     def connect(self):
         return sqlite3.connect(self.path, timeout=4, isolation_level=None)
 
+    def due_work(self, now):
+        with closing(self.connect()) as connection:
+            rows = connection.execute(
+                "SELECT path FROM hub_documents WHERE path LIKE 'hub_work_dispatch/%' "
+                "AND json_extract(body,'$.dueAt') <= ? "
+                "ORDER BY json_extract(body,'$.dueAt'),path LIMIT 32",
+                (now,),
+            )
+            return [r[0] for r in rows]
+
     def deleted_source_candidates(self, *, after):
         with closing(self.connect()) as connection:
             records = connection.execute(
@@ -606,6 +618,18 @@ class FirestoreHubStore:
         self.client = (
             client if client is not None else firestore.Client(project=project, database=database)
         )
+
+    def due_work(self, now):
+        from google.cloud.firestore_v1.base_query import FieldFilter
+
+        query = (
+            self.client.collection("hub_work_dispatch")
+            .where(filter=FieldFilter("dueAt", "<=", now))
+            .order_by("dueAt")
+            .limit(32)
+            .select([])
+        )
+        return [r.reference.path for r in query.stream(timeout=12, retry=None)]
 
     def deleted_source_candidates(self, *, after):
         from google.cloud.firestore_v1.base_query import FieldFilter

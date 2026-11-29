@@ -240,6 +240,70 @@ class ProviderConnectionService(AgentCredentialService):
             )
         return sorted(records, key=lambda r: r["reference"]["connectionId"]), sorted(blockers)
 
+    def work_subscription(self, uid, vault):
+        from . import work_events
+        from .persistent_agents import require_managed_credential
+
+        identifier(vault)
+        owner = owner_key(uid)
+        scope = self.user_vaults.read(uid, vault)
+
+        def read(unit):
+            now = self.now()
+            if scope is None:
+                require_legacy_archive_reader(unit, owner)
+                _current(unit, owner, now, vault)
+            else:
+                scope.require_current(unit, now)
+            status = {
+                "contractVersion": CONTRACT_VERSION,
+                "state": "unavailable",
+                "connectionId": None,
+            }
+            if not work_events.configured():
+                return status
+            slot = stored_slot(unit, owner, vault, "chatgpt")
+            ref = slot and slot["slot"]["currentCredential"]
+            if not ref:
+                return status
+            cid = ref["connectionId"]
+            conn = unit.get(document_path("hub_oauth_connections", owner, cid))
+            if (
+                not conn
+                or conn.get("vaultId") != vault
+                or conn.get("provider") != "chatgpt"
+                or conn.get("status") != "active"
+                or conn.get("transportStatus") != "active"
+                or conn.get("expiresAt", 0) <= now
+                or (
+                    scope
+                    and conn.get(USER_AUTHORITY_TRANSITION)
+                    != scope.writer_fence["transitionFingerprint"]
+                )
+            ):
+                return status
+            identity = stored_identity(unit, owner, vault, cid)
+            if not identity or not identity.get("credentialLease"):
+                return status
+            try:
+                require_managed_credential(identity, now=now, connection=conn)
+                require_provider_current(unit, owner, vault, cid, conn, identity, now)
+            except ContractError:
+                return status
+            route = unit.get(work_events.route_path(owner, vault, cid))
+            ready = (
+                route
+                and route["authorizationId"] == conn["authorizationId"]
+                and route["expiresAt"] > now
+            )
+            return {
+                **status,
+                "connectionId": cid,
+                "state": "ready" if ready else "needs_subscription",
+            }
+
+        return self.store.transact(read)
+
     def state(self, uid, vault, provider):
         owner = owner_key(uid)
         provider_slot_id(owner, provider)
@@ -659,6 +723,10 @@ class ProviderConnectionService(AgentCredentialService):
                 ):
                     continue
                 old = linked_connection(unit, owner, vault, old_connection)
+                if provider == "chatgpt":
+                    from .work_events import route_path
+
+                    unit.delete(route_path(owner, vault, old_connection))
                 unit.put(
                     document_path("hub_oauth_connections", owner, old_connection),
                     {**old, "status": "revoked", "providerSlotId": marker},
