@@ -1741,7 +1741,7 @@
     },
     "abandonSave": "取消未提交的保存",
     "unsavedLink": "请先保存或放弃当前编辑，再打开所选任务。",
-    "lastRun": "上次运行：{state}",
+    "lastRun": "上次手动运行：{state}",
     "unreadAtLeast": "至少 {count} 份未读结果",
     "workStatus": {
       "ready": "ChatGPT Work 已订阅任务通知。",

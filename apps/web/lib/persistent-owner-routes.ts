@@ -60,7 +60,10 @@ export function persistentOwnerRoute(path: string, method: string): PersistentOw
       operation: true,
       responseStatus: 201,
     };
-  if (method === "POST" && match(`/api/v2/persistent-content/${ID}/connections/${ID}/publications`))
+  if (
+    method === "POST" &&
+    match(`/api/v2/persistent-content/${ID}/connections/${ID}/(?:resource-)?publications`)
+  )
     return { kind: "persistent-publication", max: 540672, operation: true, responseStatus: 201 };
   if (method === "PATCH" && match(`/api/v2/persistent-results/${ID}/${ID}/state`))
     return { kind: "control", max: 24576, operation: true, author: true, responseStatus: 200 };

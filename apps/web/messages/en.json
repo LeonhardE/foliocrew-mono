@@ -1741,7 +1741,7 @@
     },
     "abandonSave": "Cancel unsubmitted save",
     "unsavedLink": "Save or discard the current edits to open the linked task.",
-    "lastRun": "Last request: {state}",
+    "lastRun": "Last manual run: {state}",
     "unreadAtLeast": "At least {count} unread results",
     "workStatus": {
       "ready": "ChatGPT Work is subscribed to task notifications.",

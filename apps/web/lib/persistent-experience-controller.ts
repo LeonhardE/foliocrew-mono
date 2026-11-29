@@ -214,13 +214,15 @@ export class PersistentExperienceController {
           fail("version_conflict");
         }
       }
+      const publicationRoute =
+        publication && packet.context?.ref ? "resource-publications" : "publications";
       const path =
         credential && packet.providerActivation
           ? `/api/v3/provider-connections/${v.vaultId}/${packet.providerActivation.provider}/commands`
           : credential
             ? `/api/v3/agent-credentials/${v.vaultId}/${connection.connectionId}/approvals`
             : publication
-              ? `/api/v2/persistent-content/${v.vaultId}/connections/${connection.connectionId}/publications`
+              ? `/api/v2/persistent-content/${v.vaultId}/connections/${connection.connectionId}/${publicationRoute}`
               : base +
                 (
                   {

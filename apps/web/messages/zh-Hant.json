@@ -1741,7 +1741,7 @@
     },
     "abandonSave": "取消未提交的儲存",
     "unsavedLink": "請先儲存或放棄當前編輯，再開啟所選任務。",
-    "lastRun": "上次執行：{state}",
+    "lastRun": "上次手動執行：{state}",
     "unreadAtLeast": "至少 {count} 份未讀結果",
     "workStatus": {
       "ready": "ChatGPT Work 已訂閱任務通知。",
