@@ -74,6 +74,19 @@ def stored_publication(unit, owner, vault, operation):
     return row
 
 
+def historical_receipt(saved):
+    return {
+        **saved["receipt"],
+        "envelope": strict_json_loads(saved["carrierJson"], max_bytes=524288),
+    }
+
+
+def resource_meaning(context):
+    # Transport details may change when an owner independently seals the same source again.
+    transport = {"issuedAt", "registrySequence", "checkpointDigest", "keyEpoch", "recipients"}
+    return {key: value for key, value in context.items() if key not in transport}
+
+
 def authority_head(unit, owner, vault, task):
     # Transaction-local read snapshot only; never a cross-request authority cache.
     cache = getattr(unit, "_persistent_authority_heads", None)
@@ -226,10 +239,7 @@ class PersistentPublicationService(ResourceConsentService):
             ref = saved["context"].get("ref")
             if ref is not None and _state(unit, owner, ref)["state"] == "deleted":
                 raise ContractError("not_found")
-            return {
-                **saved["receipt"],
-                "envelope": strict_json_loads(saved["carrierJson"], max_bytes=524288),
-            }
+            return historical_receipt(saved)
 
         return self.store.transact(read)
 
@@ -245,12 +255,14 @@ class PersistentPublicationService(ResourceConsentService):
 
         return self.store.transact(read)
 
-    def publish(self, uid, vault, connection, carrier, operation):
+    def publish(self, uid, vault, connection, carrier, operation, *, resolve_resource=False):
         for value in (vault, connection):
             identifier(value)
         validate_schema("OperationIdentifier", operation)
         carrier, context = inspect_persistent_carrier(carrier)
         if context["stableOperationId"] != operation or context["objectType"] == "result_revision":
+            raise ContractError("recipient_binding_mismatch")
+        if resolve_resource and context["objectType"] not in KINDS.values():
             raise ContractError("recipient_binding_mismatch")
         fingerprint = signing_input_fingerprint(carrier["proof"])
 
@@ -263,10 +275,15 @@ class PersistentPublicationService(ResourceConsentService):
             ref = saved["context"].get("ref")
             if ref is not None and _state(unit, owner, ref)["state"] == "deleted":
                 raise ContractError("not_found")
-            if (
-                saved["fingerprint"] != fingerprint
-                or saved["context"]["connectionId"] != connection
-            ):
+            if saved["context"]["connectionId"] != connection:
+                raise ContractError("idempotency_conflict")
+            if saved["fingerprint"] != fingerprint:
+                # Resolution is a scoped owner history read. Only the stored signed envelope
+                # is returned, and it never changes a source head or grants execution rights.
+                if resolve_resource and resource_meaning(saved["context"]) == resource_meaning(
+                    context
+                ):
+                    return historical_receipt(saved)
                 raise ContractError("idempotency_conflict")
             self._check_retry_carrier(saved["carrierJson"], carrier)
             return saved["receipt"]

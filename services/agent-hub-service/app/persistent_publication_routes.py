@@ -59,12 +59,28 @@ def receipt(
 async def publish(
     vault_id: str, connection_id: str, request: Request, user: Owner, service: Service
 ):
+    return await _publish(vault_id, connection_id, request, user, service, resolve_resource=False)
+
+
+@router.post("/{vault_id}/connections/{connection_id}/resource-publications", status_code=201)
+async def publish_resource(
+    vault_id: str, connection_id: str, request: Request, user: Owner, service: Service
+):
+    return await _publish(vault_id, connection_id, request, user, service, resolve_resource=True)
+
+
+async def _publish(vault_id, connection_id, request, user, service, *, resolve_resource):
     _invoke(lambda: control_transport(request, operation=True))
     _invoke(require_publication)
     value = await body(request, {"contractVersion", "envelope"}, max_bytes=540672)
     return await run_in_threadpool(
         _invoke,
         lambda: service.publish(
-            user.uid, vault_id, connection_id, value["envelope"], request.headers["idempotency-key"]
+            user.uid,
+            vault_id,
+            connection_id,
+            value["envelope"],
+            request.headers["idempotency-key"],
+            resolve_resource=resolve_resource,
         ),
     )

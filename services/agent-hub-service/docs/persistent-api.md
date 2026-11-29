@@ -183,6 +183,10 @@ remain disabled by default. This does not enable execution or extend legacy OAut
 receipt atomically. `.../operations/{operation}` retrieves that original receipt.
 `/{vault}/tasks/{task}/authority` returns the current task authority for owner CAS.
 Unknown outcomes must reuse the same operation and carrier; never reseal on retry.
+Owners independently publishing an unchanged resource can use the sibling
+`.../resource-publications` route. An existing matching operation returns the original
+signed carrier for verification. A different source, permission, recipient identity or
+content fingerprint conflicts. Historical receipts do not confer current access.
 
 Task authority has one owner/vault/task slot across all Agents. The exact current
 task version, active status, execution epoch, source bindings and owner ciphertext
