@@ -1530,8 +1530,8 @@
     "copyConnectionMessage": "複製訊息",
     "museConnectionPrompt": "請幫我新增 Foliocrew 連線。連線位址：\n{address}\n請開啟 Foliocrew 帳號確認頁面。我確認回來後，請沿用這條連線繼續設定，將最後的 Foliocrew 授權連結傳給我，並在我授權後確認連線可用。",
     "museConnectionPromptWithClient": "請幫我新增 Foliocrew 連線。連線位址：\n{address}\n使用 OAuth，Client ID 填入 {clientId}，Client Secret 留空。請開啟 Foliocrew 帳號確認頁面。我確認回來後，請沿用這條連線繼續設定，將最後的 Foliocrew 授權連結傳給我，並在我授權後確認連線可用。",
-    "chatgptConnectHelp": "在 ChatGPT 的外掛程式頁面點選加號，新增名為 Foliocrew 的自訂 MCP 伺服器。填寫下方位址並選擇 OAuth。首次設定時，請向 Foliocrew 管理員取得已登記的 ChatGPT Client ID。已有連線也可直接重新授權。",
-    "chatgptConnectionPrompt": "請幫我在 ChatGPT 連線 Foliocrew。使用 OAuth。連線位址：\n{address}\n如果我的工作區已有 Foliocrew，請引導我開啟原有連線並重新授權。如果是首次新增，請提示我聯絡 Foliocrew 管理員取得已登記的 ChatGPT 專用 Client ID。",
+    "chatgptConnectHelp": "在 ChatGPT 的外掛程式頁面點選加號，新增名為 Foliocrew 的自訂 MCP 伺服器。填寫下方位址並選擇 OAuth。首次設定時，請向 Foliocrew 管理員取得已登記的 ChatGPT Client ID。已有連線也可直接重新授權。 在 ChatGPT Work 首次確認任務訂閱後，即可在背景接收報告。",
+    "chatgptConnectionPrompt": "請幫我在 ChatGPT 連線 Foliocrew。使用 OAuth。連線位址：\n{address}\n如果我的工作區已有 Foliocrew，請引導我開啟原有連線並重新授權。如果是首次新增，請提示我聯絡 Foliocrew 管理員取得已登記的 ChatGPT 專用 Client ID。\n\n請使用我已連線的 Foliocrew 應用程式，訂閱 foliocrew.task_due。收到事件後，使用此環境的 Foliocrew 私有用戶端，只處理事件指定的 taskId 與 triggerId。手動請求用 pendingManual 核對，再以該 requestId 呼叫 beginManual。排程執行用 dueAssigned 核對，再以該 baseTriggerId 呼叫 beginAssigned。讀取本次已授權的最新資料，產生報告並寫回原執行記錄，核實 Foliocrew 的儲存回執。跳過重複事件。請確認訂閱成功，若私有用戶端無法執行，請告訴我。",
     "copied": "已複製",
     "close": "關閉",
     "notReady": "連線暫不可用。",
@@ -1574,7 +1574,17 @@
     "refreshing": "正在更新連線",
     "statusUnavailable": "狀態暫不可用",
     "loadFailed": "未能讀取連線，請重試。",
-    "refreshFailed": "未能重新整理，當前顯示上次讀取的狀態。"
+    "refreshFailed": "未能重新整理，當前顯示上次讀取的狀態。",
+    "workStatus": {
+      "ready": "ChatGPT Work 已訂閱任務通知。",
+      "needs_subscription": "在 ChatGPT Work 首次確認任務訂閱後，即可在背景接收報告。",
+      "unavailable": "此連線暫時無法接收背景任務。",
+      "checking": "正在檢查背景訂閱…",
+      "error": "無法讀取訂閱狀態。"
+    },
+    "workSetup": "設定背景報告",
+    "workSubscriptionHelp": "在 ChatGPT Work 傳送下方指令並確認訂閱，回到此頁點選「重新整理」即可查看狀態。",
+    "workSubscriptionPrompt": "請使用我已連線的 Foliocrew 應用程式，訂閱 foliocrew.task_due。收到事件後，使用此環境的 Foliocrew 私有用戶端，只處理事件指定的 taskId 與 triggerId。手動請求用 pendingManual 核對，再以該 requestId 呼叫 beginManual。排程執行用 dueAssigned 核對，再以該 baseTriggerId 呼叫 beginAssigned。讀取本次已授權的最新資料，產生報告並寫回原執行記錄，核實 Foliocrew 的儲存回執。跳過重複事件。請確認訂閱成功，若私有用戶端無法執行，請告訴我。"
   },
   "taskCenter": {
     "retiredReportLink": "此舊報告已退役。",
@@ -1732,7 +1742,17 @@
     "abandonSave": "取消未提交的儲存",
     "unsavedLink": "請先儲存或放棄當前編輯，再開啟所選任務。",
     "lastRun": "上次執行：{state}",
-    "unreadAtLeast": "至少 {count} 份未讀結果"
+    "unreadAtLeast": "至少 {count} 份未讀結果",
+    "workStatus": {
+      "ready": "ChatGPT Work 已訂閱任務通知。",
+      "needs_subscription": "在 ChatGPT Work 首次確認任務訂閱後，即可在背景接收報告。",
+      "unavailable": "此連線暫時無法接收背景任務。",
+      "checking": "正在檢查背景訂閱…",
+      "error": "無法讀取訂閱狀態。"
+    },
+    "workSetup": "設定背景報告",
+    "workSchedule": "Foliocrew 會按此時間通知 ChatGPT Work。",
+    "workRunHint": "Foliocrew 會通知 ChatGPT Work 執行本次任務，報告將出現在原任務的「結果」中。"
   },
   "taskResults": {
     "title": "結果",

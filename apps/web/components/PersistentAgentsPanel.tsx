@@ -23,6 +23,7 @@ import {
 import { providerGroups } from "@/lib/provider-groups";
 import { BRANDED_AGENT_ORIGIN } from "@/lib/agent-connections";
 import { ProviderMark } from "./ProviderMark";
+import { useWorkSubscription } from "./useWorkSubscription";
 import { ReportDialog } from "./ReportDialog";
 import { LoadingIndicator, InlineError } from "./WorkspaceFeedback";
 import styles from "./AgentsPanel.module.css";
@@ -307,14 +308,32 @@ export function PersistentAgentsPanel({
     checking = model.unlocked && !ready && !readError,
     canChangeConnection = ready && !readError && !model.busy;
   const groups = providerGroups(ready ? model.views : [], ready ? model.providerStates : {}, now);
+  const workView = groups.find((g) => g.provider === "chatgpt")?.current;
+  const work = useWorkSubscription(
+    active ? scope : null,
+    workspace.vault?.vaultId,
+    workView && ["connected", "expiring"].includes(status(workView))
+      ? workView.connection.connectionId
+      : undefined,
+    async (path, signal) => {
+      const response = await auth.requestPrivate("agent-hub", path, model.owner!, {
+        signal,
+        headers: { "X-FolioView-Contract": CONTRACT },
+      });
+      if (!response.ok) throw Error("work_subscription_read_failed");
+      return response.json();
+    },
+  );
+  const subscriptionHelp = help === "chatgpt" && work.state === "needs_subscription";
   const helpGroup = groups.find((group) => group.provider === help);
   const helpHasConnection = Boolean(helpGroup?.current || helpGroup?.accountStep);
   const helpIsPairing = helpGroup?.accountStep === "pairingNeeded";
   const helpIsRelink = helpGroup?.accountStep === "accountRelinkNeeded";
   const connectorOrigin = brandOrigin ?? origin;
   const connectorAddress = connectorOrigin && `${connectorOrigin}/mcp/v3`;
-  const connectionPrompt =
-    help && helpIsPairing
+  const connectionPrompt = subscriptionHelp
+    ? t("workSubscriptionPrompt")
+    : help && helpIsPairing
       ? t("pairingPrompt")
       : connectorAddress && help
         ? help === "chatgpt"
@@ -364,6 +383,7 @@ export function PersistentAgentsPanel({
   const accountConfirmed = Boolean(model.owner && confirmedAccount?.owner === model.owner);
   const refreshConnections = () => {
     setConfirmedAccount(null);
+    work.refresh();
     void model.reload();
   };
   const cancel = () => {
@@ -664,6 +684,27 @@ export function PersistentAgentsPanel({
                 </span>
               </div>
               {expiry && (!group.accountStep || relink) && <p className={styles.note}>{expiry}</p>}
+              {group.provider === "chatgpt" && connected && (
+                <p className={styles.note} role="status">
+                  {t(`workStatus.${work.state}`)}{" "}
+                  {work.state === "needs_subscription" && (
+                    <button
+                      className={styles.textButton}
+                      onClick={() => {
+                        setHelp("chatgpt");
+                        setCopiedMessage(null);
+                      }}
+                    >
+                      {t("workSetup")}
+                    </button>
+                  )}
+                  {work.state === "error" && (
+                    <button className={styles.textButton} onClick={work.refresh}>
+                      {t("refresh")}
+                    </button>
+                  )}
+                </p>
+              )}
               {group.reviewRequired && <p className={styles.note}>{t("reviewConnections")}</p>}
               {group.accountStep && !returningToProvider && (
                 <p className={styles.note}>
@@ -737,9 +778,13 @@ export function PersistentAgentsPanel({
         id="connect-agent"
         open={Boolean(help)}
         identity={`${model.owner}:${help}`}
-        title={t(helpIsRelink ? "relinkAccount" : "connect", {
-          provider: providerName(help ?? "muse"),
-        })}
+        title={
+          subscriptionHelp
+            ? t("workSetup")
+            : t(helpIsRelink ? "relinkAccount" : "connect", {
+                provider: providerName(help ?? "muse"),
+              })
+        }
         closeLabel={t("close")}
         onClose={() => setHelp(null)}
       >
@@ -748,7 +793,13 @@ export function PersistentAgentsPanel({
             <div className={styles.actions}>
               <a
                 className={`${styles.primary} ${styles.providerLink}`}
-                href={help === "chatgpt" ? "https://chatgpt.com/plugins" : "https://muse.ai/"}
+                href={
+                  subscriptionHelp
+                    ? "https://chatgpt.com/"
+                    : help === "chatgpt"
+                      ? "https://chatgpt.com/plugins"
+                      : "https://muse.ai/"
+                }
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={model.expectProviderReturn}
@@ -758,21 +809,23 @@ export function PersistentAgentsPanel({
             </div>
             <p id="connect-agent-instructions">
               {t(
-                helpIsRelink
-                  ? "accountRelinkNeededHelp"
-                  : helpIsPairing
-                    ? "pairingNeededHelp"
-                    : help === "chatgpt"
-                      ? "chatgptConnectHelp"
-                      : helpHasConnection
-                        ? "reconnectHelp"
-                        : "connectHelp",
+                subscriptionHelp
+                  ? "workSubscriptionHelp"
+                  : helpIsRelink
+                    ? "accountRelinkNeededHelp"
+                    : helpIsPairing
+                      ? "pairingNeededHelp"
+                      : help === "chatgpt"
+                        ? "chatgptConnectHelp"
+                        : helpHasConnection
+                          ? "reconnectHelp"
+                          : "connectHelp",
                 {
                   provider: providerName(help),
                 },
               )}
             </p>
-            {connectorAddress && !helpIsPairing && !helpIsRelink && (
+            {connectorAddress && !subscriptionHelp && !helpIsPairing && !helpIsRelink && (
               <div className={styles.connectorAddress}>
                 <span className={styles.note}>{t("serverAddress")}</span>
                 <div className={styles.actions}>
@@ -787,7 +840,10 @@ export function PersistentAgentsPanel({
               </div>
             )}
             {!helpIsRelink && (
-              <details className={styles.connectionInstructions} open={helpIsPairing || undefined}>
+              <details
+                className={styles.connectionInstructions}
+                open={subscriptionHelp || helpIsPairing || undefined}
+              >
                 <summary>{t("connectionMessage")}</summary>
                 <textarea
                   aria-label={t("connectionMessage")}

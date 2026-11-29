@@ -9,6 +9,7 @@ import type { TaskRequest } from "./TasksPanel";
 import { defaultTask } from "@/lib/task-forms";
 import { nextCenterOccurrence } from "@/lib/task-center-schedule";
 import { bindingKey } from "@/lib/task-types";
+import { useWorkSubscription } from "./useWorkSubscription";
 import { ReportDialog } from "./ReportDialog";
 import { InlineError, LoadingIndicator } from "./WorkspaceFeedback";
 import styles from "./TaskCenterPanel.module.css";
@@ -151,6 +152,18 @@ export function TaskCenterView({
     record = center.selectedRecord;
   const assignments: J[] = record?.assignments ?? [];
   const currentAssignments = center.currentAssignments;
+  const chatgpt = currentAssignments.find(
+    ({ assignment }) => assignment.provider === "chatgpt",
+  )?.assignment;
+  const work = useWorkSubscription(
+    active ? center.scope : null,
+    workspace.vault?.vaultId,
+    chatgpt?.credential?.connectionId,
+    (path, signal) => center.api(path, { signal }),
+  );
+  const directRun = currentAssignments.filter(
+    ({ assignment }) => assignment.provider === "chatgpt" && work.state === "ready",
+  );
   const expectation = form?.deliveryExpectation;
   const savedRules = record?.rules?.definition;
   const savedSchedule = taskSchedule(savedRules, expectation);
@@ -206,7 +219,7 @@ export function TaskCenterView({
   );
   const chosenAgentsCurrent =
     runAgents.length > 0 &&
-    runAgents.every((id) => currentAssignments.some((row) => row.assignment.assignmentId === id));
+    runAgents.every((id) => directRun.some((row) => row.assignment.assignmentId === id));
   useEffect(() => {
     setChoosingRun(false);
     setProgress(null);
@@ -595,7 +608,10 @@ export function TaskCenterView({
     rule
       ? `${rule.frequency === "weekly" ? rule.days.map((d) => t(`days.${d}`)).join("、") : t("daily")} ${rule.localTime} · ${rule.timeZone}`
       : t("manual");
-  const nextPreview = savedSchedule && hasReportedPlan ? nextCenterOccurrence(savedSchedule) : null;
+  const nextPreview =
+    savedSchedule && (hasReportedPlan || directRun.length > 0)
+      ? nextCenterOccurrence(savedSchedule)
+      : null;
   const home =
     mode === "browse" &&
     !selected &&
@@ -1371,7 +1387,11 @@ export function TaskCenterView({
                         {formatSchedule(savedSchedule)}
                         {savedSchedule && (
                           <small className={styles.hint}>
-                            {hasReportedPlan ? t("agentReportedPlan") : t("planUnconfirmed")}
+                            {directRun.length
+                              ? t("workSchedule")
+                              : hasReportedPlan
+                                ? t("agentReportedPlan")
+                                : t("planUnconfirmed")}
                           </small>
                         )}
                         {savedSchedule && nextPreview && (
@@ -1449,6 +1469,24 @@ export function TaskCenterView({
                     {center.capabilityState === "ready" && !center.enabled && (
                       <p className={styles.hint}>{t("runNotEnabled")}</p>
                     )}
+                    {chatgpt && work.state !== "ready" && (
+                      <p className={styles.hint} role="status">
+                        {t(`workStatus.${work.state}`)}{" "}
+                        {work.state === "needs_subscription" && (
+                          <button
+                            className={styles.textButton}
+                            onClick={() => onNavigate?.("agents")}
+                          >
+                            {t("workSetup")}
+                          </button>
+                        )}
+                        {work.state === "error" && (
+                          <button className={styles.textButton} onClick={work.refresh}>
+                            {t("retry")}
+                          </button>
+                        )}
+                      </p>
+                    )}
                     <footer className={styles.footer}>
                       <button
                         className={styles.textButton}
@@ -1466,14 +1504,12 @@ export function TaskCenterView({
                             !center.enabled ||
                             !writable ||
                             selected.status !== "active" ||
-                            (!running && !canStartRun)
+                            (!running && (!canStartRun || directRun.length === 0))
                           }
                           onClick={() => {
                             if (running) showProgress(currentRequest?.snapshot?.requestId);
                             else {
-                              setRunAgents(
-                                currentAssignments.map((a) => a.assignment.assignmentId),
-                              );
+                              setRunAgents(directRun.map((a) => a.assignment.assignmentId));
                               setChoosingRun(true);
                             }
                           }}
@@ -1508,10 +1544,10 @@ export function TaskCenterView({
         onClose={() => setChoosingRun(false)}
       >
         <div className={styles.form}>
-          <p className={styles.hint}>{t("requestRunHint")}</p>
+          <p className={styles.hint}>{t("workRunHint")}</p>
           <fieldset>
             <legend>{t("executors")}</legend>
-            {currentAssignments.map((a) => (
+            {directRun.map((a) => (
               <label className={styles.check} key={a.assignment.assignmentId}>
                 <input
                   type="checkbox"

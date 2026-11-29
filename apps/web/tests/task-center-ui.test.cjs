@@ -50,6 +50,7 @@ function render({
       "@/lib/task-center-schedule": { nextCenterOccurrence: () => nextOccurrence },
       "@/lib/task-types": { bindingKey: JSON.stringify },
       "./ReportDialog": { ReportDialog: () => null },
+      "./useWorkSubscription": { useWorkSubscription: () => ({ state: "ready" }) },
       "./WorkspaceFeedback": { InlineError: () => null, LoadingIndicator: () => null },
       "./TaskCenterPanel.module.css": {
         __esModule: true,
@@ -322,6 +323,7 @@ test("legacy task settings wait for the selected assignment and retain it when d
       "@/lib/task-center-schedule": { nextCenterOccurrence: () => nextOccurrence },
       "@/lib/task-types": { bindingKey: JSON.stringify },
       "./ReportDialog": { ReportDialog: () => null },
+      "./useWorkSubscription": { useWorkSubscription: () => ({ state: "ready" }) },
       "./WorkspaceFeedback": { InlineError: () => null, LoadingIndicator: () => null },
       "./TaskCenterPanel.module.css": {
         __esModule: true,
@@ -464,6 +466,7 @@ test("resource handoffs wait for the catalogue and review resources without fres
       "@/lib/task-center-schedule": { nextCenterOccurrence: () => nextOccurrence },
       "@/lib/task-types": { bindingKey: JSON.stringify },
       "./ReportDialog": { ReportDialog: () => null },
+      "./useWorkSubscription": { useWorkSubscription: () => ({ state: "ready" }) },
       "./WorkspaceFeedback": { LoadingIndicator, InlineError },
       "./TaskCenterPanel.module.css": {
         __esModule: true,

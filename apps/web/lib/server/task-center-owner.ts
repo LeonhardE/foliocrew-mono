@@ -139,6 +139,15 @@ export function taskCenterResponse(path: string, value: unknown, operation?: str
   if (!record(value)) return false;
   if (path.startsWith("/api/v3/private-display-names/"))
     return displayNameResponse(path, value, operation);
+  if (path.endsWith("/chatgpt/work-events"))
+    return (
+      fields(value, ["contractVersion", "state", "connectionId"]) &&
+      value.contractVersion === CONTRACT &&
+      (value.state === "unavailable"
+        ? value.connectionId === null
+        : (value.state === "ready" || value.state === "needs_subscription") &&
+          id(value.connectionId))
+    );
   if (path.startsWith("/api/v3/provider-connections/")) {
     if (
       value.contractVersion !== CONTRACT ||
