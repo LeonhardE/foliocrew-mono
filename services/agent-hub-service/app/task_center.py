@@ -485,6 +485,9 @@ class TaskCenterOwnerService(PersistentPublicationService):
                 "requiresFreshDelivery": assigned is not None and assigned["status"] == "active",
                 "nativeScheduleAttested": False,
             }
+            from .work_dispatch import schedule
+
+            schedule(unit, definition, assigned, self.now())
             unit.put(task_path(owner, vault, task), row)
             unit.put(op, {"taskId": task, "fingerprint": fp, "receipt": receipt})
             return snapshot(receipt)

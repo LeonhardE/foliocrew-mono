@@ -435,6 +435,9 @@ class ManualOwnerService(TaskLifecycleService):
                 "cancelled": False,
                 "receipt": receipt,
             }
+            from .work_dispatch import manual
+
+            manual(unit, assignments, receipt)
             unit.put(path, stored)
             unit.put(queue_path(owner, vault, task), {"ids": [*active, operation]})
             return snapshot(receipt)

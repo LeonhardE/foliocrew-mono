@@ -652,6 +652,12 @@ class NativeTransportService(OwnerConnectionService):
             conn = _row(
                 unit, "hub_oauth_connections", family["ownerSubject"], family["connectionId"]
             )
+            if conn.get("provider") == "chatgpt":
+                from .work_events import route_path
+
+                unit.unit.delete(
+                    route_path(conn["ownerSubject"], conn["vaultId"], conn["connectionId"])
+                )
             if disconnect:
                 conn["status"] = "revoked"
             conn["transportStatus"] = "revoked" if disconnect else "reauth_required"
@@ -790,6 +796,10 @@ class NativeConnectionOwnerService(OwnerConnectionService):
                 or conn.get("transportKind") != "persistent_runtime"
             ):
                 raise ContractError("not_found")
+            if conn.get("provider") == "chatgpt":
+                from .work_events import route_path
+
+                unit.delete(route_path(owner, conn["vaultId"], connection))
             conn.update(status="revoked", transportStatus="revoked")
             _put(unit, "hub_oauth_connections", (owner, connection), conn)
             return {

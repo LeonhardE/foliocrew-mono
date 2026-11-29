@@ -121,3 +121,11 @@ or replacing its authorization generation releases those references on the next 
 Verified account erasure includes these references at any time. The worker reports
 aggregate task and source counts. For OAuth it reports only `ok` or `review_required`.
 Unexpected results or storage errors produce a fixed review status and a nonzero exit.
+
+## ChatGPT Work task notifications
+
+Work asks the owner to confirm one subscription to `foliocrew.task_due` during initial connection. The account transport verifies the Work callback with a signed challenge. The subscription belongs to that authorization and vault. Expiry, unsubscribe and disconnect stop delivery. The service advertises events only to a registered ChatGPT client when delivery is enabled.
+
+The owner creates the manual request or signs a schedule in Foliocrew. The dispatch worker reads due entries and sends the original task and trigger identifiers to the verified callback. Retried deliveries use the same event ID. The private executor still needs its valid task assignment and execution key to read authorized inputs, run the task and submit an encrypted report. The report receipt establishes completion.
+
+Enable `HUB_CHATGPT_WORK_EVENTS_ENABLED=1` together with the authenticated minute schedule. Set `HUB_WORK_CALLBACK_KEY` from Secret Manager to a base64-encoded 32-byte key for callback credentials. The scheduler calls `POST /internal/v2/chatgpt-work/dispatch` with its own Google ID token. The audience is the full dispatch URI and the service verifies the configured numeric subject and email. Each tick finds due entries in an indexed query. The browser can close as soon as it receives the saved request.
