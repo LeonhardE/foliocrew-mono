@@ -1530,8 +1530,8 @@
     "copyConnectionMessage": "Copy message",
     "museConnectionPrompt": "Help me add a custom connector named Foliocrew. Server address:\n{address}\nOpen the Foliocrew account confirmation for me. When I return, continue setting up the same connection, share the final Foliocrew approval link, and verify the connection after I approve.",
     "museConnectionPromptWithClient": "Help me add a custom connector named Foliocrew. Server address:\n{address}\nUse OAuth with Client ID {clientId} and leave Client Secret empty. Open the Foliocrew account confirmation for me. When I return, continue setting up the same connection, share the final Foliocrew approval link, and verify the connection after I approve.",
-    "chatgptConnectHelp": "In ChatGPT Plugins, select + and add a custom MCP server named Foliocrew. Enter the address below and choose OAuth. For a new setup, get the registered ChatGPT Client ID from your Foliocrew administrator. You can also reauthorize the existing Foliocrew app.",
-    "chatgptConnectionPrompt": "Help me connect Foliocrew in ChatGPT using OAuth. Server address:\n{address}\nIf Foliocrew is already in my workspace, guide me to its existing app and reauthorize it. If I’m setting it up for the first time, direct me to the Foliocrew administrator for a registered ChatGPT Client ID.",
+    "chatgptConnectHelp": "In ChatGPT Plugins, select + and add a custom MCP server named Foliocrew. Enter the address below and choose OAuth. For a new setup, get the registered ChatGPT Client ID from your Foliocrew administrator. You can also reauthorize the existing Foliocrew app. Confirm the task subscription in ChatGPT Work once to enable background reports.",
+    "chatgptConnectionPrompt": "Help me connect Foliocrew in ChatGPT using OAuth. Server address:\n{address}\nIf Foliocrew is already in my workspace, guide me to its existing app and reauthorize it. If I’m setting it up for the first time, direct me to the Foliocrew administrator for a registered ChatGPT Client ID.\n\nUse my connected Foliocrew app in ChatGPT Work. Subscribe to foliocrew.task_due. When it arrives, use my Foliocrew private client on this host for the event’s taskId and triggerId. For a manual request call pendingManual and beginManual with that requestId. For a scheduled occurrence call dueAssigned and beginAssigned with that baseTriggerId. Read the latest authorized inputs, submit the report on the original run and verify its Foliocrew receipt. Skip duplicate events. Confirm the subscription and tell me if the private client cannot execute.",
     "copied": "Copied",
     "close": "Close",
     "notReady": "Connections are currently unavailable.",
@@ -1574,7 +1574,17 @@
     "refreshing": "Updating connections",
     "statusUnavailable": "Status unavailable",
     "loadFailed": "Could not load connections. Try again.",
-    "refreshFailed": "Could not refresh. The last loaded status is shown."
+    "refreshFailed": "Could not refresh. The last loaded status is shown.",
+    "workStatus": {
+      "ready": "ChatGPT Work is subscribed to task notifications.",
+      "needs_subscription": "Confirm the task subscription in ChatGPT Work once to enable background reports.",
+      "unavailable": "Background delivery is unavailable for this connection.",
+      "checking": "Checking background delivery…",
+      "error": "Couldn’t check the subscription."
+    },
+    "workSetup": "Set up background reports",
+    "workSubscriptionHelp": "In ChatGPT Work, send the message below and confirm the subscription. Return here and refresh to check it.",
+    "workSubscriptionPrompt": "Use my connected Foliocrew app in ChatGPT Work. Subscribe to foliocrew.task_due. When it arrives, use my Foliocrew private client on this host for the event’s taskId and triggerId. For a manual request call pendingManual and beginManual with that requestId. For a scheduled occurrence call dueAssigned and beginAssigned with that baseTriggerId. Read the latest authorized inputs, submit the report on the original run and verify its Foliocrew receipt. Skip duplicate events. Confirm the subscription and tell me if the private client cannot execute."
   },
   "taskCenter": {
     "title": "Task center",
@@ -1732,7 +1742,17 @@
     "abandonSave": "Cancel unsubmitted save",
     "unsavedLink": "Save or discard the current edits to open the linked task.",
     "lastRun": "Last request: {state}",
-    "unreadAtLeast": "At least {count} unread results"
+    "unreadAtLeast": "At least {count} unread results",
+    "workStatus": {
+      "ready": "ChatGPT Work is subscribed to task notifications.",
+      "needs_subscription": "Confirm the task subscription in ChatGPT Work once to enable background reports.",
+      "unavailable": "Background delivery is unavailable for this connection.",
+      "checking": "Checking background delivery…",
+      "error": "Couldn’t check the subscription."
+    },
+    "workSetup": "Set up background reports",
+    "workSchedule": "Foliocrew sends this schedule to ChatGPT Work.",
+    "workRunHint": "Foliocrew will notify ChatGPT Work for this run. The report appears in this task’s Results."
   },
   "taskResults": {
     "title": "Results",

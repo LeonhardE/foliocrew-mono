@@ -115,6 +115,7 @@ function picker({
       "@/lib/task-center-schedule": { nextCenterOccurrence: () => null },
       "@/lib/task-types": types,
       "./ReportDialog": { ReportDialog: () => null },
+      "./useWorkSubscription": { useWorkSubscription: () => ({ state: "ready" }) },
       "./WorkspaceFeedback": { InlineError, LoadingIndicator },
       "./TaskCenterPanel.module.css": { __esModule: true, default: {} },
     },
@@ -645,4 +646,37 @@ test("a failed manual click never opens a past run, and confirmed progress stays
   } finally {
     p.close();
   }
+});
+
+test("Work subscription reads once across renders and rejects a superseded connection", async () => {
+  const h = hooks(),
+    calls = [];
+  const { useWorkSubscription } = compile(
+    "../components/useWorkSubscription.ts",
+    { react: h.react },
+    { AbortController },
+  );
+  const read = (path, signal) =>
+    new Promise((resolve, reject) => calls.push({ path, signal, resolve, reject }));
+  const draw = (cid) => h.render(() => useWorkSubscription("owner:vault:1", "vault_A", cid, read));
+  assert.equal(draw("connection_A").state, "checking");
+  draw("connection_A");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].path, "/api/v3/provider-connections/vault_A/chatgpt/work-events");
+  draw("connection_B");
+  assert.equal(calls[0].signal.aborted, true);
+  calls[0].resolve({ state: "ready", connectionId: "connection_A" });
+  calls[1].resolve({ state: "needs_subscription", connectionId: "connection_B" });
+  await new Promise((resolve) => setImmediate(resolve));
+  const setup = draw("connection_B");
+  assert.equal(setup.state, "needs_subscription");
+  setup.refresh();
+  draw("connection_B");
+  calls[2].resolve({ state: "ready", connectionId: "connection_B" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(draw("connection_B").state, "ready");
+  assert.equal(calls.length, 3);
+  draw(undefined);
+  assert.equal(calls.length, 3);
+  h.close();
 });

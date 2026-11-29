@@ -18,6 +18,7 @@ function render(locale, unlocked, plan, credential = null, duration = null, stat
         React.createElement("span", { "data-provider": provider }, provider),
     },
     "./ReportDialog": { ReportDialog: () => null },
+    "./useWorkSubscription": { useWorkSubscription: () => ({ state: "ready", refresh() {} }) },
     "./WorkspaceFeedback": { LoadingIndicator: () => null, InlineError: () => null },
     "react/jsx-runtime": ui ? { jsx: testJsx, jsxs: testJsx } : jsx,
     "next-intl": {

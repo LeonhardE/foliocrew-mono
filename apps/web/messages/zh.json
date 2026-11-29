@@ -1530,8 +1530,8 @@
     "copyConnectionMessage": "复制消息",
     "museConnectionPrompt": "请帮我添加 Foliocrew 连接。连接地址：\n{address}\n请打开 Foliocrew 账号确认页面。我确认回来后，请沿用这条连接继续设置，把最后的 Foliocrew 授权链接发给我，并在我授权后确认连接可用。",
     "museConnectionPromptWithClient": "请帮我添加 Foliocrew 连接。连接地址：\n{address}\n使用 OAuth，Client ID 填 {clientId}，Client Secret 留空。请打开 Foliocrew 账号确认页面。我确认回来后，请沿用这条连接继续设置，把最后的 Foliocrew 授权链接发给我，并在我授权后确认连接可用。",
-    "chatgptConnectHelp": "在 ChatGPT 的插件页面点加号，添加名为 Foliocrew 的自定义 MCP 服务器。填写下方地址并选择 OAuth。首次设置时，请向 Foliocrew 管理员获取已登记的 ChatGPT Client ID。已有连接也可直接重新授权。",
-    "chatgptConnectionPrompt": "请帮我在 ChatGPT 连接 Foliocrew。使用 OAuth。连接地址：\n{address}\n如果我的工作区已有 Foliocrew，请引导我打开原来的连接并重新授权。如果是首次添加，请提示我联系 Foliocrew 管理员获取已登记的 ChatGPT 专用 Client ID。",
+    "chatgptConnectHelp": "在 ChatGPT 的插件页面点加号，添加名为 Foliocrew 的自定义 MCP 服务器。填写下方地址并选择 OAuth。首次设置时，请向 Foliocrew 管理员获取已登记的 ChatGPT Client ID。已有连接也可直接重新授权。 在 ChatGPT Work 首次确认任务订阅后，即可后台接收报告。",
+    "chatgptConnectionPrompt": "请帮我在 ChatGPT 连接 Foliocrew。使用 OAuth。连接地址：\n{address}\n如果我的工作区已有 Foliocrew，请引导我打开原来的连接并重新授权。如果是首次添加，请提示我联系 Foliocrew 管理员获取已登记的 ChatGPT 专用 Client ID。\n\n请使用我已连接的 Foliocrew 应用，订阅 foliocrew.task_due。收到事件后，使用本环境中的 Foliocrew 私有客户端，只处理事件指定的 taskId 和 triggerId。手动请求用 pendingManual 核对，再以该 requestId 调用 beginManual。定时运行用 dueAssigned 核对，再以该 baseTriggerId 调用 beginAssigned。读取本次已授权的最新资料，生成报告并写回原运行，核实 Foliocrew 保存回执。跳过重复事件。请确认订阅成功，如果私有客户端无法执行，请告诉我。",
     "copied": "已复制",
     "close": "关闭",
     "notReady": "连接暂不可用。",
@@ -1574,7 +1574,17 @@
     "refreshing": "正在更新连接",
     "statusUnavailable": "状态暂不可用",
     "loadFailed": "未能读取连接，请重试。",
-    "refreshFailed": "未能刷新，当前显示上次读取的状态。"
+    "refreshFailed": "未能刷新，当前显示上次读取的状态。",
+    "workStatus": {
+      "ready": "ChatGPT Work 已订阅任务通知。",
+      "needs_subscription": "在 ChatGPT Work 首次确认任务订阅后，即可后台接收报告。",
+      "unavailable": "此连接暂时无法接收后台任务。",
+      "checking": "正在检查后台订阅…",
+      "error": "未能读取订阅状态。"
+    },
+    "workSetup": "设置后台报告",
+    "workSubscriptionHelp": "在 ChatGPT Work 发送下面的指令并确认订阅。回到此页点「刷新」即可查看状态。",
+    "workSubscriptionPrompt": "请使用我已连接的 Foliocrew 应用，订阅 foliocrew.task_due。收到事件后，使用本环境中的 Foliocrew 私有客户端，只处理事件指定的 taskId 和 triggerId。手动请求用 pendingManual 核对，再以该 requestId 调用 beginManual。定时运行用 dueAssigned 核对，再以该 baseTriggerId 调用 beginAssigned。读取本次已授权的最新资料，生成报告并写回原运行，核实 Foliocrew 保存回执。跳过重复事件。请确认订阅成功，如果私有客户端无法执行，请告诉我。"
   },
   "taskCenter": {
     "retiredReportLink": "此旧报告已退役。",
@@ -1732,7 +1742,17 @@
     "abandonSave": "取消未提交的保存",
     "unsavedLink": "请先保存或放弃当前编辑，再打开所选任务。",
     "lastRun": "上次运行：{state}",
-    "unreadAtLeast": "至少 {count} 份未读结果"
+    "unreadAtLeast": "至少 {count} 份未读结果",
+    "workStatus": {
+      "ready": "ChatGPT Work 已订阅任务通知。",
+      "needs_subscription": "在 ChatGPT Work 首次确认任务订阅后，即可后台接收报告。",
+      "unavailable": "此连接暂时无法接收后台任务。",
+      "checking": "正在检查后台订阅…",
+      "error": "未能读取订阅状态。"
+    },
+    "workSetup": "设置后台报告",
+    "workSchedule": "Foliocrew 会按此时间通知 ChatGPT Work。",
+    "workRunHint": "Foliocrew 会通知 ChatGPT Work 执行本次任务，报告将出现在原任务的「结果」中。"
   },
   "taskResults": {
     "title": "结果",

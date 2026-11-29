@@ -87,3 +87,17 @@ test("capabilities cannot promise automatic migration and slot history rejects u
   };
   assert.equal(dto.taskCenterResponse(root, state), false);
 });
+
+test("Work readiness exposes only state for a specific connection", () => {
+  const p = "/api/v3/provider-connections/vault_A/chatgpt/work-events";
+  const state = { contractVersion: C, state: "ready", connectionId: "connection_A" };
+  assert.ok(dto.taskCenterRoute(p, "GET"));
+  assert.equal(dto.taskCenterRoute(p.replace("chatgpt", "muse"), "GET"), null);
+  assert.equal(dto.taskCenterResponse(p, state), true);
+  assert.equal(dto.taskCenterResponse(p, { ...state, sealed: "callback" }), false);
+  assert.equal(dto.taskCenterResponse(p, { ...state, connectionId: null }), false);
+  assert.equal(
+    dto.taskCenterResponse(p, { ...state, state: "unavailable", connectionId: null }),
+    true,
+  );
+});

@@ -95,6 +95,7 @@ export function taskCenterRoute(path: string, method: string) {
     method === "GET" &&
     (path === "/api/v3/provider-connections/capabilities" ||
       new RegExp(`^/api/v3/provider-connections/${ID}/(?:summary|display)$`).test(path) ||
+      new RegExp(`^/api/v3/provider-connections/${ID}/chatgpt/work-events$`).test(path) ||
       providerPath.test(path))
   )
     return { kind: "read" as const, max: 0, responseStatus: 200 as const };

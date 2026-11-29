@@ -154,6 +154,7 @@ function harness({
       "@/lib/task-center-schedule": { nextCenterOccurrence: () => null },
       "@/lib/task-types": types,
       "./ReportDialog": { ReportDialog: () => null },
+      "./useWorkSubscription": { useWorkSubscription: () => ({ state: "ready" }) },
       "./WorkspaceFeedback": { InlineError: () => null, LoadingIndicator: () => null },
       "./TaskCenterPanel.module.css": { __esModule: true, default: {} },
     },

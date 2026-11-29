@@ -4230,6 +4230,7 @@ function agentUnlockView(h) {
       "@/lib/agent-connections": component("../lib/agent-connections.ts"),
       "./ProviderMark": { ProviderMark: () => null },
       "./ReportDialog": { ReportDialog: () => null },
+      "./useWorkSubscription": { useWorkSubscription: () => ({ state: "ready" }) },
       "./WorkspaceFeedback": { LoadingIndicator: () => null, InlineError: () => null },
       "./AuthProvider": { useAuth: () => ({}) },
       "@/lib/native-owner-bridge": {},
