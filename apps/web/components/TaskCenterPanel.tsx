@@ -36,6 +36,35 @@ function taskSchedule(
   return { frequency: cadence === "daily" ? "daily" : "weekly", days, localTime, timeZone };
 }
 const providerName = (p: string) => (p === "muse" ? "Muse" : p === "chatgpt" ? "ChatGPT" : "Agent");
+function MusePrompt({ label, text }: { label: string; text: string }) {
+  const t = useTranslations("taskCenter");
+  const field = useRef<HTMLTextAreaElement>(null);
+  const [feedback, setFeedback] = useState<"copied" | "selectToCopy" | null>(null);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setFeedback("copied");
+    } catch {
+      field.current?.focus();
+      field.current?.select();
+      setFeedback("selectToCopy");
+    }
+  };
+  return (
+    <div className={styles.musePrompt}>
+      <label>
+        <strong>{label}</strong>
+        <textarea ref={field} value={text} readOnly rows={3} />
+      </label>
+      <div className={styles.actions}>
+        <button type="button" onClick={() => void copy()}>
+          {t("copyPrompt")}
+        </button>
+        <small role="status">{feedback && t(feedback)}</small>
+      </div>
+    </div>
+  );
+}
 export function TaskRunningMark({ label }: { label: string }) {
   return <span className={styles.spinner} role="img" aria-label={label} />;
 }
@@ -110,8 +139,7 @@ export function TaskCenterView({
     } | null>(null),
     [localBusy, setLocalBusy] = useState(false),
     [localError, setLocalError] = useState(""),
-    [activation, setActivation] = useState<"schedule" | "prepare" | null>(null),
-    [copied, setCopied] = useState("");
+    [activation, setActivation] = useState<"schedule" | "prepare" | null>(null);
   const finishing = useRef(false),
     removals = useRef(new Map<string, number>()),
     reopen = useRef<string | null>(null),
@@ -182,7 +210,6 @@ export function TaskCenterView({
   useEffect(() => {
     setChoosingRun(false);
     setProgress(null);
-    setCopied("");
   }, [center.scope, task]);
   useEffect(() => {
     onEditingChange?.(mode === "edit");
@@ -535,15 +562,26 @@ export function TaskCenterView({
       if (live.current.scope === review.scope) setLocalBusy(false);
     }
   };
-  const copyRequest = async (provider: string) => {
-    if (!task || !progressRequest) return;
+  const muse = currentAssignments.find((row) => row.assignment.provider === "muse")?.assignment;
+  const waitingForMuse = (request?: J | null) =>
+    Boolean(
+      muse &&
+      request?.snapshot?.executors?.some(
+        (e: J) =>
+          e.assignmentId === muse.assignmentId &&
+          e.assignmentVersion === muse.assignmentVersion &&
+          e.stage === "waiting",
+      ),
+    );
+  const manualPrompt = (requestId: string) =>
+    t("museManualPrompt", { task: task!, request: requestId });
+  const prepareMuseRun = async () => {
+    if (!task || !muse || busy || !canStartRun) return;
     try {
-      await navigator.clipboard.writeText(
-        `Foliocrew: use your saved private connection to execute the existing manual request ${progressRequest.snapshot.requestId} for task ${task} (${form?.name ?? ""}). Pick up the original request with pendingManual/beginManual; do not create another request, change scope, renew credentials or share secrets. Return the authorized report through Foliocrew.`,
-      );
-      setCopied(provider);
+      const confirmed = await center.command(task, "manual_intent", [muse.assignmentId]);
+      if (confirmed?.taskId === task) showProgress(confirmed.requestId);
     } catch {
-      setLocalError("clipboard_unavailable");
+      // Submission and recovery errors are shown by the task center.
     }
   };
   const failure = localError || center.error || model.error;
@@ -1061,6 +1099,9 @@ export function TaskCenterView({
                           {providerName(v.connection.provider)}
                         </label>
                       ))}
+                      {providers.includes("muse") && (
+                        <p className={styles.hint}>{t("museSaveHint")}</p>
+                      )}
                       {persistent?.loadError ? (
                         <InlineError
                           message={t("errors.request_failed")}
@@ -1346,6 +1387,43 @@ export function TaskCenterView({
                         )}
                       </dd>
                     </dl>
+                    {task && muse && center.enabled && writable && selected.status === "active" && (
+                      <section
+                        className={styles.museInstructions}
+                        aria-label={t("museInstructions")}
+                      >
+                        <h3>{t("museInstructions")}</h3>
+                        <p>{t("museSendHint")}</p>
+                        {waitingForMuse(currentRequest) ? (
+                          <MusePrompt
+                            key={currentRequest!.snapshot.requestId + locale}
+                            label={t("manualInstruction")}
+                            text={manualPrompt(currentRequest!.snapshot.requestId)}
+                          />
+                        ) : (
+                          <div>
+                            <button
+                              disabled={busy || !canStartRun}
+                              onClick={() => void prepareMuseRun()}
+                            >
+                              {t("prepareManualPrompt")}
+                            </button>
+                          </div>
+                        )}
+                        {savedRules?.schedule && savedSchedule ? (
+                          <MusePrompt
+                            key={task + JSON.stringify(savedSchedule) + locale}
+                            label={t("scheduleInstruction")}
+                            text={t("museSchedulePrompt", {
+                              task,
+                              schedule: formatSchedule(savedSchedule),
+                            })}
+                          />
+                        ) : (
+                          <small>{t("museSetSchedule")}</small>
+                        )}
+                      </section>
+                    )}
                     {center.runState === "error" && (
                       <InlineError
                         message={t("runStatusFailed")}
@@ -1379,26 +1457,30 @@ export function TaskCenterView({
                       >
                         {t("delete")}
                       </button>
-                      <button
-                        className={styles.primary}
-                        aria-busy={!running && center.runState === "loading"}
-                        disabled={
-                          busy ||
-                          !center.enabled ||
-                          !writable ||
-                          selected.status !== "active" ||
-                          (!running && !canStartRun)
-                        }
-                        onClick={() => {
-                          if (running) showProgress(currentRequest?.snapshot?.requestId);
-                          else {
-                            setRunAgents(currentAssignments.map((a) => a.assignment.assignmentId));
-                            setChoosingRun(true);
+                      {(!muse || currentAssignments.length > 1 || running) && (
+                        <button
+                          className={styles.primary}
+                          aria-busy={!running && center.runState === "loading"}
+                          disabled={
+                            busy ||
+                            !center.enabled ||
+                            !writable ||
+                            selected.status !== "active" ||
+                            (!running && !canStartRun)
                           }
-                        }}
-                      >
-                        {running ? t("viewProgress") : t("requestRun")}
-                      </button>
+                          onClick={() => {
+                            if (running) showProgress(currentRequest?.snapshot?.requestId);
+                            else {
+                              setRunAgents(
+                                currentAssignments.map((a) => a.assignment.assignmentId),
+                              );
+                              setChoosingRun(true);
+                            }
+                          }}
+                        >
+                          {running ? t("viewProgress") : t("requestRun")}
+                        </button>
+                      )}
                     </footer>
                   </div>
                 )}
@@ -1477,13 +1559,15 @@ export function TaskCenterView({
                   )}{" "}
                   {t(`stages.${e.stage}`)}
                 </span>
-                {e.stage === "waiting" && (
-                  <button onClick={() => void copyRequest(provider)}>
-                    {copied === provider
-                      ? t("copied")
-                      : t("continueInAgent", { agent: providerName(provider) })}
-                  </button>
-                )}
+                {provider === "muse" &&
+                  e.stage === "waiting" &&
+                  waitingForMuse(progressRequest) && (
+                    <MusePrompt
+                      key={progressRequest!.snapshot.requestId + locale}
+                      label={t("manualInstruction")}
+                      text={manualPrompt(progressRequest!.snapshot.requestId)}
+                    />
+                  )}
               </div>
             );
           })}
@@ -1492,7 +1576,7 @@ export function TaskCenterView({
               {t("cancelRun")}
             </button>
           )}
-          <small>{t("canLeave")}</small>
+          <small>{t(waitingForMuse(progressRequest) ? "museSendHint" : "canLeave")}</small>
         </div>
       </ReportDialog>
       <ReportDialog
