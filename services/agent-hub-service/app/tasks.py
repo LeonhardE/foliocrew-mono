@@ -17,7 +17,7 @@ from starlette.concurrency import run_in_threadpool
 
 from folioview_shared.encrypted.authority import verify_registry, verify_task_transition
 from folioview_shared.encrypted.budgets import check_read_response
-from folioview_shared.encrypted.constants import CONTRACT_VERSION
+from folioview_shared.encrypted.constants import CONTRACT_VERSION, MAX_CARRIER_BYTES
 from folioview_shared.encrypted.crypto import _signed_parts, signing_input_fingerprint, verify_jws
 from folioview_shared.encrypted.envelope import EnvelopeExpectation, parse_carrier, verify_carrier
 from folioview_shared.encrypted.errors import ContractError
@@ -237,28 +237,15 @@ def _response(unit, owner, vault_row, task_id, version, *, source_prefixes=None)
             or metadata["deliveryRevision"] != 1
         ):
             raise StoreUnavailable
-        carrier = parse_carrier(row["carrierJson"], contract_header=CONTRACT_VERSION)
+        # Read only the routing hints here. verify_carrier performs the complete
+        # structure, signature and independent binding checks against the selected registry.
+        raw = row["carrierJson"]
+        carrier = strict_json_loads(
+            raw if isinstance(raw, (str, bytes)) else canonical_json(raw),
+            max_bytes=MAX_CARRIER_BYTES,
+        )
         _, message = _signed_parts(carrier["signedObject"])
         context = message["context"]
-        expected = {
-            "ownerSubject": owner,
-            "vaultId": vault_row["vaultId"],
-            "rootKeyId": vault_row["rootKeyId"],
-            "objectId": task_id,
-            "objectType": "task",
-            "revision": version,
-            "binding": _task_binding(task_id, version),
-            "resourceBindings": metadata["resourceBindings"],
-            "keyEpoch": metadata["keyEpoch"],
-        }
-        if (
-            any(
-                canonical_json(context[key]) != canonical_json(value)
-                for key, value in expected.items()
-            )
-            or signing_input_fingerprint(carrier["signedObject"]) != metadata["envelopeFingerprint"]
-        ):
-            raise StoreUnavailable
         validate_schema("KeyProofs", row["keyProofs"])
         history = vault_row.get("priorRegistryHistory", ())
         matching = _matching_proofs(history, row["keyProofs"])
@@ -315,8 +302,8 @@ def _response(unit, owner, vault_row, task_id, version, *, source_prefixes=None)
             raise StoreUnavailable
         # Reuse public-only verification against authority at the original save,
         # never requiring a historical writer to remain active today.
-        verify_carrier(
-            carrier,
+        verified = verify_carrier(
+            raw,
             registry=historical,
             expectation=EnvelopeExpectation(
                 owner,
@@ -334,6 +321,10 @@ def _response(unit, owner, vault_row, task_id, version, *, source_prefixes=None)
             now=written_at,
             contract_header=CONTRACT_VERSION,
         )
+        if verified.fingerprint != metadata["envelopeFingerprint"] or canonical_json(
+            context["keyEpoch"]
+        ) != canonical_json(metadata["keyEpoch"]):
+            raise StoreUnavailable
         result = {
             "contractVersion": CONTRACT_VERSION,
             "metadata": metadata,

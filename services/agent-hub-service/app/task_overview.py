@@ -109,14 +109,12 @@ def _request(value):
     return known
 
 
-def _packet_page(view, owner, vault, selected, index, source_prefixes):
+def _packet_page(view, owner, vault, selected_heads, source_prefixes):
     # Validate every selected carrier before deciding whether combined delivery
     # fits. A corrupt packet cannot be hidden behind the null delivery hint.
     packets = []
-    for task in selected:
-        head = _head(view, owner, vault["vaultId"], task, index)
-        if head is None:
-            raise StoreUnavailable
+    selected = list(selected_heads)
+    for task, head in selected_heads.items():
         packet = _response(
             view,
             owner,
@@ -306,8 +304,7 @@ class TaskOverviewService:
                     view,
                     owner,
                     vault,
-                    pending,
-                    index,
+                    selected_heads,
                     current.verified_prefixes if current is not None else None,
                 )
                 try:

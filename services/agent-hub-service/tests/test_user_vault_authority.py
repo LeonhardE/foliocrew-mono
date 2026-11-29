@@ -17,7 +17,7 @@ from google.cloud import firestore
 from test_firestore_store import MemoryRpc
 from test_tasks import TaskFixture
 
-from app import tasks
+from app import tasks, user_vault_authority
 from app.catalogue import CatalogueService, item
 from app.store import (
     FirestoreHubStore,
@@ -147,6 +147,46 @@ class UserVaultAuthorityTests(unittest.TestCase):
         self.store.transact(lambda unit: unit.put(path, {**self.fence, "state": "frozen"}))
         with self.assertRaisesRegex(ContractError, "source_unavailable"):
             self.store.transact(lambda unit: read.require_current(unit, 1001))
+
+    def test_each_read_fetches_current_authority_and_reuses_only_identical_signed_history(self):
+        def read():
+            return self.client.read(UID, self.f.vault, self.fence)
+
+        with patch.object(
+            user_vault_authority, "verify_registry", wraps=user_vault_authority.verify_registry
+        ) as replay:
+            first = read()
+            again = read()
+            self.assertEqual(first.cursor.head(), again.cursor.head())
+            self.assertEqual(self.wire.call_count, 2)
+            self.assertEqual(replay.call_count, 1)
+
+            self.client.wall_clock = lambda: 949
+            with self.assertRaises(ContractError):
+                read()
+            self.client.wall_clock = lambda: 1000
+            self.authority["registry"]["registrySequence"] += 1
+            with self.assertRaises(ContractError):
+                read()
+            self.authority["registry"]["registrySequence"] -= 1
+            self.assertEqual(replay.call_count, 1)
+
+            cert = self.authority["registryHistory"][-1]["entries"][0]["certificate"]
+            signature = cert["signature"]
+            cert["signature"] = ("A" if signature[0] != "A" else "B") + signature[1:]
+            with self.assertRaises(ContractError):
+                read()
+            self.assertEqual(replay.call_count, 2)
+            cert["signature"] = signature
+            self.assertEqual(read().cursor.head(), first.cursor.head())
+            self.assertEqual(replay.call_count, 2)
+
+            bundle = self.f.make_bundle(previous=first.cursor.registry, issued_at=975)
+            following = self.f.verify(bundle, previous=first.cursor.registry)
+            self.authority["registryHistory"].append(bundle)
+            self.authority["registry"] = PrivateRegistryCursor(following, 2).head()
+            self.assertEqual(read().cursor.head(), self.authority["registry"])
+            self.assertEqual(replay.call_count, 4)
 
     def test_slow_headers_can_use_remaining_budget_with_bounded_connection(self):
         seen = []
