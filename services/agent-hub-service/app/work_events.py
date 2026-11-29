@@ -119,7 +119,9 @@ class WorkConnection(HTTPSConnection):
         try:
             raw.settimeout(self.timeout)
             raw.connect(sockaddr)
-            self.sock = ssl.create_default_context().wrap_socket(raw, server_hostname=HOST)
+            context = ssl.create_default_context()
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            self.sock = context.wrap_socket(raw, server_hostname=HOST)
         except BaseException:
             raw.close()
             raise
