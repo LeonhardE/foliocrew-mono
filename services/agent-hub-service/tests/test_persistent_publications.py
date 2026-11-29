@@ -92,6 +92,30 @@ class PublicationTests(unittest.TestCase):
     def rejects(self, code, action):
         self.fx.rejects(code, action)
 
+    def test_resealed_resource_resolves_original_only_for_the_same_scope_and_revision(self):
+        c = self.context()
+        original = self.seal(c)
+
+        def resolve(context, carrier):
+            return self.service.publish(
+                UID,
+                self.f.vault,
+                identities.CONNECTION,
+                carrier,
+                context["stableOperationId"],
+                resolve_resource=True,
+            )
+
+        first = resolve(c, original)
+        recovered = resolve(c, self.seal(c))
+        self.assertEqual(recovered, {**first, "envelope": original})
+        changed = {**c, "ownerEnvelopeFingerprint": "f" * 64}
+        self.rejects("idempotency_conflict", lambda: resolve(changed, self.seal(changed)))
+        self.rejects("idempotency_conflict", lambda: self.publish(c, self.seal(c)))
+        self.create_task()
+        task = self.context("task")
+        self.rejects("recipient_binding_mismatch", lambda: resolve(task, self.seal(task)))
+
     def test_exact_retry_after_transport_expiry_and_source_outage_uses_original_ciphertext(self):
         c = self.context()
         carrier = self.seal(c)

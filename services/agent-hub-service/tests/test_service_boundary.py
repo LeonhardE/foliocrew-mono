@@ -82,6 +82,7 @@ class AgentHubBoundaryTests(unittest.TestCase):
                     "/agent/v3/persistent/owners/{owner}/vaults/{vault}/connections/{connection}/runs/receipt",
                     "/agent/v3/persistent/owners/{owner}/vaults/{vault}/connections/{connection}/runs/input",
                     "/api/v2/persistent-content/{vault_id}/connections/{connection_id}/publications",
+                    "/api/v2/persistent-content/{vault_id}/connections/{connection_id}/resource-publications",
                     "/api/v2/persistent-content/{vault_id}/tasks/{task_id}/authority",
                     "/api/v2/persistent-content/{vault_id}/connections/{connection_id}/operations/{operation_id}",
                     "/api/v3/agent-credentials/{vault}/{connection}/restoration",
