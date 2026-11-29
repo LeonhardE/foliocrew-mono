@@ -234,6 +234,33 @@ for (const locale of ["en", "zh", "zh-Hant"]) {
     assert.ok(render({ locale, name: false }).includes(messages.loadingName));
   });
 }
+test("normal schedule and assignment writes never advertise an unknown outcome", () => {
+  const messages = require("../messages/zh.json").taskCenter;
+  for (const action of ["set_rules", "remove_assignment", "set_assignment"]) {
+    const pending = { taskId: "task_PRIVATE_ID", operationId: "sent", action };
+    const saving = render({ locale: "zh", centerPatch: { pending, busy: true } });
+    assert.ok(!saving.includes(messages.unknownSave));
+    assert.ok(!saving.includes(messages.retryOriginal));
+    const interrupted = render({ locale: "zh", centerPatch: { pending, busy: false } });
+    assert.ok(interrupted.includes(messages.unknownSave));
+    assert.ok(interrupted.includes(messages.checkSave));
+  }
+});
+test("an active draft save hides only its own recovery controls", () => {
+  const messages = require("../messages/zh.json").taskCenter;
+  const pending = { taskId: "task_PRIVATE_ID", operationId: "active" };
+  const modelPatch = { pending, pendingOperations: [pending], busy: true };
+  assert.ok(!render({ locale: "zh", modelPatch }).includes(messages.unknownSave));
+  const other = { taskId: "other", operationId: "other" };
+  const mixed = render({
+    locale: "zh",
+    modelPatch: { ...modelPatch, pendingOperations: [pending, other] },
+  });
+  assert.ok(mixed.includes(messages.checkSave));
+  assert.ok(!mixed.includes(messages.retryOriginal));
+  const interrupted = render({ locale: "zh", modelPatch: { ...modelPatch, busy: false } });
+  assert.ok(interrupted.includes(messages.retryOriginal));
+});
 test("task actions live inside the task and technical IDs never replace verified names", () => {
   const html = render();
   assert.match(html, /Daily &lt;brief&gt;/);
