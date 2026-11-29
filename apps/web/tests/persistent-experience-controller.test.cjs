@@ -86,6 +86,26 @@ test("a committed publication with a lost acknowledgement resumes by exact recei
   assert.equal(calls.filter((c) => c.options.method === "POST").length, 1);
   assert.equal(calls.find((c) => c.options.method === "POST").options.json, packet.body);
 });
+test("an unchanged source in a new assignment resolves its signed original with one request", async () => {
+  const original = { fingerprint: "b".repeat(64), envelope: { verifiedByWorker: true } };
+  const calls = [];
+  const h = harness(async (_service, path, options) => {
+    calls.push({ path, options });
+    return original;
+  });
+  let verified = false;
+  h.w.finishPersistentPending = async (actor, receipt) => {
+    assert.equal(actor.connectionId, connection.connectionId);
+    assert.equal(receipt, original);
+    verified = true;
+  };
+  await h.c.send(connection, { ...packet, context: { ref: { kind: "channel_follows" } } }, false);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].path, /\/resource-publications$/);
+  assert.equal(calls[0].options.method, "POST");
+  assert.equal(calls[0].options.headers["Idempotency-Key"], packet.operationId);
+  assert.ok(verified);
+});
 test("a delayed receipt after lock cannot clear the sealed original", async () => {
   let release;
   const waiting = new Promise((r) => (release = r)),
