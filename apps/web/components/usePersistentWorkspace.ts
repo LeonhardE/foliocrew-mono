@@ -115,7 +115,7 @@ export function usePersistentWorkspace(
         api: (path: string, options?: any) => Promise<any>,
         assert: () => void,
       ) => Promise<T>,
-      privateRead = true,
+      privateRead: boolean | "authorization" = true,
       display = false,
       prepareDisplay?: (
         api: (path: string, options?: any) => Promise<any>,
@@ -286,7 +286,7 @@ export function usePersistentWorkspace(
         assert();
         const result = await Promise.race([
           (async () => {
-            if (privateRead) {
+            if (privateRead === true) {
               const readCurrent =
                 display && prepareDisplay ? await prepareDisplay(hub, assert) : undefined;
               assert();

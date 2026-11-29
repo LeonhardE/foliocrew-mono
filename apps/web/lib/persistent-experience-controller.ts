@@ -152,7 +152,7 @@ export class PersistentExperienceController {
     this.assert();
     return { actor, identityState, resourceState, receipts, policy };
   }
-  async send(connection: PersistentConnection, packet: Json) {
+  async send(connection: PersistentConnection, packet: Json, recoverReceipt = true) {
     if (packet.kind === "no_change") return;
     if (!["credential", "consent", "revocation", "publication"].includes(packet.kind))
       fail("verification_failed");
@@ -173,10 +173,12 @@ export class PersistentExperienceController {
               (packet.kind === "identity" ? "/operations/" : "/resource-operations/") +
               packet.operationId;
     let receipt: Json | null = null;
-    try {
-      receipt = await this.request(receiptPath);
-    } catch (e) {
-      if (!(e instanceof PersistentExperienceError) || e.code !== "not_found") throw e;
+    if (recoverReceipt) {
+      try {
+        receipt = await this.request(receiptPath);
+      } catch (e) {
+        if (!(e instanceof PersistentExperienceError) || e.code !== "not_found") throw e;
+      }
     }
     if (!receipt) {
       if (credential && packet.registryUpdate) {
@@ -354,23 +356,39 @@ export class PersistentExperienceController {
       fail("invalid_handoff");
     const base = `/api/v3/agent-credentials/${handoff.vaultId}/${handoff.connectionId}`;
     const workspace = this.workspace();
-    const [setup, list, current, slots] = await Promise.all([
+    const connectionRead = this.request("/api/v2/persistent-connections").then((list) => {
+      const connection = list.connections.find(
+        (v: PersistentConnection) => v.connectionId === handoff.connectionId,
+      ) as PersistentConnection | undefined;
+      if (!connection || !["muse", "chatgpt"].includes(connection.provider))
+        return fail("connection_unavailable");
+      this.actor(connection);
+      return connection;
+    });
+    const providerRead = workspace.providerSlotsSupported
+      ? Promise.all([
+          connectionRead,
+          this.request("/api/v3/provider-connections/capabilities"),
+        ]).then(([connection, slots]) =>
+          slots.enabled
+            ? this.request(`/api/v3/provider-connections/${handoff.vaultId}/${connection.provider}`)
+            : null,
+        )
+      : null;
+    // Verify the owner vault alongside the independent Hub reads. Review and every write
+    // below still require successful verification in the same unlocked session.
+    const [setup, connection, current, providerState] = await Promise.all([
       this.request(`${base}/setups/${handoff.setupIntentId}`),
-      this.request("/api/v2/persistent-connections"),
+      connectionRead,
       this.request(base),
-      workspace.providerSlotsSupported
-        ? this.request("/api/v3/provider-connections/capabilities")
-        : null,
+      providerRead,
+      workspace.refreshVault(this.signal, false),
     ]);
-    const connection = list.connections.find(
-      (v: PersistentConnection) =>
-        v.connectionId === handoff.connectionId &&
-        v.clientId === setup.clientId &&
-        v.provider === setup.provider,
-    );
-    if (!connection) fail("connection_unavailable");
+    this.assert();
+    if (connection.clientId !== setup.clientId || connection.provider !== setup.provider)
+      fail("connection_unavailable");
     const actor = this.actor(connection);
-    const [review, providerState, pending] = await Promise.all([
+    const [review, pending] = await Promise.all([
       workspace.inspectAgentCredentialSetup({
         actor,
         handoff,
@@ -378,9 +396,6 @@ export class PersistentExperienceController {
         current,
         hubOrigin: handoff.issuer,
       }),
-      slots?.enabled
-        ? this.request(`/api/v3/provider-connections/${handoff.vaultId}/${connection.provider}`)
-        : null,
       workspace.loadPersistentPending(actor),
     ]);
     this.assert();
@@ -511,7 +526,7 @@ export class PersistentExperienceController {
         ...(current.providerState ? { providerState: current.providerState } : {}),
       }));
     this.assert();
-    await this.send(connection, packet);
+    await this.send(connection, packet, Boolean(pending));
     const installed = await this.request(this.credentialBase(connection));
     if (
       installed.lease?.credentialFingerprint !== packet.expectedLease.credentialFingerprint ||
@@ -812,7 +827,7 @@ export class PersistentExperienceController {
       resources: [...sources.values()],
     });
     this.assert();
-    await this.send(connection, packet);
+    await this.send(connection, packet, false);
     const current = packet.kind === "no_change" ? context : await this.context(connection);
     for (const task of tasks) {
       const authority = await this.taskAuthority(
@@ -831,7 +846,7 @@ export class PersistentExperienceController {
       this.assert();
       if (taskCenter) await taskCenter.beforePublish(p, current, authority.authority);
       this.assert();
-      await this.send(connection, p);
+      await this.send(connection, p, false);
     }
     if (!taskCenter) {
       await this.synchronize(connection);
@@ -933,7 +948,7 @@ export class PersistentExperienceController {
       source,
     });
     this.assert();
-    await this.send(connection, packet);
+    await this.send(connection, packet, false);
   }
   async syncSavedHoldings(saved: SavedHoldingsRevision) {
     const vaultId = this.vault().vaultId;
