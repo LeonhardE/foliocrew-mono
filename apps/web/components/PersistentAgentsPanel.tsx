@@ -209,7 +209,7 @@ export function PersistentAgentsPanel({
     if (!original || !value || !live.current.unlocked) return;
     reviewedHandoff.current = { value, scope: original };
     setReadingAuthorization(true);
-    const reviewed = await execute((c) => c.inspectAuthorization(value));
+    const reviewed = await execute((c) => c.inspectAuthorization(value), "authorization");
     setReadingAuthorization(false);
     if (live.current.active && live.current.scope === original && handoff.current === value) {
       if (reviewed) {
@@ -261,8 +261,9 @@ export function PersistentAgentsPanel({
     const value = authorization?.scope === scope ? authorization : null,
       secret = handoff.current;
     if (!value || !secret) return;
-    const result = await model.execute((c) =>
-      c.authorize(secret, value.value, value.selected, value.lifetimeSeconds),
+    const result = await model.execute(
+      (c) => c.authorize(secret, value.value, value.selected, value.lifetimeSeconds),
+      "authorization",
     );
     if (result && live.current.scope === value.scope) {
       handoff.current = null;

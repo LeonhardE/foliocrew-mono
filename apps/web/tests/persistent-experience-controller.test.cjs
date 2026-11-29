@@ -76,7 +76,8 @@ test("a committed publication with a lost acknowledgement resumes by exact recei
     if (receipt) return receipt;
     return missing();
   });
-  await assert.rejects(h.c.send(connection, packet), /network/);
+  await assert.rejects(h.c.send(connection, packet, false), /network/);
+  assert.equal(calls.length, 1, "a fresh operation starts with the idempotent write");
   assert.equal(h.w.pending, packet);
   assert.equal(h.w.finishes, 0);
   await h.c.resume(connection);
@@ -546,6 +547,53 @@ test("authorization review exposes only the immutable pending connection duratio
   assert.equal((await h.c.inspectAuthorization(handoff)).pendingLifetimeSeconds, 7776000);
   h.w.pending.credentialLifetimeSeconds = null;
   await assert.rejects(h.c.inspectAuthorization(handoff), (e) => e.code === "verification_failed");
+});
+
+test("the provider slot starts loading while the credential setup is still in flight", async () => {
+  let finishSetup, slotStarted;
+  const setupRead = new Promise((resolve) => (finishSetup = resolve));
+  const slotRead = new Promise((resolve) => (slotStarted = resolve));
+  const h = harness(async (_service, path) => {
+    if (path.includes("/setups/")) return setupRead;
+    if (path.endsWith("/persistent-connections")) return { connections: [connection] };
+    if (path.endsWith("/capabilities")) return { enabled: true };
+    if (path.endsWith("/muse")) {
+      slotStarted();
+      return { slot: null };
+    }
+    return { identity: null, lease: null };
+  });
+  h.w.providerSlotsSupported = true;
+  h.w.inspectAgentCredentialSetup = async () => assert.fail("mismatched setup cannot be approved");
+  const review = h.c.inspectAuthorization({
+    issuer: h.c.hubOrigin,
+    connectionId: connection.connectionId,
+    vaultId: connection.vaultId,
+    setupIntentId: "setup_A",
+  });
+  await slotRead;
+  finishSetup({ provider: "chatgpt", clientId: connection.clientId });
+  await assert.rejects(review, (e) => e.code === "connection_unavailable");
+});
+
+test("an unsuccessful parallel vault verification prevents approval", async () => {
+  const h = harness(async (_service, path) =>
+    path.endsWith("/persistent-connections")
+      ? { connections: [connection] }
+      : { clientId: connection.clientId, provider: connection.provider },
+  );
+  h.w.refreshVault = async () => {
+    throw new ErrorType("untrusted_vault");
+  };
+  h.w.inspectAgentCredentialSetup = async () => assert.fail("must verify the vault first");
+  h.w.prepareAgentCredential = async () => assert.fail("must not prepare an approval");
+  const handoff = {
+    issuer: h.c.hubOrigin,
+    connectionId: connection.connectionId,
+    vaultId: connection.vaultId,
+    setupIntentId: "setup_A",
+  };
+  await assert.rejects(h.c.authorize(handoff, {}, []), (e) => e.code === "untrusted_vault");
 });
 
 test("restoration follows equivalent descriptors across server JSON property order", async () => {
