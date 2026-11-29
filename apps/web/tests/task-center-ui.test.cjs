@@ -247,7 +247,7 @@ test("Request a run requires verified status for this head and shows existing pr
     selectedRecord: record,
     currentAssignments: [{ assignment: { assignmentId: "current", provider: "muse" } }],
   };
-  const disabled = /disabled="">Request a run<\/button>/;
+  const disabled = /disabled="">(?:Request a run|Get instruction for one run)<\/button>/;
   assert.doesNotMatch(render({ centerPatch: center }), disabled);
   for (const patch of [
     { runState: "loading" },
@@ -557,3 +557,97 @@ test("only the task-list homepage reports ready after current lists names capabi
   assert.doesNotMatch(state({ navigating: true }), /data-load-scope|data-load-state/);
   assert.doesNotMatch(state(), /PRIVATE|owner_A|vault_A/);
 });
+
+for (const locale of ["en", "zh", "zh-Hant"]) {
+  test(`Muse instructions bind to the saved schedule and the waiting assignment in ${locale}`, () => {
+    const messages = require(`../messages/${locale}.json`).taskCenter;
+    const taskId = "task_PRIVATE_ID";
+    const muse = { assignmentId: "assigned_muse", assignmentVersion: 2, provider: "muse" };
+    const schedule = {
+      frequency: "weekly",
+      days: [2, 5],
+      localTime: "22:00",
+      timeZone: "America/Toronto",
+    };
+    const center = {
+      selectedRecord: {
+        taskId,
+        taskVersion: 1,
+        executionEpoch: 1,
+        rules: { definition: { schedule } },
+      },
+      runState: "ready",
+      currentAssignments: [{ assignment: muse }],
+    };
+    const initial = render({ locale, centerPatch: center });
+    assert.ok(initial.includes(messages.prepareManualPrompt));
+    assert.ok(initial.includes(messages.scheduleInstruction));
+    assert.ok(initial.includes(messages.days[2]) && initial.includes(messages.days[5]));
+    assert.match(initial, /22:00 · America\/Toronto/);
+    assert.match(initial, /reportPlanAssigned/);
+    const request = (version, stage) => ({
+      [taskId]: [
+        {
+          aggregate: { hasActiveExecutors: true },
+          snapshot: {
+            requestId: "existing_request",
+            executors: [{ ...muse, assignmentVersion: version, stage }],
+          },
+        },
+      ],
+    });
+    const waiting = render({ locale, centerPatch: { ...center, manual: request(2, "waiting") } });
+    assert.match(waiting, /beginManual/);
+    assert.match(waiting, /existing_request/);
+    assert.ok(!waiting.includes(messages.prepareManualPrompt));
+    for (const manual of [request(1, "waiting"), request(2, "running")])
+      assert.doesNotMatch(render({ locale, centerPatch: { ...center, manual } }), /beginManual/);
+    assert.doesNotMatch(
+      render({
+        locale,
+        centerPatch: {
+          ...center,
+          currentAssignments: [{ assignment: { ...muse, provider: "chatgpt" } }],
+        },
+      }),
+      /beginManual|reportPlanAssigned/,
+    );
+    assert.doesNotMatch(
+      render({ locale, centerPatch: center, modelPatch: { historical: true } }),
+      /reportPlanAssigned/,
+    );
+    const manualOnly = render({
+      locale,
+      centerPatch: {
+        ...center,
+        selectedRecord: { ...center.selectedRecord, rules: { definition: { schedule: null } } },
+      },
+    });
+    assert.ok(manualOnly.includes(messages.museSetSchedule));
+    assert.doesNotMatch(manualOnly, /reportPlanAssigned/);
+    const calls = [];
+    render({
+      locale,
+      centerPatch: {
+        ...center,
+        currentAssignments: [
+          ...center.currentAssignments,
+          { assignment: { provider: "chatgpt", assignmentId: "other" } },
+        ],
+        command: (...args) => calls.push(args),
+      },
+      interact(draw) {
+        const button = all(
+          draw(),
+          (n) => n.type === "button" && n.props.children === messages.prepareManualPrompt,
+        )[0];
+        assert.equal(calls.length, 0);
+        assert.equal(button.props.disabled, false);
+        button.props.onClick();
+      },
+    });
+    assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+      [taskId, "manual_intent", ["assigned_muse"]],
+    ]);
+  });
+}

@@ -576,7 +576,7 @@ test("a failed manual click never opens a past run, and confirmed progress stays
       Object.assign(center.selectedRecord, model.selected);
       center.runState = "ready";
       center.currentAssignments = [
-        { assignment: { assignmentId: "assignment_A", provider: "muse" } },
+        { assignment: { assignmentId: "assignment_A", provider: "chatgpt" } },
       ];
       center.selectedRecord.assignments = center.currentAssignments;
       center.manual.task_A = [old];
