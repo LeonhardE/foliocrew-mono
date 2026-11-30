@@ -36,7 +36,10 @@ DEFINITION = {
         "Run the specified Foliocrew task on this connected private Agent host. "
         "For manual events use pendingManual and beginManual with the supplied triggerId as "
         "requestId. For scheduled events use dueAssigned and beginAssigned with that "
-        "baseTriggerId. Verify the current assignment, read the latest authorized inputs, "
+        "baseTriggerId. Wait for the claim command to finish. If its response is lost, retry "
+        "beginAssigned once with the same taskId and baseTriggerId to recover the original run. "
+        "Honor explicit access or assignment errors. If already completed, verify its receipt. "
+        "Otherwise verify the current assignment, read the latest authorized inputs, "
         "submit the report on the original run and verify its receipt."
     ),
     "delivery": ["webhook"],

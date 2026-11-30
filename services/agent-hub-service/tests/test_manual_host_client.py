@@ -46,6 +46,7 @@ class ManualHostTests(unittest.TestCase):
             and "value" in result
         ):
             self.drop_begin = False
+            self.committed_run_id = result["value"]["manifest"]["runId"]
             return {"networkError": True}
         if (
             getattr(self, "tamper", False)
@@ -104,7 +105,13 @@ class ManualHostTests(unittest.TestCase):
         self.peer.call("initialize")
         (scheduled,) = self.peer.call("dueAssigned")
         self.assertEqual(scheduled["taskId"], TASK)
+        self.drop_begin = True
+        self.assertEqual(
+            self.peer.call("beginAssigned", scheduled, ok=False)["error"],
+            "runtime_network_unavailable",
+        )
         scheduled_run = self.peer.call("beginAssigned", scheduled)
+        self.assertEqual(scheduled_run["runId"], self.committed_run_id)
 
         manual_peer = sessions.RuntimePeer(self.handle)
         self.addCleanup(manual_peer.close)

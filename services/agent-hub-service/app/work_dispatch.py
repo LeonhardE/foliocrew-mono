@@ -1,6 +1,8 @@
 """Durable, idempotent notifications for ChatGPT's private task executor."""
 
 import hashlib
+import logging
+import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
@@ -266,10 +268,22 @@ def dispatch(store, path, *, clock=time.time, send=work_events.send_callback):
     keys = [packet["secret"]]
     if packet.get("rotateUntil", 0) > now:
         keys.append(packet["previous"])
+    callback_status = None
     try:
-        status, _ = send(packet["target"], keys, route["id"], event, body, now)
+        callback_status, _ = send(packet["target"], keys, route["id"], event, body, now)
     except (OSError, ValueError):
-        status = 503
+        pass
+    status = callback_status or 503
+    if os.getenv("HUB_LOG_RUN_CHECKPOINTS") == "1":
+        # A scheduler 200 only confirms the drain. Capture the actual callback response separately.
+        tag = hashlib.sha256(row["triggerId"].encode("utf-8")).hexdigest()[:20]
+        logging.getLogger("uvicorn.error.hub_run_checkpoint").info(
+            "work_callback kind=%s tag=%s attempt=%d status=%s",
+            row["kind"],
+            tag,
+            row["attempts"],
+            callback_status if callback_status is not None else "transport_error",
+        )
 
     def finish(unit):
         if unit.get(path) != row:
