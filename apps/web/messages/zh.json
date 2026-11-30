@@ -1665,6 +1665,8 @@
     "preparingExecutor": "已保存 · 正在为 Agent 准备资料…",
     "continueActivation": "继续启用",
     "confirm": "确认并保存",
+    "done": "完成",
+    "checkExecutorSetup": "检查执行者设置",
     "next": "下一步",
     "taskViews": "任务视图",
     "overview": "概览",
