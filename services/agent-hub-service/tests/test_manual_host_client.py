@@ -6,11 +6,14 @@ import private_client_fixture as sessions
 import test_task_center_host as hosts
 from fixtures import UID
 from test_oauth import TASK
+from test_persistent_content import PersistentContentFixture
 from test_persistent_identity_store import CONNECTION
 
 from app.manual_intents import ManualAgentService, ManualOwnerService
+from app.persistent_results import PersistentOwnerResultService
 from folioview_shared.encrypted.crypto import _signed_parts
 from folioview_shared.encrypted.errors import ContractError
+from folioview_shared.encrypted.persistent_content import open_persistent_content
 
 
 class ManualHostTests(unittest.TestCase):
@@ -52,8 +55,8 @@ class ManualHostTests(unittest.TestCase):
             result["value"]["manualControl"] = self.f.sign({"action": "manual_intent"})
         return result
 
-    def prepare_manual(self):
-        self.enroll_center()
+    def prepare_manual(self, provider="muse", schedule=None):
+        self.enroll_center(provider, schedule)
         self.owner = ManualOwnerService(self.store, clock=lambda: self.fx.now)
         self.center_agent = ManualAgentService(
             self.store,
@@ -81,6 +84,67 @@ class ManualHostTests(unittest.TestCase):
         )
         self.owner.manual(UID, self.f.vault, TASK, self.f.sign(p), p["stableOperationId"])
         return {"taskId": TASK, "requestId": p["stableOperationId"]}
+
+    def test_chatgpt_manual_finishes_while_same_task_scheduled_run_is_open(self):
+        manual = self.prepare_manual(
+            provider="chatgpt",
+            schedule={
+                "frequency": "daily",
+                "days": [],
+                "localTime": "19:17",
+                "timeZone": "America/Toronto",
+                "graceMinutes": 5,
+                "effectiveFrom": 1000,
+                "dstGap": "skip",
+                "dstFold": "first",
+            },
+        )
+        self.fx.now = 1034
+        self.peer.call("clock", {"now": self.fx.now})
+        self.peer.call("initialize")
+        (scheduled,) = self.peer.call("dueAssigned")
+        self.assertEqual(scheduled["taskId"], TASK)
+        scheduled_run = self.peer.call("beginAssigned", scheduled)
+
+        manual_peer = sessions.RuntimePeer(self.handle)
+        self.addCleanup(manual_peer.close)
+        manual_peer.call(
+            "load", {"directory": self.directory, "actor": self.actor, "provider": "chatgpt"}
+        )
+        manual_peer.call("clock", {"now": self.fx.now})
+        manual_peer.call("initialize")
+        manual_run = manual_peer.call("beginManual", manual)
+        self.assertNotEqual(manual_run["runId"], scheduled_run["runId"])
+
+        history = PersistentOwnerResultService(self.store, clock=lambda: self.fx.now)
+        results = {}
+        for kind, peer, run in (
+            ("manual", manual_peer, manual_run),
+            ("scheduled", self.peer, scheduled_run),
+        ):
+            run_id = run["runId"]
+            for item in run["inputs"]:
+                peer.call("input", {"runId": run_id, "publicationId": item["publicationId"]})
+            context = PersistentContentFixture.content_context(self.f, "result_revision")
+            report = PersistentContentFixture.private_content(self.f, context)["payload"]
+            report["title"] = f"Synthetic {kind} report"
+            saved = peer.call("submit", {"runId": run_id, "report": report})
+            self.assertEqual(peer.call("receipt", {"runId": run_id}), saved)
+            results[kind] = saved["resultId"]
+            envelope = history.owner_get(UID, self.f.vault, saved["resultId"])["envelope"]
+            _, proof = _signed_parts(envelope["proof"])
+            self.assertEqual(proof["context"]["runId"], run_id)
+            opened = open_persistent_content(
+                envelope["jwe"], self.f.keys["recovery_enc"], context=proof["context"]
+            )
+            self.assertEqual(opened["payload"], report)
+
+        self.assertNotEqual(results["scheduled"], results["manual"])
+        feed = self.owner.results(UID, self.f.vault, TASK, {"limit": 20, "cursor": None})
+        self.assertCountEqual(
+            [(item["triggerKind"], item["metadata"]["resultId"]) for item in feed["items"]],
+            results.items(),
+        )
 
     def test_private_bundle_recovers_same_manual_pickup_after_network_loss_and_restart(self):
         args = self.prepare_manual()
