@@ -660,7 +660,7 @@ export function usePersistentWorkspace(
     execute,
     canSyncHoldings: Boolean(scope && hubOrigin && auth.agentHubConfigured),
     executeTaskActivation: <T>(action: Parameters<typeof execute<T>>[0]) =>
-      execute(action, true, false, undefined, false, 180000),
+      execute(action, "authorization", false, undefined, false, 180000),
     review: (connection: PersistentConnection) => execute((c) => c.review(connection)),
     approve: (
       connection: PersistentConnection,

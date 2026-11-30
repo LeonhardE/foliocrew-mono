@@ -379,6 +379,55 @@ test("source revision changing during owner retrieval prevents any new encryptio
   assert.equal(seals, 0);
   assert.equal(h.w.finishes, 0);
 });
+test("activation follows only one advance of the same source and signs only the re-read content", async () => {
+  const item = {
+    ref: {
+      kind: "channel_follows",
+      sourceService: "user",
+      resourceId: "approved",
+      incarnation: "inc_A",
+    },
+    sourceEpoch: 1,
+    revision: 1,
+    state: "ready",
+  };
+  const catalogue = (row) => ({ groups: [{ items: [row] }] });
+  for (const outcome of ["stable", "advance", "second advance", "replaced", "revoked"]) {
+    let reads = 0,
+      checks = 0;
+    const sealed = [];
+    const h = harness(async (_service, path) => {
+      assert.equal(path, "/api/v1/channel-follows");
+      reads++;
+      return { items: [], limit: 50, revision: outcome === "stable" ? 1 : 2 };
+    });
+    h.c.catalogue = async () => {
+      checks++;
+      return catalogue({
+        ...item,
+        revision: outcome === "stable" ? 1 : outcome === "second advance" ? checks + 1 : 2,
+        sourceEpoch: outcome === "replaced" ? 2 : 1,
+        state: outcome === "revoked" ? "disconnected" : "ready",
+      });
+    };
+    h.w.preparePersistentResource = async ({ source }) => {
+      sealed.push([source.revision, source.response.revision]);
+      return { kind: "no_change" };
+    };
+    const publication = h.c.publishResource(connection, {}, item, catalogue(item), true);
+    if (outcome === "stable" || outcome === "advance") {
+      await publication;
+      const revision = outcome === "stable" ? 1 : 2;
+      assert.deepEqual(sealed, [[revision, revision]]);
+    } else {
+      await assert.rejects(publication, /source_unavailable/);
+      assert.deepEqual(sealed, []);
+    }
+    assert.equal(reads, outcome === "advance" || outcome === "second advance" ? 2 : 1);
+    assert.equal(reads, checks);
+  }
+});
+
 test("a repeated confirmation sends the sealed original credential and never generates another key approval", async () => {
   const h = harness(async () => ({
     lease: { credentialFingerprint: "credential_A" },
