@@ -442,6 +442,8 @@ for (const newTask of [false, true]) {
 for (const [scenario, expected] of [
   ["reschedule", ["set_rules", "set_assignment"]],
   ["same schedule", []],
+  ["pending publication", []],
+  ["check setup", []],
   ["initially stale", ["set_rules"]],
   ["deselect", ["set_rules", "remove_assignment"]],
   ["concurrent replacement", ["set_rules"]],
@@ -451,11 +453,15 @@ for (const [scenario, expected] of [
 ]) {
   test(`saving a task with an existing Muse assignment: ${scenario}`, async () => {
     const commands = [];
+    let checks = 0,
+      reads = 0,
+      localPendingReads = 0;
     const p = picker({
       mode: "available",
       schedule: { frequency: "daily", days: [], localTime: "15:37", timeZone: "America/Toronto" },
       setup({ model, center, persistent, workspace }) {
         const state = center.selectedRecord;
+        state.taskId = model.selected.taskId;
         const d = state.rules.definition;
         const versions = { taskVersion: 1, executionEpoch: 1, ruleVersion: 2, lifecycleEpoch: 1 };
         Object.assign(d, versions);
@@ -479,7 +485,10 @@ for (const [scenario, expected] of [
         center.currentAssignments = row.plan.currentAssignment ? [row] : [];
         center.executors.providers = row.plan.currentAssignment ? ["muse"] : [];
         center.base = (id) => id;
-        center.api = async () => state;
+        center.api = async () => {
+          reads++;
+          return state;
+        };
         center.load = async () => {};
         center.command = async (id, action, value, reviewed) => {
           assert.equal(reviewed, state);
@@ -493,6 +502,10 @@ for (const [scenario, expected] of [
           else assert.equal(value.authorityFingerprint, row.assignment.authorityFingerprint);
         };
         workspace.verifyTaskCenterState = async (current) => current;
+        workspace.loadPersistentPending = async () => {
+          localPendingReads++;
+          return scenario === "pending publication" ? { kind: "publication" } : null;
+        };
         persistent.views = [
           {
             connection: { provider: "muse", status: "active", ...credential },
@@ -501,6 +514,7 @@ for (const [scenario, expected] of [
         ];
         const controller = {
           async approveTask(connection, selected, { state: reviewedState, beforePublish }) {
+            checks++;
             assert.equal(reviewedState, state);
             const reviewedHead = row.authority;
             if (scenario === "publication changed") row.authority = { fingerprint: "replaced" };
@@ -537,14 +551,26 @@ for (const [scenario, expected] of [
         input.props.onChange({ target: { checked: false } });
       if (scenario === "concurrent replacement")
         p.center.selectedRecord.assignments[0].assignment.assignmentVersion++;
-      if (scenario !== "same schedule") {
+      const untouched = ["same schedule", "pending publication", "check setup"].includes(scenario);
+      if (!untouched) {
         const time = all(p.draw(), (n) => n.type === "input" && n.props.type === "time")[0];
         time.props.onChange({ target: { value: "14:37" } });
       }
       p.button(p.draw(), p.messages.next).props.onClick();
-      p.button(p.draw(), p.messages.confirm).props.onClick();
+      const action =
+        scenario === "check setup"
+          ? p.messages.checkExecutorSetup
+          : untouched
+            ? p.messages.done
+            : p.messages.confirm;
+      p.button(p.draw(), action).props.onClick();
       await new Promise((resolve) => setImmediate(resolve));
       assert.deepEqual(commands, expected);
+      if (untouched) {
+        assert.equal(localPendingReads, scenario === "check setup" ? 0 : 1);
+        assert.equal(checks, scenario === "same schedule" ? 0 : 1);
+        if (scenario === "same schedule") assert.equal(reads, 0);
+      }
       if (
         [
           "concurrent replacement",

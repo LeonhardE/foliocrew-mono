@@ -142,6 +142,7 @@ export function TaskCenterView({
     [localError, setLocalError] = useState(""),
     [activation, setActivation] = useState<"schedule" | "prepare" | null>(null);
   const finishing = useRef(false),
+    openedRecord = useRef<TaskCenterModel["selectedRecord"]>(undefined),
     removals = useRef(new Map<string, number>()),
     reopen = useRef<string | null>(null),
     live = useRef({ scope: center.scope, task: model.selected?.taskId });
@@ -269,6 +270,7 @@ export function TaskCenterView({
     }
   }, [model.form, model.dirty, model.busy, model.openTask]);
   const start = (seed?: TaskRequest["binding"]) => {
+    openedRecord.current = undefined;
     const content = defaultTask(seed ? "brief" : "custom");
     content.name = "";
     content.goal = "";
@@ -519,7 +521,72 @@ export function TaskCenterView({
     setLocalError("");
     if (model.dirty) void model.save(false);
   };
-  const confirm = () => {
+  // Exiting an unchanged review is a local action. A changed head, unresolved
+  // assignment or interrupted save still needs the normal activation path.
+  const unchanged = Boolean(
+    mode === "edit" &&
+    selected?.status === "active" &&
+    record &&
+    record === openedRecord.current &&
+    record.taskId === task &&
+    savedRules &&
+    savedRules.taskVersion === selected.taskVersion &&
+    savedRules.executionEpoch === selected.executionEpoch &&
+    !model.dirty &&
+    !model.pending &&
+    !center.pending &&
+    !model.pendingOperations.some((op) => op.taskId === task) &&
+    !model.drafts.some((draft) => draft.taskId === task) &&
+    !localError &&
+    !model.error &&
+    !center.error &&
+    center.executors.status === "ready" &&
+    !removals.current.size &&
+    JSON.stringify(scheduled ? schedule : null) === JSON.stringify(savedSchedule) &&
+    assignments.filter((row) => row.assignment.status === "active").length === providers.length &&
+    providers.every((provider) => {
+      const row = currentAssignments.find((entry) => entry.assignment.provider === provider);
+      const view = available.find((entry) => entry.connection.provider === provider);
+      const credential = view?.credential?.reference;
+      return (
+        row &&
+        credential &&
+        !view.pending &&
+        !view.error &&
+        row.authority?.fingerprint &&
+        row.authority?.fingerprint === row.assignment.authorityFingerprint &&
+        Object.entries(credential).every(([key, value]) => row.assignment.credential[key] === value)
+      );
+    }),
+  );
+  const confirm = async () => {
+    if (unchanged) {
+      const reviewed = live.current;
+      setLocalBusy(true);
+      try {
+        const pending = await Promise.all(
+          providers.map((provider) => {
+            const { connectionId, clientId } = available.find(
+              (v) => v.connection.provider === provider,
+            )!.connection;
+            return workspace.loadPersistentPending({ connectionId, clientId });
+          }),
+        );
+        if (reviewed.scope !== live.current.scope || reviewed.task !== live.current.task) return;
+        if (!pending.some(Boolean)) {
+          setTab("overview");
+          setMode("browse");
+          return;
+        }
+      } catch {
+        if (reviewed.scope === live.current.scope && reviewed.task === live.current.task)
+          setLocalError("request_failed");
+        return;
+      } finally {
+        if (reviewed.scope === live.current.scope && reviewed.task === live.current.task)
+          setLocalBusy(false);
+      }
+    }
     if (model.dirty) {
       finishing.current = true;
       void model.save(true);
@@ -1288,6 +1355,11 @@ export function TaskCenterView({
                   </div>
                 )}
                 <footer className={styles.footer}>
+                  {step === 3 && unchanged && providers.length > 0 && (
+                    <button disabled={busy} onClick={() => void configure()}>
+                      {t("checkExecutorSetup")}
+                    </button>
+                  )}
                   <button
                     disabled={busy}
                     onClick={() => {
@@ -1321,7 +1393,9 @@ export function TaskCenterView({
                           ? t(
                               localError === "task_activation_unconfirmed"
                                 ? "continueActivation"
-                                : "confirm",
+                                : unchanged
+                                  ? "done"
+                                  : "confirm",
                             )
                           : t("next")}
                   </button>
@@ -1370,6 +1444,7 @@ export function TaskCenterView({
                       (center.enabled && (!record || center.executors.status !== "ready"))
                     }
                     onClick={() => {
+                      openedRecord.current = record;
                       removals.current.clear();
                       setProviders(center.executors.providers);
                       setMode("edit");

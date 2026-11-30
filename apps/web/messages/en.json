@@ -1665,6 +1665,8 @@
     "preparingExecutor": "Saved · Preparing Agent and resources…",
     "continueActivation": "Continue setup",
     "confirm": "Confirm & save",
+    "done": "Done",
+    "checkExecutorSetup": "Check agent setup",
     "next": "Next",
     "taskViews": "Task views",
     "overview": "Overview",
