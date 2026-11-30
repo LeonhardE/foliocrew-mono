@@ -6,27 +6,33 @@ agent permissions and reports. This repository is
 
 Anonymous visitors can browse markets and charts. Google sign-in enables private watchlists and
 preferences. The resource library imports holdings locally and saves encrypted snapshots; a Passkey
-unlocks the private workspace. Resources, Tasks, Agent and Inbox share that unlock within the same
+unlocks the private workspace. Resources, Tasks and Agent management share that unlock within the same
 signed-in browser session, including supported refreshes and tabs. Explicit sign-out clears it.
 
-The persistent Muse integration is implemented behind separate feature gates that default to off and
-require explicit activation for each deployment instance. Its intended
-experience is one lasting connection, explicit permission for selected resources and their future
-versions, and reports in Inbox. Native schedules and real Muse execution require separate acceptance;
-merging code or passing synthetic tests does not establish real Muse or cross-day acceptance.
-The gated flow distinguishes requested schedules, Muse-reported plan state and actual run/report receipts.
-Approved resource updates synchronize encrypted while the owner is signed in and unlocked; native
-execution can use already synchronized, approved versions after sign-out.
+## Running tasks with an Agent
+
+Start in **Agent management** to connect Muse or ChatGPT Work. The setup dialog includes the
+connector address, a link to the host, and instructions in English, Simplified Chinese and
+Traditional Chinese. In **Tasks**, choose the resources and executor. Reports appear under
+**Results** on the task that requested them. [Agent connection guide](apps/web/docs/agent-integration.md)
+
+| Executor     | How to start a report                                                                                                                                            | What has been verified                                                                                                                                                                                                          |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Muse         | Copy the task's manual or schedule instructions into the connected Muse conversation and send them. Both ask Muse to write the report back to the original task. | The task page provides both instructions. An ordinary custom connection has yet to demonstrate unattended pickup from Foliocrew alone.                                                                                          |
+| ChatGPT Work | Confirm the Work event subscription during initial setup. Then use **Run now** or save a schedule in Foliocrew.                                                  | Manual runs have returned a report to the original task with both test pages closed. Reliable scheduled writeback with Work closed throughout, and continued operation across subscription renewal, are still under validation. |
+
+Approved resource changes synchronize while the owner's workspace is unlocked. Background runs
+can use synchronized versions within the task's authorization. [Agent Hub runtime](services/agent-hub-service/docs/runtime.md)
 
 ## Workspace
 
 | Page              | Purpose                                                         |
 | ----------------- | --------------------------------------------------------------- |
 | `/` and `/market` | Public instruments, search, daily charts and market data status |
-| `/resources`      | Local holdings import, encrypted save and history retrieval     |
-| `/tasks`          | Versioned analysis instructions and selected resource inputs    |
-| `/agents`         | Connections, resource permissions and activity                  |
-| `/inbox`          | Encrypted reports and evidence, with read/star/archive controls |
+| `/resources`      | Holdings imports, watchlists and followed YouTube channels      |
+| `/tasks`          | Task instructions, resources, schedules, run status and reports |
+| `/agents`         | Connect an executor and review its authorization                |
+| `/inbox`          | Compatibility route to Tasks for existing report links          |
 | `/settings`       | Preferences, Passkey recovery, library keys and devices         |
 
 Daily prices come from yfinance with explicit cache freshness and unavailable states. They are not
@@ -177,6 +183,6 @@ services to match the repository name.
 
 The Hub's explicit `persistent_mode_enabled` input defaults to `false` and preserves the current
 runtime environment. Enabling its native basic flow requires reviewed client registration and producer
-trust, then owner approval of the actual Muse connection and selected resource scope. See the
+trust, then owner approval of the actual Agent connection and selected resource scope. See the
 [Hub rollout guide](infra/gcp/terraform/envs/prod/agent-hub/README.md#persistent-basic-flow-activation)
 and [Web owner flow](apps/web/docs/agent-integration.md#persistent-owner-flow). No repository or image release grants that access.
