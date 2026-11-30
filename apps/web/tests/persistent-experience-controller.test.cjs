@@ -618,6 +618,23 @@ test("authorization review exposes only the immutable pending connection duratio
   await assert.rejects(h.c.inspectAuthorization(handoff), (e) => e.code === "verification_failed");
 });
 
+test("an expired invitation cannot be reviewed or submitted", async () => {
+  const h = harness(async (_service, path, options) => {
+    assert.ok(!options?.method || options.method === "GET");
+    if (path.includes("/setups/")) return { expiresAt: Math.floor(Date.now() / 1000) - 1 };
+    if (path.endsWith("/persistent-connections")) return { connections: [connection] };
+    return {};
+  });
+  const handoff = {
+    issuer: h.c.hubOrigin,
+    vaultId: connection.vaultId,
+    connectionId: connection.connectionId,
+    setupIntentId: "expired_setup",
+  };
+  await assert.rejects(h.c.inspectAuthorization(handoff), { code: "invitation_expired" });
+  await assert.rejects(h.c.authorize(handoff, {}, []), { code: "invitation_expired" });
+});
+
 test("the provider slot starts loading while the credential setup is still in flight", async () => {
   let finishSetup, slotStarted;
   const setupRead = new Promise((resolve) => (finishSetup = resolve));

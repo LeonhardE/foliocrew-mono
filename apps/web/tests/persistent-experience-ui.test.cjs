@@ -50,7 +50,7 @@ function render(locale, unlocked, plan, credential = null, duration = null, stat
     Intl,
     navigator: state.navigator,
     window: state.window,
-    setTimeout: () => 0,
+    setTimeout: state.setTimeout ?? (() => 0),
     clearTimeout: () => {},
     Date:
       state.now === undefined
@@ -412,6 +412,64 @@ test("an unlocked workspace opens the pairing review without approving it", asyn
       assert.equal(inspected, 1);
     },
   });
+});
+
+test("an open invitation expires before confirmation, even if its timer was suspended", async () => {
+  for (const suspended of [false, true]) {
+    let timer,
+      writes = 0;
+    const state = {
+      now: 1800000000,
+      active: true,
+      pairing: { setupIntentId: "temporary_invitation" },
+      native: { nativeHandoff: () => null },
+      window: { location: { hash: "#synthetic", search: "" }, history: { replaceState() {} } },
+      setTimeout(callback, delay) {
+        if (delay === 30000) timer = callback;
+        return 1;
+      },
+      model: {
+        async execute(request) {
+          return request({
+            inspectAuthorization: () => ({
+              setup: { expiresAt: 1800000030 },
+              tasks: [],
+              connection: { provider: "chatgpt" },
+            }),
+            authorize() {
+              writes++;
+            },
+          });
+        },
+      },
+      async interact(view) {
+        view();
+        await new Promise(setImmediate);
+        const submit = () =>
+          all(
+            view(),
+            (node) => node.type === "button" && node.props.children === "Authorize and connect",
+          )[0];
+        const button = submit();
+        assert.ok(button);
+        assert.equal(typeof timer, "function");
+        state.now += 30;
+        if (suspended) button.props.onClick();
+        else timer();
+        assert.equal(submit(), undefined);
+        assert.equal(writes, 0);
+        assert.ok(
+          all(
+            view(),
+            (node) =>
+              node.props?.role === "status" &&
+              String(node.props.children).includes("invitation has expired"),
+          ).length,
+        );
+      },
+    };
+    await render("en", true, null, null, null, state);
+  }
 });
 
 test("successful approval offers a copyable final step in every workbench language", async () => {

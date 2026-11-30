@@ -380,7 +380,11 @@ export class PersistentExperienceController {
     // Verify the owner vault alongside the independent Hub reads. Review and every write
     // below still require successful verification in the same unlocked session.
     const [setup, connection, current, providerState] = await Promise.all([
-      this.request(`${base}/setups/${handoff.setupIntentId}`),
+      this.request(`${base}/setups/${handoff.setupIntentId}`).then((setup) => {
+        if (Number.isSafeInteger(setup.expiresAt) && setup.expiresAt <= Date.now() / 1000)
+          fail("invitation_expired");
+        return setup;
+      }),
       connectionRead,
       this.request(base),
       providerRead,
