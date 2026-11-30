@@ -566,7 +566,10 @@ export function useTaskCenter(
       update({ busy: true, error: "" }, start.scope);
       try {
         const packet = await start.workspace.loadTaskCenterPending(task);
-        if (!packet) return;
+        if (!packet) {
+          update({ pending: null }, start.scope);
+          return;
+        }
         update({ pending: packet }, start.scope);
         if (abandon) {
           const bytes = new TextEncoder().encode(
@@ -977,12 +980,32 @@ export function useTaskCenter(
       if (queued && queuedHistory.current === early) queuedHistory.current = null;
       if (record) runReceipts.current.set(record, Date.now());
       setState((s) => ({ ...s, manual: { ...s.manual, [task]: data.items } }));
+      return data.items as J[];
     };
+    const selectedWorkspace = live.current.workspace;
     const readPending = async () => {
-      const pending = await live.current.workspace.loadTaskCenterPending(task);
-      if (valid() && !writes.current) update({ pending }, scope);
+      const packet = await selectedWorkspace.loadTaskCenterPending(task);
+      if (valid() && !writes.current) update({ pending: packet }, scope);
+      return packet;
     };
-    void Promise.all([readHistory(), readPending()]).then(
+    const checkControls = async () => {
+      const [items, packet] = await Promise.all([readHistory(), readPending()]);
+      if (!valid() || writes.current || packet?.action !== "manual_intent") return;
+      // Recover a lost response only when this exact request is already in the owner's history.
+      if (
+        !items?.some(
+          ({ snapshot }) => snapshot?.taskId === task && snapshot.requestId === packet.operationId,
+        )
+      )
+        return;
+      const data = await api(base(task) + `/manual/${packet.operationId}`, {
+        signal: control.signal,
+      });
+      if (!valid() || writes.current) return;
+      await selectedWorkspace.finishTaskCenterPending(task, data.receipt);
+      if (valid() && !writes.current) update({ pending: null }, scope);
+    };
+    void checkControls().then(
       () => {
         if (valid()) setRunRead({ visit, record, status: "ready" });
       },
