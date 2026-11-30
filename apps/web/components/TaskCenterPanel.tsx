@@ -317,17 +317,26 @@ export function TaskCenterView({
     setLocalError("");
     try {
       if (center.enabled) {
-        let state = await center.api(center.base(selected.taskId));
-        assertScope();
-        const desired = scheduled ? schedule : null,
-          d = state.rules?.definition;
-        const sameSchedule =
+        const desired = scheduled ? schedule : null;
+        const matchesSchedule = (definition: J | undefined) =>
           desired === null
-            ? d?.schedule === null
-            : d?.schedule &&
+            ? definition?.schedule === null
+            : definition?.schedule &&
               ["frequency", "days", "localTime", "timeZone"].every(
-                (k) => JSON.stringify(d.schedule[k]) === JSON.stringify((desired as J)[k]),
+                (k) => JSON.stringify(definition.schedule[k]) === JSON.stringify((desired as J)[k]),
               );
+        // A changed schedule is signed against the version the user reviewed.
+        // The Hub rejects it if another tab has already changed that definition.
+        let state =
+          record?.taskId === selected.taskId &&
+          record.taskVersion === selected.taskVersion &&
+          record.executionEpoch === selected.executionEpoch &&
+          record.rules &&
+          !matchesSchedule(record.rules.definition)
+            ? record
+            : await center.api(center.base(selected.taskId));
+        assertScope();
+        const d = state.rules?.definition;
         let previous = persistent?.tasks.find((v) => v.taskId === selected.taskId)?.authority;
         if (!d && providers.length)
           previous = await center.api(
@@ -337,7 +346,7 @@ export function TaskCenterView({
           !d ||
           d.taskVersion !== selected.taskVersion ||
           d.executionEpoch !== selected.executionEpoch ||
-          !sameSchedule
+          !matchesSchedule(d)
         ) {
           assertScope();
           await center.command(selected.taskId, "set_rules", desired, state, false);
@@ -374,7 +383,18 @@ export function TaskCenterView({
               beforePublish: async (packet, context, reviewedAuthority) => {
                 assert();
                 assertScope();
-                const current = await center.api(center.base(selected.taskId));
+                const loadSlot = () =>
+                  api(`/api/v3/provider-connections/${selected.vaultId}/${provider}`);
+                const willAssign =
+                  packet.kind !== "no_change" ||
+                  !reviewed ||
+                  reviewed.status !== "active" ||
+                  reviewed.credential.connectionId !== view.connection.connectionId ||
+                  reviewed.ruleVersion !== state.rules?.definition.ruleVersion;
+                const [current, prefetchedSlot] = await Promise.all([
+                  center.api(center.base(selected.taskId)),
+                  willAssign ? loadSlot() : null,
+                ]);
                 const verified = await workspace.verifyTaskCenterState(current);
                 assert();
                 assertScope();
@@ -415,9 +435,7 @@ export function TaskCenterView({
                   )
                     return;
                 }
-                const slot = await api(
-                  `/api/v3/provider-connections/${selected.vaultId}/${provider}`,
-                );
+                const slot = prefetchedSlot ?? (await loadSlot());
                 assert();
                 assertScope();
                 if (
