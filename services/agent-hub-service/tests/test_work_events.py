@@ -196,9 +196,19 @@ class WorkDispatchTests(unittest.TestCase):
 
         jobs = self.store.due_work(self.now)
         self.assertEqual(len(jobs), 1)
-        work_dispatch.dispatch(self.store, jobs[0], clock=lambda: self.now, send=deliver)
-        self.assertEqual(self.store.due_work(self.now), [])
-        work_dispatch.dispatch(self.store, jobs[0], clock=lambda: self.now + 20, send=deliver)
+        with (
+            patch.dict(os.environ, {"HUB_LOG_RUN_CHECKPOINTS": "1"}),
+            self.assertLogs("uvicorn.error.hub_run_checkpoint", level="INFO") as logs,
+        ):
+            work_dispatch.dispatch(self.store, jobs[0], clock=lambda: self.now, send=deliver)
+            self.assertEqual(self.store.due_work(self.now), [])
+            work_dispatch.dispatch(self.store, jobs[0], clock=lambda: self.now + 20, send=deliver)
+        self.assertEqual(len(logs.output), 2)
+        for line, outcome in zip(
+            logs.output, ("attempt=1 status=503", "attempt=2 status=200"), strict=True
+        ):
+            self.assertRegex(line, rf"work_callback kind=manual tag=[a-f0-9]{{20}} {outcome}$")
+            self.assertNotIn(request, line)
         self.assertEqual(len(events), 2)
         self.assertEqual(events[0], events[1])
         self.assertEqual(

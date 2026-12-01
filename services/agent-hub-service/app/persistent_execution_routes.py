@@ -1,6 +1,9 @@
 """Opt-in exact Agent request proofs; no bearer, browser unlock or caller UID."""
 
+import hashlib
+import logging
 import os
+import re
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
@@ -48,16 +51,36 @@ def get_execution():
 Service = Annotated[PersistentExecutionService, Depends(get_execution)]
 
 
+def record_run_checkpoint(method, result):
+    if os.getenv("HUB_LOG_RUN_CHECKPOINTS") != "1" or method not in {
+        "begin",
+        "run_receipt",
+        "input",
+        "submit",
+        "result_receipt",
+    }:
+        return
+    # Only a verified service result can supply the run fingerprint.
+    fingerprint = result.get("manifestFingerprint")
+    if isinstance(fingerprint, str) and re.fullmatch("[0-9a-f]{64}", fingerprint):
+        tag = hashlib.sha256(fingerprint.encode("ascii")).hexdigest()[:20]
+        logging.getLogger("uvicorn.error.hub_run_checkpoint").info(
+            "run_checkpoint step=%s tag=%s", method, tag
+        )
+
+
 def endpoint(method):
     async def handle(owner: str, vault: str, connection: str, request: Request, service: Service):
         _invoke(lambda: recovery_transport(request))
         value = await body(request, {"contractVersion", "proof", "request"}, max_bytes=65536)
-        return await run_in_threadpool(
+        result = await run_in_threadpool(
             _invoke,
             lambda: getattr(service, method)(
                 owner, vault, connection, value["proof"], request.url.path, value["request"]
             ),
         )
+        record_run_checkpoint(method, result)
+        return result
 
     handle.__name__ = "persistent_" + method
     return handle

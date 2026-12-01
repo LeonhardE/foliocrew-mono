@@ -1,5 +1,6 @@
 """Fixed proof routes reject ambient credentials and caller scope selectors."""
 
+import hashlib
 import os
 import unittest
 from types import SimpleNamespace
@@ -11,6 +12,8 @@ from fastapi.testclient import TestClient
 from app.errors import HubErrors
 from app.persistent_execution_routes import get_execution, router
 from app.persistent_plan_routes import agent_router as plans_router
+from app.persistent_result_routes import agent_router as results_router
+from app.persistent_result_routes import get_result_writer
 from folioview_shared.encrypted.constants import CONTRACT_VERSION
 
 SYNTHETIC_OPERATION = "synthetic_operation_0001"
@@ -56,6 +59,61 @@ class ExecutionRouteTests(unittest.TestCase):
         self.assertEqual(
             self.calls, [("owner_A", "vault_A", "connection_A", {"synthetic": True}, self.path, {})]
         )
+
+    def test_opt_in_checkpoints_correlate_only_successful_steps_of_the_same_run(self):
+        self.app.include_router(results_router)
+        fingerprint = "a" * 64
+
+        def reply(*args):
+            return {"manifestFingerprint": fingerprint, "envelope": "synthetic private content"}
+
+        self.app.dependency_overrides[get_execution] = lambda: SimpleNamespace(
+            begin=reply, run_receipt=reply, input=reply
+        )
+        self.app.dependency_overrides[get_result_writer] = lambda: SimpleNamespace(
+            submit=reply, result_receipt=reply
+        )
+        logger = "uvicorn.error.hub_run_checkpoint"
+
+        def send(route, headers=None):
+            return self.client.post(
+                self.base + "/runs/" + route, headers=headers or self.headers, json=self.body
+            )
+
+        with patch.dict(os.environ, {"HUB_LOG_RUN_CHECKPOINTS": "0"}), self.assertNoLogs(logger):
+            self.assertEqual(send("input").status_code, 200)
+        with patch.dict(os.environ, {"HUB_LOG_RUN_CHECKPOINTS": "1"}):
+            with self.assertLogs(logger, "INFO") as logs:
+                for route, code in (
+                    ("begin", 200),
+                    ("receipt", 200),
+                    ("input", 200),
+                    ("submit", 201),
+                    ("result-receipt", 200),
+                ):
+                    self.assertEqual(send(route).status_code, code)
+                fingerprint = "b" * 64
+                self.assertEqual(send("begin").status_code, 200)
+            expected = [
+                (stage, "a" * 64)
+                for stage in ("begin", "run_receipt", "input", "submit", "result_receipt")
+            ]
+            expected.append(("begin", fingerprint))
+            self.assertEqual(
+                [r.getMessage() for r in logs.records],
+                [
+                    f"run_checkpoint step={stage} tag="
+                    + hashlib.sha256(fp.encode("ascii")).hexdigest()[:20]
+                    for stage, fp in expected
+                ],
+            )
+            with self.assertNoLogs(logger):
+                self.assertEqual(
+                    send("input", {**self.headers, "Authorization": "Bearer invalid"}).status_code,
+                    400,
+                )
+                fingerprint = "unexpected private field"
+                self.assertEqual(send("input").status_code, 200)
 
     def test_bearer_google_author_and_operation_headers_cannot_replace_proof(self):
         self.install()

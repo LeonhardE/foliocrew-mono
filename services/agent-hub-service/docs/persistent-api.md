@@ -247,6 +247,14 @@ rewrite old input or invalidate an otherwise still-authorized in-flight Run.
 Unpublished newer source versions block a new Run until the owner client publishes
 the corresponding approved encrypted copy.
 
+Isolated QA deployments can set `HUB_LOG_RUN_CHECKPOINTS=1` to trace overlapping
+runs. Successful begin, run receipt, input, report submission and result receipt
+requests emit the step and a tag derived from the verified run manifest. To match
+a tag against a test receipt, SHA-256 hash the ASCII manifest fingerprint and take
+the first 20 hex characters. Each run has its own tag, including runs on the same
+task. Client-side work between requests remains visible only to the executor.
+The flag defaults to off.
+
 Every Run is limited to two hours and allocation to 20 per connection/minute and
 200 per owner/day. Original-operation replay does not consume another quota slot.
 Native schedule occurrence IDs must be stable across retries; this producer does

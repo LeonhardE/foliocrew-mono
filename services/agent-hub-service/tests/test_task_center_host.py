@@ -54,8 +54,8 @@ class TaskCenterHostTests(unittest.TestCase):
         except ContractError as error:
             return {"status": error.status, "value": {"detail": {"code": error.code}}}
 
-    def enroll_center(self):
-        case = self.execution()
+    def enroll_center(self, provider="muse", schedule=None):
+        case = self.execution(provider)
         self.store = self.fx.store
         lease = self.activation["lease"]
         # Validated synthetic current-slot snapshot. The real cutover and setup
@@ -71,19 +71,19 @@ class TaskCenterHostTests(unittest.TestCase):
             "profile": PROVIDER_CONNECTION_PROFILE,
             "ownerSubject": self.f.owner,
             "vaultId": self.f.vault,
-            "provider": "muse",
-            "slotId": provider_slot_id(self.f.owner, "muse"),
+            "provider": provider,
+            "slotId": provider_slot_id(self.f.owner, provider),
             "slotVersion": 1,
             "slotGeneration": 1,
             "currentCredential": ref,
             "lastCredential": ref,
         }
         validate_provider_slot(
-            self.slot, owner_subject=self.f.owner, vault_id=self.f.vault, provider="muse"
+            self.slot, owner_subject=self.f.owner, vault_id=self.f.vault, provider=provider
         )
         self.store.transact(
             lambda u: u.put(
-                slot_path(self.f.owner, "muse"),
+                slot_path(self.f.owner, provider),
                 {
                     "slot": self.slot,
                     "retainedSelections": [],
@@ -94,7 +94,7 @@ class TaskCenterHostTests(unittest.TestCase):
         self.owner = TaskCenterResultService(self.store, clock=lambda: self.fx.now)
         self.serial = 0
         self.identity = self.fx.identity
-        self.definition = self.control("set_rules")["definition"]
+        self.definition = self.control("set_rules", schedule=schedule)["definition"]
         from app.persistent_publications import stored_authority
 
         current = self.store.transact(
