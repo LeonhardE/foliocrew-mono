@@ -400,6 +400,48 @@
 .transition {
   animation: taskEnter 0.18s ease-out;
 }
+.museInstructions,
+.musePrompt,
+.musePrompt label {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.museInstructions {
+  margin-block: 20px;
+  padding-block: 16px;
+  gap: 14px;
+  border-block: 1px solid var(--border);
+}
+.museInstructions h3,
+.museInstructions p {
+  margin: 0;
+}
+.museInstructions p,
+.museInstructions small,
+.musePrompt small {
+  color: var(--muted);
+}
+.musePrompt textarea {
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+  padding: 10px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  line-height: 1.5;
+}
+.progressRow:has(.musePrompt) {
+  flex-wrap: wrap;
+}
+.progressRow .musePrompt {
+  width: 100%;
+}
+.progressRow .musePrompt button {
+  margin-left: 0;
+}
 @keyframes taskSpin {
   to {
     transform: rotate(360deg);

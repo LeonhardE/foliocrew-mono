@@ -99,6 +99,7 @@ test("task-owned reports display historical Agent and honest unknown provenance,
 });
 test("earlier persistent reports remain readable and current controls follow device authorization", () => {
   assert.doesNotMatch(render({ ready: false, loading: true }), /No matching results/);
+  assert.doesNotMatch(render({ detail: true, loading: true }), /Source unknown/);
   const html = render({ detail: true });
   assert.match(html, /Source unknown/);
   assert.match(html, /Summary &lt;img/);

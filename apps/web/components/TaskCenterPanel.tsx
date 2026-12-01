@@ -3,12 +3,13 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import type { HoldingsWorkspace } from "./useHoldingsWorkspace";
 import type { TaskModel } from "./useTasks";
-import type { TaskCenterModel } from "./useTaskCenter";
+import type { TaskCenterModel, TaskRunView } from "./useTaskCenter";
 import type { PersistentWorkspaceModel } from "./usePersistentWorkspace";
 import type { TaskRequest } from "./TasksPanel";
 import { defaultTask } from "@/lib/task-forms";
 import { nextCenterOccurrence } from "@/lib/task-center-schedule";
 import { bindingKey } from "@/lib/task-types";
+import { useWorkSubscription } from "./useWorkSubscription";
 import { ReportDialog } from "./ReportDialog";
 import { InlineError, LoadingIndicator } from "./WorkspaceFeedback";
 import styles from "./TaskCenterPanel.module.css";
@@ -23,7 +24,12 @@ function taskSchedule(
   rules: { schedule: Schedule | null } | undefined,
   expectation: NonNullable<TaskModel["form"]>["deliveryExpectation"] | undefined,
 ): Schedule | null {
-  if (rules) return rules.schedule;
+  if (rules) {
+    if (!rules.schedule) return null;
+    // Persisted rules also carry activation and DST metadata supplied by the signer.
+    const { frequency, days, localTime, timeZone } = rules.schedule;
+    return { frequency, days, localTime, timeZone };
+  }
   if (!expectation) return null;
   const { cadence, weekday, localTime, timeZone } = expectation;
   const days =
@@ -31,6 +37,35 @@ function taskSchedule(
   return { frequency: cadence === "daily" ? "daily" : "weekly", days, localTime, timeZone };
 }
 const providerName = (p: string) => (p === "muse" ? "Muse" : p === "chatgpt" ? "ChatGPT" : "Agent");
+function MusePrompt({ label, text }: { label: string; text: string }) {
+  const t = useTranslations("taskCenter");
+  const field = useRef<HTMLTextAreaElement>(null);
+  const [feedback, setFeedback] = useState<"copied" | "selectToCopy" | null>(null);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setFeedback("copied");
+    } catch {
+      field.current?.focus();
+      field.current?.select();
+      setFeedback("selectToCopy");
+    }
+  };
+  return (
+    <div className={styles.musePrompt}>
+      <label>
+        <strong>{label}</strong>
+        <textarea ref={field} value={text} readOnly rows={3} />
+      </label>
+      <div className={styles.actions}>
+        <button type="button" onClick={() => void copy()}>
+          {t("copyPrompt")}
+        </button>
+        <small role="status">{feedback && t(feedback)}</small>
+      </div>
+    </div>
+  );
+}
 export function TaskRunningMark({ label }: { label: string }) {
   return <span className={styles.spinner} role="img" aria-label={label} />;
 }
@@ -50,6 +85,7 @@ export function TaskCenterView({
   navigating = false,
   active = true,
   onEditingChange,
+  onRunViewChange,
 }: {
   workspace: HoldingsWorkspace;
   model: TaskModel;
@@ -68,6 +104,7 @@ export function TaskCenterView({
     complete: boolean;
     loading: boolean;
     error: string;
+    reload: () => Promise<unknown>;
     retiredReportLink?: boolean;
     partial: boolean;
     busy: boolean;
@@ -75,6 +112,7 @@ export function TaskCenterView({
   navigating?: boolean;
   active?: boolean;
   onEditingChange?: (editing: boolean) => void;
+  onRunViewChange?: (view: TaskRunView) => void;
 }) {
   const t = useTranslations("taskCenter"),
     locale = useLocale();
@@ -91,13 +129,21 @@ export function TaskCenterView({
       localTime: "",
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     }),
-    [progress, setProgress] = useState(false),
+    [progress, setProgress] = useState<{ scope: string; task: string; requestId: string } | null>(
+      null,
+    ),
     [deleting, setDeleting] = useState(false),
+    [purgeReview, setPurgeReview] = useState<{ scope: string; row: J } | null>(null),
+    [purgeNotice, setPurgeNotice] = useState<{
+      scope: string;
+      message: "purgePending" | "purgeComplete" | "purgeReview";
+    } | null>(null),
     [localBusy, setLocalBusy] = useState(false),
     [localError, setLocalError] = useState(""),
-    [activation, setActivation] = useState<"schedule" | "prepare" | null>(null),
-    [copied, setCopied] = useState("");
+    [activation, setActivation] = useState<"schedule" | "prepare" | null>(null);
   const finishing = useRef(false),
+    openedRecord = useRef<TaskCenterModel["selectedRecord"]>(undefined),
+    removals = useRef(new Map<string, number>()),
     reopen = useRef<string | null>(null),
     live = useRef({ scope: center.scope, task: model.selected?.taskId });
   live.current = { scope: center.scope, task: model.selected?.taskId };
@@ -107,22 +153,61 @@ export function TaskCenterView({
     record = center.selectedRecord;
   const assignments: J[] = record?.assignments ?? [];
   const currentAssignments = center.currentAssignments;
+  const chatgpt = currentAssignments.find(
+    ({ assignment }) => assignment.provider === "chatgpt",
+  )?.assignment;
+  const work = useWorkSubscription(
+    active ? center.scope : null,
+    workspace.vault?.vaultId,
+    chatgpt?.credential?.connectionId,
+    (path, signal) => center.api(path, { signal }),
+  );
+  const directRun = currentAssignments.filter(
+    ({ assignment }) => assignment.provider === "chatgpt" && work.state === "ready",
+  );
   const expectation = form?.deliveryExpectation;
   const savedRules = record?.rules?.definition;
   const savedSchedule = taskSchedule(savedRules, expectation);
   const hasReportedPlan = currentAssignments.some(({ plan }) => plan?.status === "enabled");
   const requests = task ? (center.manual[task] ?? []) : [],
     currentRequest = requests.find((r) => r.aggregate?.hasActiveExecutors) ?? requests.at(-1),
-    running = Boolean(currentRequest?.aggregate?.hasActiveExecutors);
+    running = Boolean(currentRequest?.aggregate?.hasActiveExecutors),
+    progressRequest =
+      progress && progress.scope === center.scope && progress.task === task
+        ? requests.find((r) => r.snapshot?.requestId === progress.requestId)
+        : null;
+  const showProgress = (requestId?: string) => {
+    if (
+      requestId &&
+      task &&
+      center.scope &&
+      live.current.task === task &&
+      live.current.scope === center.scope
+    )
+      setProgress({ scope: center.scope, task, requestId });
+  };
+  const runView: TaskRunView =
+    !active || !task || !form || mode !== "browse"
+      ? "hidden"
+      : progressRequest?.aggregate?.hasActiveExecutors
+        ? "progress"
+        : "summary";
+  useEffect(() => {
+    onRunViewChange?.(runView);
+    return () => onRunViewChange?.("hidden");
+  }, [runView, onRunViewChange]);
   useEffect(() => {
     if (resultsFocusKey) {
       setTab("results");
       setMode("browse");
-      setProgress(false);
+      setProgress(null);
     }
   }, [resultsFocusKey]);
   const busy = model.busy || center.busy || localBusy,
     writable = model.canWrite && !model.historical && selected?.status !== "archived";
+  const recoveryOperations = model.pendingOperations.filter(
+    (operation) => !model.busy || operation.operationId !== model.pending?.operationId,
+  );
   const canStartRun = Boolean(
     center.runState === "ready" &&
     record &&
@@ -138,7 +223,11 @@ export function TaskCenterView({
   );
   const chosenAgentsCurrent =
     runAgents.length > 0 &&
-    runAgents.every((id) => currentAssignments.some((row) => row.assignment.assignmentId === id));
+    runAgents.every((id) => directRun.some((row) => row.assignment.assignmentId === id));
+  useEffect(() => {
+    setChoosingRun(false);
+    setProgress(null);
+  }, [center.scope, task]);
   useEffect(() => {
     onEditingChange?.(mode === "edit");
     return () => onEditingChange?.(false);
@@ -154,10 +243,11 @@ export function TaskCenterView({
     return rows.length === 1 ? rows : [];
   });
   useEffect(() => {
+    setPurgeReview(null);
+    setPurgeNotice(null);
     if (!center.scope) {
+      removals.current.clear();
       setMode("browse");
-      setProgress(false);
-      setChoosingRun(false);
       setDeleting(false);
       setProviders([]);
       setLocalError("");
@@ -180,12 +270,14 @@ export function TaskCenterView({
     }
   }, [model.form, model.dirty, model.busy, model.openTask]);
   const start = (seed?: TaskRequest["binding"]) => {
+    openedRecord.current = undefined;
     const content = defaultTask(seed ? "brief" : "custom");
     content.name = "";
     content.goal = "";
     content.outputSpec.label = t("report");
     content.outputSpec.language = locale.startsWith("zh") ? "zh" : "en";
     model.startNew(seed, content);
+    removals.current.clear();
     setProviders([]);
     setScheduled(false);
     setSchedule((s) => ({ ...s, localTime: "", days: [], frequency: "daily" }));
@@ -227,17 +319,26 @@ export function TaskCenterView({
     setLocalError("");
     try {
       if (center.enabled) {
-        let state = await center.api(center.base(selected.taskId));
-        assertScope();
-        const desired = scheduled ? schedule : null,
-          d = state.rules?.definition;
-        const sameSchedule =
+        const desired = scheduled ? schedule : null;
+        const matchesSchedule = (definition: J | undefined) =>
           desired === null
-            ? d?.schedule === null
-            : d?.schedule &&
+            ? definition?.schedule === null
+            : definition?.schedule &&
               ["frequency", "days", "localTime", "timeZone"].every(
-                (k) => JSON.stringify(d.schedule[k]) === JSON.stringify((desired as J)[k]),
+                (k) => JSON.stringify(definition.schedule[k]) === JSON.stringify((desired as J)[k]),
               );
+        // A changed schedule is signed against the version the user reviewed.
+        // The Hub rejects it if another tab has already changed that definition.
+        let state =
+          record?.taskId === selected.taskId &&
+          record.taskVersion === selected.taskVersion &&
+          record.executionEpoch === selected.executionEpoch &&
+          record.rules &&
+          !matchesSchedule(record.rules.definition)
+            ? record
+            : await center.api(center.base(selected.taskId));
+        assertScope();
+        const d = state.rules?.definition;
         let previous = persistent?.tasks.find((v) => v.taskId === selected.taskId)?.authority;
         if (!d && providers.length)
           previous = await center.api(
@@ -247,7 +348,7 @@ export function TaskCenterView({
           !d ||
           d.taskVersion !== selected.taskVersion ||
           d.executionEpoch !== selected.executionEpoch ||
-          !sameSchedule
+          !matchesSchedule(d)
         ) {
           assertScope();
           await center.command(selected.taskId, "set_rules", desired, state, false);
@@ -255,13 +356,16 @@ export function TaskCenterView({
           assertScope();
         }
         for (const row of state.assignments) {
-          if (row.assignment.status === "active" && !providers.includes(row.assignment.provider)) {
+          const reviewedVersion = removals.current.get(row.assignment.assignmentId);
+          if (row.assignment.status === "active" && reviewedVersion !== undefined) {
+            if (row.assignment.assignmentVersion !== reviewedVersion)
+              throw Error("version_conflict");
             assertScope();
             await center.command(
               selected.taskId,
               "remove_assignment",
               row.assignment.assignmentId,
-              undefined,
+              state,
               false,
             );
           }
@@ -270,27 +374,61 @@ export function TaskCenterView({
           assertScope();
           const view = available.find((v) => v.connection.provider === provider);
           if (!view || !persistent) throw Error("connection_unavailable");
+          const reviewed = state.assignments.find(
+            (row: J) => row.assignment.provider === provider,
+          )?.assignment;
           setActivation("prepare");
           const result = await persistent.executeTaskActivation(async (controller, api, assert) => {
             await controller.approveTask(view.connection, selected, {
+              state,
               previous,
-              beforePublish: async (packet, context) => {
+              beforePublish: async (packet, context, reviewedAuthority) => {
                 assert();
                 assertScope();
-                const current = await center.api(center.base(selected.taskId));
+                const loadSlot = () =>
+                  api(`/api/v3/provider-connections/${selected.vaultId}/${provider}`);
+                const willAssign =
+                  packet.kind !== "no_change" ||
+                  !reviewed ||
+                  reviewed.status !== "active" ||
+                  reviewed.credential.connectionId !== view.connection.connectionId ||
+                  reviewed.ruleVersion !== state.rules?.definition.ruleVersion;
+                const [current, prefetchedSlot] = await Promise.all([
+                  center.api(center.base(selected.taskId)),
+                  willAssign ? loadSlot() : null,
+                ]);
+                const verified = await workspace.verifyTaskCenterState(current);
+                assert();
+                assertScope();
+                const assigned = verified.assignments.find(
+                  ({ assignment }: J) => assignment.provider === provider,
+                );
+                if (
+                  state.taskVersion !== verified.taskVersion ||
+                  state.executionEpoch !== verified.executionEpoch ||
+                  state.rules?.definition.definitionVersion !==
+                    verified.rules?.definition.definitionVersion ||
+                  reviewed?.assignmentId !== assigned?.assignment.assignmentId ||
+                  reviewed?.assignmentVersion !== assigned?.assignment.assignmentVersion ||
+                  (assigned?.assignment.credential.connectionId === view.connection.connectionId &&
+                    (assigned.authority?.fingerprint ?? null) !==
+                      (reviewedAuthority?.fingerprint ?? null))
+                )
+                  throw Error("version_conflict");
                 const fingerprint =
                   packet.kind === "no_change" ? packet.authority.fingerprint : packet.fingerprint;
                 if (packet.kind === "no_change") {
-                  const verified = await workspace.verifyTaskCenterState(current);
-                  assert();
-                  assertScope();
                   const credential = view.credential?.reference;
                   if (
                     credential &&
                     verified.assignments.some(
-                      ({ assignment }: J) =>
+                      ({ assignment, plan }: J) =>
+                        plan?.currentAssignment === true &&
                         assignment.status === "active" &&
                         assignment.provider === provider &&
+                        ["taskVersion", "executionEpoch", "ruleVersion", "lifecycleEpoch"].every(
+                          (key) => assignment[key] === verified.rules.definition[key],
+                        ) &&
                         assignment.authorityFingerprint === fingerprint &&
                         Object.keys(credential).every(
                           (key) => credential[key] === assignment.credential[key],
@@ -299,9 +437,7 @@ export function TaskCenterView({
                   )
                     return;
                 }
-                const slot = await api(
-                  `/api/v3/provider-connections/${selected.vaultId}/${provider}`,
-                );
+                const slot = prefetchedSlot ?? (await loadSlot());
                 assert();
                 assertScope();
                 if (
@@ -385,7 +521,72 @@ export function TaskCenterView({
     setLocalError("");
     if (model.dirty) void model.save(false);
   };
-  const confirm = () => {
+  // Exiting an unchanged review is a local action. A changed head, unresolved
+  // assignment or interrupted save still needs the normal activation path.
+  const unchanged = Boolean(
+    mode === "edit" &&
+    selected?.status === "active" &&
+    record &&
+    record === openedRecord.current &&
+    record.taskId === task &&
+    savedRules &&
+    savedRules.taskVersion === selected.taskVersion &&
+    savedRules.executionEpoch === selected.executionEpoch &&
+    !model.dirty &&
+    !model.pending &&
+    !center.pending &&
+    !model.pendingOperations.some((op) => op.taskId === task) &&
+    !model.drafts.some((draft) => draft.taskId === task) &&
+    !localError &&
+    !model.error &&
+    !center.error &&
+    center.executors.status === "ready" &&
+    !removals.current.size &&
+    JSON.stringify(scheduled ? schedule : null) === JSON.stringify(savedSchedule) &&
+    assignments.filter((row) => row.assignment.status === "active").length === providers.length &&
+    providers.every((provider) => {
+      const row = currentAssignments.find((entry) => entry.assignment.provider === provider);
+      const view = available.find((entry) => entry.connection.provider === provider);
+      const credential = view?.credential?.reference;
+      return (
+        row &&
+        credential &&
+        !view.pending &&
+        !view.error &&
+        row.authority?.fingerprint &&
+        row.authority?.fingerprint === row.assignment.authorityFingerprint &&
+        Object.entries(credential).every(([key, value]) => row.assignment.credential[key] === value)
+      );
+    }),
+  );
+  const confirm = async () => {
+    if (unchanged) {
+      const reviewed = live.current;
+      setLocalBusy(true);
+      try {
+        const pending = await Promise.all(
+          providers.map((provider) => {
+            const { connectionId, clientId } = available.find(
+              (v) => v.connection.provider === provider,
+            )!.connection;
+            return workspace.loadPersistentPending({ connectionId, clientId });
+          }),
+        );
+        if (reviewed.scope !== live.current.scope || reviewed.task !== live.current.task) return;
+        if (!pending.some(Boolean)) {
+          setTab("overview");
+          setMode("browse");
+          return;
+        }
+      } catch {
+        if (reviewed.scope === live.current.scope && reviewed.task === live.current.task)
+          setLocalError("request_failed");
+        return;
+      } finally {
+        if (reviewed.scope === live.current.scope && reviewed.task === live.current.task)
+          setLocalBusy(false);
+      }
+    }
     if (model.dirty) {
       finishing.current = true;
       void model.save(true);
@@ -395,10 +596,10 @@ export function TaskCenterView({
     if (!task || busy || !canStartRun || !chosenAgentsCurrent) return;
     setChoosingRun(false);
     try {
-      await center.command(task, "manual_intent", runAgents);
-      setProgress(true);
+      const confirmed = await center.command(task, "manual_intent", runAgents);
+      if (confirmed?.taskId === task) showProgress(confirmed.requestId);
     } catch {
-      setProgress(true);
+      // The command exposes preflight errors and recoverable submissions in the task overview.
     }
   };
   const remove = async () => {
@@ -409,7 +610,7 @@ export function TaskCenterView({
       if (!state.rules) await center.command(selected.taskId, "set_rules", null, state);
       await center.command(selected.taskId, "trash");
       setDeleting(false);
-      setProgress(false);
+      setProgress(null);
       await model.discardDraft();
       await model.reloadTasks();
       setMode("browse");
@@ -429,15 +630,59 @@ export function TaskCenterView({
       setLocalBusy(false);
     }
   };
-  const copyRequest = async (provider: string) => {
-    if (!task || !currentRequest) return;
+  const purge = async () => {
+    const review = purgeReview;
+    if (!review || live.current.scope !== review.scope || busy) return;
+    setLocalBusy(true);
+    setLocalError("");
     try {
-      await navigator.clipboard.writeText(
-        `Foliocrew: use your saved private connection to execute the existing manual request ${currentRequest.snapshot.requestId} for task ${task} (${form?.name ?? ""}). Pick up the original request with pendingManual/beginManual; do not create another request, change scope, renew credentials or share secrets. Return the authorized report through Foliocrew.`,
+      const message = await center.purgeTrashTask(review.row, review.scope);
+      if (live.current.scope !== review.scope) return;
+      setPurgeNotice({ scope: review.scope, message });
+      setPurgeReview(null);
+      window.dispatchEvent(
+        new CustomEvent("folioview-task-lifecycle", {
+          detail: {
+            taskId: review.row.taskId,
+            vaultId: workspace.vault!.vaultId,
+            rootKeyId: workspace.vault!.rootKeyId,
+            action: "trash",
+          },
+        }),
       );
-      setCopied(provider);
+      await center.trashList();
+    } catch (e) {
+      if (live.current.scope === review.scope) {
+        setLocalError(e instanceof Error ? e.message : "request_failed");
+        if (e instanceof Error && e.message === "version_conflict") {
+          setPurgeReview(null);
+          await center.trashList();
+        }
+      }
+    } finally {
+      if (live.current.scope === review.scope) setLocalBusy(false);
+    }
+  };
+  const muse = currentAssignments.find((row) => row.assignment.provider === "muse")?.assignment;
+  const waitingForMuse = (request?: J | null) =>
+    Boolean(
+      muse &&
+      request?.snapshot?.executors?.some(
+        (e: J) =>
+          e.assignmentId === muse.assignmentId &&
+          e.assignmentVersion === muse.assignmentVersion &&
+          e.stage === "waiting",
+      ),
+    );
+  const manualPrompt = (requestId: string) =>
+    t("museManualPrompt", { task: task!, request: requestId });
+  const prepareMuseRun = async () => {
+    if (!task || !muse || busy || !canStartRun) return;
+    try {
+      const confirmed = await center.command(task, "manual_intent", [muse.assignmentId]);
+      if (confirmed?.taskId === task) showProgress(confirmed.requestId);
     } catch {
-      setLocalError("clipboard_unavailable");
+      // Submission and recovery errors are shown by the task center.
     }
   };
   const failure = localError || center.error || model.error;
@@ -451,7 +696,10 @@ export function TaskCenterView({
     rule
       ? `${rule.frequency === "weekly" ? rule.days.map((d) => t(`days.${d}`)).join("、") : t("daily")} ${rule.localTime} · ${rule.timeZone}`
       : t("manual");
-  const nextPreview = savedSchedule && hasReportedPlan ? nextCenterOccurrence(savedSchedule) : null;
+  const nextPreview =
+    savedSchedule && (hasReportedPlan || directRun.length > 0)
+      ? nextCenterOccurrence(savedSchedule)
+      : null;
   const home =
     mode === "browse" &&
     !selected &&
@@ -460,6 +708,11 @@ export function TaskCenterView({
     !resultsFocusKey &&
     !(request && request.owner === workspace.owner);
   const expectedScope = `${workspace.owner}:${workspace.vault?.vaultId}:${workspace.vaultGeneration}`;
+  const capabilityFailed = center.capabilityState === "error";
+  const retryOverviewSections = () => {
+    if (capabilityFailed) center.retryCapabilities();
+    if (resultState?.error) void resultState.reload();
+  };
   const listState =
     !workspace.authenticated ||
     workspace.phase !== "unlocked" ||
@@ -513,7 +766,17 @@ export function TaskCenterView({
       <header className={styles.heading}>
         <h1 id="task-center-title">{t("title")}</h1>
         <div className={styles.actions}>
-          <button className={styles.textButton} disabled={busy} onClick={() => void model.reload()}>
+          <button
+            className={styles.textButton}
+            disabled={busy}
+            onClick={() => {
+              if (mode === "trash") void center.trashList();
+              else {
+                retryOverviewSections();
+                void model.reload();
+              }
+            }}
+          >
             {t("refresh")}
           </button>
           <button
@@ -546,15 +809,16 @@ export function TaskCenterView({
           onRetry={() => {
             setLocalError("");
             if (failure === "task_activation_unconfirmed") void configure();
+            else if (failure === "manual_not_sent" && canStartRun) setChoosingRun(true);
             else if (task) void center.load(task, true);
             else void model.reload();
           }}
           retryLabel={t(failure === "task_activation_unconfirmed" ? "continueActivation" : "retry")}
         />
       )}
-      {model.catalogueError && (mode === "edit" || request) && (
+      {model.catalogueError && request && !form && (
         <InlineError
-          message={t("errors.request_failed")}
+          message={t("resourceCatalogueFailed")}
           retryLabel={t("retry")}
           onRetry={() => void model.reloadCatalogue()}
         />
@@ -562,27 +826,47 @@ export function TaskCenterView({
       {request && !model.form && model.catalogueLoading && (
         <LoadingIndicator busy hasContent={false} label={t("loading")} />
       )}
-      {center.pending && (
+      {center.pending?.action === "manual_intent" && center.busy ? (
         <div className={styles.notice} role="status">
-          <span>{t("unknownSave")}</span>
-          <button onClick={() => void center.recover(center.pending!.taskId)} disabled={busy}>
-            {t("checkSave")}
-          </button>
-          <button onClick={() => void center.recover(center.pending!.taskId, true)} disabled={busy}>
-            {t("retryOriginal")}
-          </button>
-          <button
-            onClick={() => void center.recover(center.pending!.taskId, false, true)}
-            disabled={busy}
-          >
-            {t("abandonSave")}
-          </button>
+          {t("manualProcessing")}
         </div>
+      ) : (
+        !center.busy &&
+        center.pending && (
+          <div className={styles.notice} role="status">
+            <span>
+              {t(
+                center.pending.action === "manual_intent" ? "manualReceiptPending" : "unknownSave",
+              )}
+            </span>
+            <button
+              onClick={() => {
+                if (localError === "operation_pending") setLocalError("");
+                void center.recover(center.pending!.taskId);
+              }}
+              disabled={busy}
+            >
+              {t("checkSave")}
+            </button>
+            <button
+              onClick={() => void center.recover(center.pending!.taskId, true)}
+              disabled={busy}
+            >
+              {t("retryOriginal")}
+            </button>
+            <button
+              onClick={() => void center.recover(center.pending!.taskId, false, true)}
+              disabled={busy}
+            >
+              {t("abandonSave")}
+            </button>
+          </div>
+        )
       )}
-      {model.pendingOperations.length > 0 && (
+      {recoveryOperations.length > 0 && (
         <div className={styles.notice}>
           <span>{t("unknownSave")}</span>
-          {model.pendingOperations.map((p) => (
+          {recoveryOperations.map((p) => (
             <button
               key={p.operationId}
               disabled={busy}
@@ -591,7 +875,7 @@ export function TaskCenterView({
               {t("checkSave")}
             </button>
           ))}
-          {model.pending && (
+          {recoveryOperations.some((p) => p.operationId === model.pending?.operationId) && (
             <button disabled={busy} onClick={() => void model.resendPending()}>
               {t("retryOriginal")}
             </button>
@@ -606,6 +890,7 @@ export function TaskCenterView({
               key={d.slot}
               disabled={busy}
               onClick={() => {
+                removals.current.clear();
                 void model.restoreDraft(d.slot);
                 setMode("edit");
                 setStep(1);
@@ -629,6 +914,11 @@ export function TaskCenterView({
             hasContent={center.trash.length > 0}
             label={t("loading")}
           />
+          {purgeNotice?.scope === center.scope && purgeNotice && (
+            <p className={styles.notice} role="status">
+              {t(purgeNotice.message)}
+            </p>
+          )}
           {!center.loading && !center.trash.length && (
             <p className={styles.empty}>{t("trashEmpty")}</p>
           )}
@@ -660,6 +950,21 @@ export function TaskCenterView({
               >
                 {t("restore")}
               </button>
+              {r.canRestore && r.title && (
+                <button
+                  className={styles.danger}
+                  disabled={busy || !model.canWrite || !center.scope}
+                  onClick={() => {
+                    if (center.scope) {
+                      setPurgeNotice(null);
+                      setLocalError("");
+                      setPurgeReview({ scope: center.scope, row: r });
+                    }
+                  }}
+                >
+                  {t("purge")}
+                </button>
+              )}
             </div>
           ))}
           {center.trashCursor && (
@@ -676,14 +981,23 @@ export function TaskCenterView({
               hasContent={model.items.length > 0}
               label={t("loading")}
             />
-            {model.listError && (
+            {(model.listError || capabilityFailed) && (
               <InlineError
-                message={t("errors.request_failed")}
+                message={t(
+                  model.listError === "request_timeout"
+                    ? "listTimeout"
+                    : model.listError
+                      ? "listFailed"
+                      : "capabilitiesFailed",
+                )}
                 retryLabel={t("retry")}
-                onRetry={() => void model.reloadTasks()}
+                onRetry={() => {
+                  if (model.listError) void model.reloadTasks();
+                  retryOverviewSections();
+                }}
               />
             )}
-            {!model.loading && !model.items.length && (
+            {model.listReady && !model.listError && !model.loading && !model.items.length && (
               <p className={styles.empty}>{t("noTasks")}</p>
             )}
             {model.items.map((item) => {
@@ -798,6 +1112,13 @@ export function TaskCenterView({
                   <div className={styles.form}>
                     <fieldset>
                       <legend>{t("resources")}</legend>
+                      {model.catalogueError && (
+                        <InlineError
+                          message={t("resourceCatalogueFailed")}
+                          retryLabel={t("retry")}
+                          onRetry={() => void model.reloadCatalogue()}
+                        />
+                      )}
                       {model.catalogueLoading && (
                         <LoadingIndicator
                           busy
@@ -867,17 +1188,31 @@ export function TaskCenterView({
                             type="checkbox"
                             disabled={!center.enabled || !model.bindings.length}
                             checked={providers.includes(v.connection.provider)}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              const row = assignments.find(
+                                ({ assignment }) =>
+                                  assignment.status === "active" &&
+                                  assignment.provider === v.connection.provider,
+                              );
+                              if (row) {
+                                const { assignmentId, assignmentVersion } = row.assignment;
+                                if (checked) removals.current.delete(assignmentId);
+                                else removals.current.set(assignmentId, assignmentVersion);
+                              }
                               setProviders((p) =>
-                                e.target.checked
+                                checked
                                   ? [...p, v.connection.provider]
                                   : p.filter((x) => x !== v.connection.provider),
-                              )
-                            }
+                              );
+                            }}
                           />
                           {providerName(v.connection.provider)}
                         </label>
                       ))}
+                      {providers.includes("muse") && (
+                        <p className={styles.hint}>{t("museSaveHint")}</p>
+                      )}
                       {persistent?.loadError ? (
                         <InlineError
                           message={t("errors.request_failed")}
@@ -1026,6 +1361,11 @@ export function TaskCenterView({
                   </div>
                 )}
                 <footer className={styles.footer}>
+                  {step === 3 && unchanged && providers.length > 0 && (
+                    <button disabled={busy} onClick={() => void configure()}>
+                      {t("checkExecutorSetup")}
+                    </button>
+                  )}
                   <button
                     disabled={busy}
                     onClick={() => {
@@ -1047,7 +1387,8 @@ export function TaskCenterView({
                     disabled={
                       busy ||
                       Boolean(model.pending) ||
-                      (step === 3 && Boolean(model.dirty && !model.confirmation))
+                      (step === 3 &&
+                        Boolean(center.pending || (model.dirty && !model.confirmation)))
                     }
                     onClick={step === 3 ? confirm : next}
                   >
@@ -1059,7 +1400,9 @@ export function TaskCenterView({
                           ? t(
                               localError === "task_activation_unconfirmed"
                                 ? "continueActivation"
-                                : "confirm",
+                                : unchanged
+                                  ? "done"
+                                  : "confirm",
                             )
                           : t("next")}
                   </button>
@@ -1108,6 +1451,8 @@ export function TaskCenterView({
                       (center.enabled && (!record || center.executors.status !== "ready"))
                     }
                     onClick={() => {
+                      openedRecord.current = record;
+                      removals.current.clear();
                       setProviders(center.executors.providers);
                       setMode("edit");
                       setStep(1);
@@ -1146,7 +1491,11 @@ export function TaskCenterView({
                         {formatSchedule(savedSchedule)}
                         {savedSchedule && (
                           <small className={styles.hint}>
-                            {hasReportedPlan ? t("agentReportedPlan") : t("planUnconfirmed")}
+                            {directRun.length
+                              ? t("workSchedule")
+                              : hasReportedPlan
+                                ? t("agentReportedPlan")
+                                : t("planUnconfirmed")}
                           </small>
                         )}
                         {savedSchedule && nextPreview && (
@@ -1162,6 +1511,43 @@ export function TaskCenterView({
                         )}
                       </dd>
                     </dl>
+                    {task && muse && center.enabled && writable && selected.status === "active" && (
+                      <section
+                        className={styles.museInstructions}
+                        aria-label={t("museInstructions")}
+                      >
+                        <h3>{t("museInstructions")}</h3>
+                        <p>{t("museSendHint")}</p>
+                        {waitingForMuse(currentRequest) ? (
+                          <MusePrompt
+                            key={currentRequest!.snapshot.requestId + locale}
+                            label={t("manualInstruction")}
+                            text={manualPrompt(currentRequest!.snapshot.requestId)}
+                          />
+                        ) : (
+                          <div>
+                            <button
+                              disabled={busy || !canStartRun}
+                              onClick={() => void prepareMuseRun()}
+                            >
+                              {t("prepareManualPrompt")}
+                            </button>
+                          </div>
+                        )}
+                        {savedRules?.schedule && savedSchedule ? (
+                          <MusePrompt
+                            key={task + JSON.stringify(savedSchedule) + locale}
+                            label={t("scheduleInstruction")}
+                            text={t("museSchedulePrompt", {
+                              task,
+                              schedule: formatSchedule(savedSchedule),
+                            })}
+                          />
+                        ) : (
+                          <small>{t("museSetSchedule")}</small>
+                        )}
+                      </section>
+                    )}
                     {center.runState === "error" && (
                       <InlineError
                         message={t("runStatusFailed")}
@@ -1176,13 +1562,34 @@ export function TaskCenterView({
                             ? t(`stages.${currentRequest.aggregate.state}`)
                             : t("stages.awaiting_confirmation"),
                         })}{" "}
-                        <button className={styles.textButton} onClick={() => setProgress(true)}>
+                        <button
+                          className={styles.textButton}
+                          onClick={() => showProgress(currentRequest.snapshot?.requestId)}
+                        >
                           {t("viewProgress")}
                         </button>
                       </p>
                     )}
                     {center.capabilityState === "ready" && !center.enabled && (
                       <p className={styles.hint}>{t("runNotEnabled")}</p>
+                    )}
+                    {chatgpt && work.state !== "ready" && (
+                      <p className={styles.hint} role="status">
+                        {t(`workStatus.${work.state}`)}{" "}
+                        {work.state === "needs_subscription" && (
+                          <button
+                            className={styles.textButton}
+                            onClick={() => onNavigate?.("agents")}
+                          >
+                            {t("workSetup")}
+                          </button>
+                        )}
+                        {work.state === "error" && (
+                          <button className={styles.textButton} onClick={work.refresh}>
+                            {t("retry")}
+                          </button>
+                        )}
+                      </p>
                     )}
                     <footer className={styles.footer}>
                       <button
@@ -1192,26 +1599,28 @@ export function TaskCenterView({
                       >
                         {t("delete")}
                       </button>
-                      <button
-                        className={styles.primary}
-                        aria-busy={!running && center.runState === "loading"}
-                        disabled={
-                          busy ||
-                          !center.enabled ||
-                          !writable ||
-                          selected.status !== "active" ||
-                          (!running && !canStartRun)
-                        }
-                        onClick={() => {
-                          if (running) setProgress(true);
-                          else {
-                            setRunAgents(currentAssignments.map((a) => a.assignment.assignmentId));
-                            setChoosingRun(true);
+                      {(!muse || currentAssignments.length > 1 || running) && (
+                        <button
+                          className={styles.primary}
+                          aria-busy={!running && center.runState === "loading"}
+                          disabled={
+                            busy ||
+                            !center.enabled ||
+                            !writable ||
+                            selected.status !== "active" ||
+                            (!running && (!canStartRun || directRun.length === 0))
                           }
-                        }}
-                      >
-                        {running ? t("viewProgress") : t("requestRun")}
-                      </button>
+                          onClick={() => {
+                            if (running) showProgress(currentRequest?.snapshot?.requestId);
+                            else {
+                              setRunAgents(directRun.map((a) => a.assignment.assignmentId));
+                              setChoosingRun(true);
+                            }
+                          }}
+                        >
+                          {running ? t("viewProgress") : t("requestRun")}
+                        </button>
+                      )}
                     </footer>
                   </div>
                 )}
@@ -1239,10 +1648,10 @@ export function TaskCenterView({
         onClose={() => setChoosingRun(false)}
       >
         <div className={styles.form}>
-          <p className={styles.hint}>{t("requestRunHint")}</p>
+          <p className={styles.hint}>{t("workRunHint")}</p>
           <fieldset>
             <legend>{t("executors")}</legend>
-            {currentAssignments.map((a) => (
+            {directRun.map((a) => (
               <label className={styles.check} key={a.assignment.assignmentId}>
                 <input
                   type="checkbox"
@@ -1270,14 +1679,14 @@ export function TaskCenterView({
       </ReportDialog>
       <ReportDialog
         id="task-run-progress"
-        identity={`${center.scope}:${task ?? ""}:${currentRequest?.snapshot?.requestId ?? "pending"}`}
-        open={progress && Boolean(center.scope) && Boolean(task)}
+        identity={`${center.scope}:${task ?? ""}:${progress?.requestId ?? ""}`}
+        open={Boolean(progressRequest)}
         title={t("progress")}
         closeLabel={t("close")}
-        onClose={() => setProgress(false)}
+        onClose={() => setProgress(null)}
       >
         <div className={styles.progress}>
-          {currentRequest?.snapshot?.executors.map((e: J) => {
+          {progressRequest?.snapshot?.executors.map((e: J) => {
             const provider =
               assignments.find((a) => a.assignment.assignmentId === e.assignmentId)?.assignment
                 .provider ?? "agent";
@@ -1290,41 +1699,56 @@ export function TaskCenterView({
                   )}{" "}
                   {t(`stages.${e.stage}`)}
                 </span>
-                {e.stage === "waiting" && (
-                  <button onClick={() => void copyRequest(provider)}>
-                    {copied === provider
-                      ? t("copied")
-                      : t("continueInAgent", { agent: providerName(provider) })}
-                  </button>
-                )}
+                {provider === "muse" &&
+                  e.stage === "waiting" &&
+                  waitingForMuse(progressRequest) && (
+                    <MusePrompt
+                      key={progressRequest!.snapshot.requestId + locale}
+                      label={t("manualInstruction")}
+                      text={manualPrompt(progressRequest!.snapshot.requestId)}
+                    />
+                  )}
               </div>
             );
           })}
-          {!currentRequest &&
-            (center.runState === "error" ? (
-              <InlineError
-                message={t("runStatusFailed")}
-                retryLabel={t("retry")}
-                onRetry={center.retryRunState}
-              />
-            ) : (
-              <p>
-                {t(
-                  center.pending
-                    ? "unknownSave"
-                    : center.runState === "ready"
-                      ? "noRun"
-                      : "loading",
-                )}
-              </p>
-            ))}
-          {currentRequest?.canCancel && task && (
-            <button onClick={() => void center.cancel(task, currentRequest.snapshot.requestId)}>
+          {progressRequest?.canCancel && task && (
+            <button onClick={() => void center.cancel(task, progressRequest.snapshot.requestId)}>
               {t("cancelRun")}
             </button>
           )}
-          <small>{t("canLeave")}</small>
+          <small>{t(waitingForMuse(progressRequest) ? "museSendHint" : "canLeave")}</small>
         </div>
+      </ReportDialog>
+      <ReportDialog
+        id="purge-task"
+        identity={`${center.scope}:${purgeReview?.row.taskId}:${purgeReview?.row.definition?.definitionVersion}:purge`}
+        open={mode === "trash" && Boolean(purgeReview && purgeReview.scope === center.scope)}
+        title={t("purge")}
+        closeLabel={t("close")}
+        onClose={() => {
+          if (!busy) setPurgeReview(null);
+        }}
+      >
+        {purgeReview && purgeReview.scope === center.scope && (
+          <>
+            <p>{t("purgeConfirm", { title: purgeReview.row.title })}</p>
+            {localError && (
+              <p role="alert">
+                {t(
+                  t.has(`errors.${localError}`) ? `errors.${localError}` : "errors.request_failed",
+                )}
+              </p>
+            )}
+            <div className={styles.footer}>
+              <button disabled={busy} onClick={() => setPurgeReview(null)}>
+                {t("cancel")}
+              </button>
+              <button className={styles.danger} disabled={busy} onClick={() => void purge()}>
+                {t("purge")}
+              </button>
+            </div>
+          </>
+        )}
       </ReportDialog>
       <ReportDialog
         id="delete-task"

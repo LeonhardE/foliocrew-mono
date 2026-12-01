@@ -190,6 +190,11 @@ without a monitoring account. The event carries only the operation, entry type, 
 
 ## Resource library
 
+Deleting a holdings source clears its saved snapshots and releases its place in the vault.
+The browser can reconcile a lost response using its pending signed request and the current
+owner's vault and Portfolio state. After confirmation it clears the selection and cached
+holdings and opens another available source, if one exists.
+
 Resources presents holdings, the existing Market watchlist, and a manually maintained YouTube
 creator list in three tabs. The watchlist reuses the shell's Market controller and existing
 User `/api/v1/watchlist`; add/remove acts on that same list without a duplicate list read. Rows carry no
@@ -484,9 +489,9 @@ head and catalogue before sealing. Read failures do not replace the editor or su
 Brief non-actionable feedback expires after 4.5 seconds; refresh/reentry also clears old notices.
 No new persistent cache is introduced here.
 
-These two reads each have an 11.5-second browser budget covering token acquisition, response bodies
-and backoff, inside the unchanged 12-second Web proxy limit. Hub reserves finalization time inside
-its cooperative 10-second catalogue budget. A Web GET deadline adds only the fixed
+The direct task-list GET has a 15-second browser budget. The resource catalogue uses 11.5 seconds.
+Both cover token acquisition, response bodies and backoff, and the Web proxy allows 12 seconds per
+GET. Hub reserves finalization time inside its cooperative 10-second catalogue budget. A Web GET deadline adds only the fixed
 `X-FolioView-Read-Failure: deadline` header to the existing closed error DTO; upstream headers cannot
 forge it. Cancellation is silent, while timeout, pre-forward admission, service/network failure and
 permission/session rejection have separate fixed UI messages. No server exception text is shown.
@@ -571,7 +576,8 @@ revisits reuse their brief display cache; writes still fetch fresh authority.
 The editor uses Goal → Resources and execution → Review. Advanced output options
 stay collapsed. Optional Hub capabilities enable zero or more provider assignments,
 Manual/Scheduled modes, user-selected days/time/IANA zone, task-local manual
-requests, and Trash/restore. Schedule previews skip DST gaps and choose the first
+requests, and Trash/restore. Tasks in Trash can be restored for 30 days. An owner can
+confirm permanent removal of the selected task and its reports earlier. Schedule previews skip DST gaps and choose the first
 fold occurrence. An Agent-reported enabled plan is distinct from a proven native
 schedule or a completed Run. Existing rollout gates remain unchanged.
 After capabilities load successfully, task details explain when immediate execution is not
@@ -714,7 +720,10 @@ remove the existing two-worker verification bound. The locked task page shows th
 Task lists and resource selection wait for a verified unlock scope. They resume automatically after
 unlock, including when a shared session becomes available. Owner, lock and unlock-generation changes
 discard late receipts and names. Partial feeds retain real partial unread counts
-and cannot mark the homepage ready.
+and cannot mark the homepage ready. The overview proxy has a 20-second deadline and the browser
+allows 24 seconds for queueing, transport and validation. A proxy 503 leaves a separate 15-second
+budget for the original task list. A failed first read shows a retry in the task list, which
+also rechecks unavailable run controls and report reads. An empty list requires a successful read.
 
 Selecting a current task uses the Owner-only `POST /api/v3/task-center/{vault}/tasks/{task}/detail/query`.
 The task and executor views share a request within that selection. A client can request the original
@@ -725,6 +734,22 @@ The browser requests a packet only when it needs the ciphertext. For older tasks
 also include the original grant and its provider attribution. Existing packet, task state, ownership
 and version checks apply to the corresponding sections. An explicitly unavailable section can use
 its original endpoint. Opening a historical version and submitting a command retain their own reads.
+
+A direct link can open a task before the first list page arrives, including a task outside that page.
+The opening overview can request the linked task as the first of its four encrypted packets.
+The link shares that request with the list. If the task is outside the loaded page, the packet
+is unavailable, or the overview fails, the link uses the original authorized task read. After
+ten seconds it starts an independent task read. Either read can supply the verified body while
+the list keeps its own deadline. When an older server rejects the preference, the page retries the
+ordinary overview once and omits that preference for subsequent reads in the same scope.
+An automatic link can consume the one-use, five-second
+User vault display receipt from unlock. A selection that needs a fresh User vault check starts it
+alongside the Hub detail read and verifies both before opening the body. Once a linked task body
+is verified, Web requests its control state and manual-run history together from Hub. The Web
+proxy verifies the owner, vault and task in returned history rows. Web checks the state in the
+Worker and reads the encrypted local outbox before enabling actions for that visit. An older
+Hub or an oversized combined response can use the original state and history endpoints.
+Starting a run still checks the original authority and active requests for that task.
 
 The single overview cache is local to the task-page hooks and keyed by Owner login, vault,
 unlock generation and vault version. Its short receipt lifetime uses the original receipt time.

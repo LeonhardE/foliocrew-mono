@@ -17,7 +17,7 @@ from starlette.concurrency import run_in_threadpool
 
 from folioview_shared.encrypted.authority import verify_registry, verify_task_transition
 from folioview_shared.encrypted.budgets import check_read_response
-from folioview_shared.encrypted.constants import CONTRACT_VERSION
+from folioview_shared.encrypted.constants import CONTRACT_VERSION, MAX_CARRIER_BYTES
 from folioview_shared.encrypted.crypto import _signed_parts, signing_input_fingerprint, verify_jws
 from folioview_shared.encrypted.envelope import EnvelopeExpectation, parse_carrier, verify_carrier
 from folioview_shared.encrypted.errors import ContractError
@@ -209,7 +209,18 @@ def _proofs(bundle):
     return _snapshot(result)
 
 
-def _response(unit, owner, vault_row, task_id, version):
+def _matching_proofs(history, proofs):
+    # Both histories have already been authenticated. Compare the complete
+    # signed proof, inspecting certificates only for the matching checkpoint.
+    return [
+        position
+        for position, bundle in enumerate(history)
+        if bundle["checkpoint"] == proofs["checkpoint"]
+        and [entry["certificate"] for entry in bundle["entries"]] == proofs["certificates"]
+    ]
+
+
+def _response(unit, owner, vault_row, task_id, version, *, source_prefixes=None):
     row = unit.get(_paths(owner, vault_row["vaultId"], task_id, version))
     if row is None:
         raise ContractError("not_found")
@@ -226,38 +237,21 @@ def _response(unit, owner, vault_row, task_id, version):
             or metadata["deliveryRevision"] != 1
         ):
             raise StoreUnavailable
-        carrier = parse_carrier(row["carrierJson"], contract_header=CONTRACT_VERSION)
+        # Read only the routing hints here. verify_carrier performs the complete
+        # structure, signature and independent binding checks against the selected registry.
+        raw = row["carrierJson"]
+        carrier = strict_json_loads(
+            raw if isinstance(raw, (str, bytes)) else canonical_json(raw),
+            max_bytes=MAX_CARRIER_BYTES,
+        )
         _, message = _signed_parts(carrier["signedObject"])
         context = message["context"]
-        expected = {
-            "ownerSubject": owner,
-            "vaultId": vault_row["vaultId"],
-            "rootKeyId": vault_row["rootKeyId"],
-            "objectId": task_id,
-            "objectType": "task",
-            "revision": version,
-            "binding": _task_binding(task_id, version),
-            "resourceBindings": metadata["resourceBindings"],
-            "keyEpoch": metadata["keyEpoch"],
-        }
-        if (
-            any(
-                canonical_json(context[key]) != canonical_json(value)
-                for key, value in expected.items()
-            )
-            or signing_input_fingerprint(carrier["signedObject"]) != metadata["envelopeFingerprint"]
-        ):
-            raise StoreUnavailable
         validate_schema("KeyProofs", row["keyProofs"])
-        history = vault_row["registryHistory"]
-        prior_history = vault_row.get("priorRegistryHistory", ())
-        if any(_proofs(bundle) == row["keyProofs"] for bundle in prior_history):
-            history = prior_history
-        matching = [
-            position
-            for position, bundle in enumerate(history)
-            if _proofs(bundle) == row["keyProofs"]
-        ]
+        history = vault_row.get("priorRegistryHistory", ())
+        matching = _matching_proofs(history, row["keyProofs"])
+        if not matching:
+            history = vault_row["registryHistory"]
+            matching = _matching_proofs(history, row["keyProofs"])
         if len(matching) != 1:
             raise StoreUnavailable
         written_at = int(
@@ -269,7 +263,11 @@ def _response(unit, owner, vault_row, task_id, version):
         if not 0 <= created_at <= written_at:
             raise StoreUnavailable
         historical = None
-        prefix_cache = getattr(unit, "registry_prefix_cache", None)
+        prefix_cache = (
+            source_prefixes
+            if source_prefixes is not None and history is vault_row["registryHistory"]
+            else getattr(unit, "registry_prefix_cache", None)
+        )
         if type(prefix_cache) is RegistryPrefixCache:
             historical = prefix_cache.get(
                 owner, {**vault_row, "registryHistory": history}, matching[0], written_at
@@ -304,8 +302,8 @@ def _response(unit, owner, vault_row, task_id, version):
             raise StoreUnavailable
         # Reuse public-only verification against authority at the original save,
         # never requiring a historical writer to remain active today.
-        verify_carrier(
-            carrier,
+        verified = verify_carrier(
+            raw,
             registry=historical,
             expectation=EnvelopeExpectation(
                 owner,
@@ -323,6 +321,10 @@ def _response(unit, owner, vault_row, task_id, version):
             now=written_at,
             contract_header=CONTRACT_VERSION,
         )
+        if verified.fingerprint != metadata["envelopeFingerprint"] or canonical_json(
+            context["keyEpoch"]
+        ) != canonical_json(metadata["keyEpoch"]):
+            raise StoreUnavailable
         result = {
             "contractVersion": CONTRACT_VERSION,
             "metadata": metadata,
@@ -437,6 +439,11 @@ class TaskService:
             vault, registry = self._authority(unit, owner, now, user_scope)
             vault_id = vault["vaultId"]
             require_visible(unit, owner, vault_id, task_id)
+            if mode == "create":
+                from .task_erasure import erased_key
+
+                if unit.get(erased_key(owner, vault_id, task_id)) is not None:
+                    raise ContractError("not_found")
             index = _index(unit, owner, vault_id)
             head = _head(unit, owner, vault_id, task_id, index)
             op_path = document_path("hub_task_operations", owner, vault_id, task_id, operation)
@@ -709,7 +716,7 @@ class TaskService:
         if version is not None:
             positive(version)
         owner = owner_key(uid)
-        user_scope = self.user_vaults.read(uid)
+        user_scope = self.user_vaults.read(uid, retain_prefixes=True)
 
         def read(unit):
             vault, _ = self._authority(unit, owner, self.now(), user_scope, history=True)
@@ -719,7 +726,12 @@ class TaskService:
             if head is None or (version is not None and version > head["metadata"]["taskVersion"]):
                 raise ContractError("not_found")
             return _response(
-                unit, owner, vault, task_id, version or head["metadata"]["taskVersion"]
+                unit,
+                owner,
+                vault,
+                task_id,
+                version or head["metadata"]["taskVersion"],
+                source_prefixes=user_scope.verified_prefixes if user_scope is not None else None,
             )
 
         return self.store.transact(read)
@@ -734,7 +746,7 @@ class TaskService:
             raise ContractError("malformed_request")
         task_ids = list(task_ids)
         owner = owner_key(uid)
-        user_scope = self.user_vaults.read(uid)
+        user_scope = self.user_vaults.read(uid, retain_prefixes=True)
 
         def read(unit):
             vault, _ = self._authority(unit, owner, self.now(), user_scope, history=True)
@@ -769,7 +781,14 @@ class TaskService:
                         "taskId": task_id,
                         "status": "ready",
                         "packet": _response(
-                            view, owner, vault, task_id, head["metadata"]["taskVersion"]
+                            view,
+                            owner,
+                            vault,
+                            task_id,
+                            head["metadata"]["taskVersion"],
+                            source_prefixes=(
+                                user_scope.verified_prefixes if user_scope is not None else None
+                            ),
                         ),
                     }
                     if head is not None

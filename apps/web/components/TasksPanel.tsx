@@ -893,6 +893,11 @@ export function TasksView({
   );
 }
 
+function readLinkedTask() {
+  if (typeof window === "undefined") return null;
+  return /^#task\/([A-Za-z0-9][A-Za-z0-9_-]{0,127})$/.exec(window.location.hash)?.[1] ?? null;
+}
+
 export default function TasksPanel({
   workspace,
   active,
@@ -912,10 +917,12 @@ export default function TasksPanel({
 }) {
   const [editing, setEditing] = useState(false);
   const [resultsVisible, setResultsVisible] = useState(false);
+  const [linkedTask, setLinkedTask] = useState(readLinkedTask);
   const model = useTasks(workspace, {
     active,
     catalogueOnDemand: true,
     overview: true,
+    preferredTaskId: linkedTask ?? undefined,
     readDetail: readTaskDetail,
     catalogueRequested: editing || Boolean(request && request.owner === workspace.owner),
   });
@@ -936,6 +943,7 @@ export default function TasksPanel({
     model.opening ?? model.selected,
     model.overview,
     model.selectedDetail,
+    Boolean(model.selected && model.form && !model.opening),
   );
   const observed = Object.values(center.manual)
     .flatMap((rows) =>
@@ -958,13 +966,9 @@ export default function TasksPanel({
     resultsVisible,
   );
 
-  const [linkedTask, setLinkedTask] = useState<string | null>(null);
   const tc = useTranslations("taskCenter");
   useEffect(() => {
-    const read = () => {
-      const match = /^#task\/([A-Za-z0-9][A-Za-z0-9_-]{0,127})$/.exec(window.location.hash);
-      setLinkedTask(match?.[1] ?? null);
-    };
+    const read = () => setLinkedTask(readLinkedTask());
     read();
     window.addEventListener("hashchange", read);
     window.addEventListener("popstate", read);
@@ -975,7 +979,7 @@ export default function TasksPanel({
   }, [active]);
   useEffect(() => {
     if (active && linkedTask && model.unlocked && !model.dirty && !model.busy && !model.pending) {
-      if (model.selected?.taskId !== linkedTask) void model.openTask(linkedTask);
+      if (model.selected?.taskId !== linkedTask) void model.openLinkedTask(linkedTask);
       setLinkedTask(null);
     }
   }, [
@@ -986,7 +990,7 @@ export default function TasksPanel({
     model.busy,
     model.pending,
     model.selected?.taskId,
-    model.openTask,
+    model.openLinkedTask,
   ]);
 
   if (
@@ -1001,6 +1005,7 @@ export default function TasksPanel({
         <TaskCenterView
           active={active}
           onEditingChange={setEditing}
+          onRunViewChange={center.setRunView}
           workspace={workspace}
           model={model}
           center={center}

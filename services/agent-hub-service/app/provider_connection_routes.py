@@ -80,6 +80,12 @@ async def summary(vault: str, request: Request, user: Owner, service: Service):
     return await run_in_threadpool(_invoke, lambda: service.summary(user.uid, vault))
 
 
+@router.get("/{vault}/chatgpt/work-events")
+async def work_events(vault: str, request: Request, user: Owner, service: Service):
+    await _empty_read(request)
+    return await run_in_threadpool(_invoke, lambda: service.work_subscription(user.uid, vault))
+
+
 @router.get("/{vault}/{provider}")
 def state(vault: str, provider: str, request: Request, user: Owner, service: Service):
     _invoke(lambda: control_transport(request))

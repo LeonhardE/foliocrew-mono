@@ -20,6 +20,9 @@ const nextConfig: NextConfig = {
   agentRules: false,
   output: "standalone",
   outputFileTracingRoot: path.join(__dirname, "../.."),
+  async rewrites() {
+    return [{ source: "/favicon.ico", destination: "/icon.svg" }];
+  },
   async headers() {
     return [
       {

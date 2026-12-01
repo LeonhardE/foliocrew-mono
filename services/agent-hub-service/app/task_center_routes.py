@@ -3,7 +3,7 @@
 import os
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from starlette.concurrency import run_in_threadpool
 
 from folioview_shared.encrypted.constants import CONTRACT_VERSION
@@ -94,7 +94,7 @@ async def detail(vault: str, task: str, request: Request, user: Owner, service: 
     options = await body(
         request,
         {"contractVersion", "includePacket", "includeAttribution"},
-        optional_fields=("includeVault",),
+        optional_fields=("includeVault", "includeManual"),
         max_bytes=512,
     )
     return await run_in_threadpool(
@@ -212,7 +212,16 @@ async def maintenance(vault: str, task: str, request: Request, user: Owner, serv
 
 
 @owner_router.post("/{vault}/tasks/{task}/manual", status_code=201)
-async def manual(vault: str, task: str, request: Request, user: Owner, service: OwnerService):
+async def manual(
+    vault: str,
+    task: str,
+    request: Request,
+    user: Owner,
+    service: OwnerService,
+    background: BackgroundTasks,
+):
+    from . import work_dispatch, work_events
+
     _invoke(lambda: control_transport(request, operation=True))
     value = await body(request, {"contractVersion", "command"}, max_bytes=24576)
 
@@ -223,7 +232,12 @@ async def manual(vault: str, task: str, request: Request, user: Owner, service: 
             user.uid, vault, task, value["command"], request.headers["idempotency-key"]
         )
 
-    return await run_in_threadpool(_invoke, apply)
+    receipt = await run_in_threadpool(_invoke, apply)
+    if work_events.configured():
+        # Dispatch after the receipt is sent. The durable minute tick recovers interrupted attempts.
+        path = work_dispatch.job_path(owner_key(user.uid), vault, task, receipt["requestId"])
+        background.add_task(work_dispatch.dispatch, service.store, path, clock=service.clock)
+    return receipt
 
 
 @owner_router.get("/{vault}/tasks/{task}/manual")

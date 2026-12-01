@@ -115,7 +115,7 @@ export function usePersistentWorkspace(
         api: (path: string, options?: any) => Promise<any>,
         assert: () => void,
       ) => Promise<T>,
-      privateRead = true,
+      privateRead: boolean | "authorization" = true,
       display = false,
       prepareDisplay?: (
         api: (path: string, options?: any) => Promise<any>,
@@ -286,7 +286,7 @@ export function usePersistentWorkspace(
         assert();
         const result = await Promise.race([
           (async () => {
-            if (privateRead) {
+            if (privateRead === true) {
               const readCurrent =
                 display && prepareDisplay ? await prepareDisplay(hub, assert) : undefined;
               assert();
@@ -322,6 +322,7 @@ export function usePersistentWorkspace(
             setState((s) => ({
               ...s,
               error: [
+                "invitation_expired",
                 "review_changed",
                 "select_task",
                 "select_resource",
@@ -660,7 +661,7 @@ export function usePersistentWorkspace(
     execute,
     canSyncHoldings: Boolean(scope && hubOrigin && auth.agentHubConfigured),
     executeTaskActivation: <T>(action: Parameters<typeof execute<T>>[0]) =>
-      execute(action, true, false, undefined, false, 180000),
+      execute(action, "authorization", false, undefined, false, 180000),
     review: (connection: PersistentConnection) => execute((c) => c.review(connection)),
     approve: (
       connection: PersistentConnection,

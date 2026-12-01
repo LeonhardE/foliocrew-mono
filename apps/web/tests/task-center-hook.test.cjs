@@ -24,7 +24,9 @@ function harness({
   pending = new Map(),
   transport,
   timers,
+  document = Object.assign(new EventTarget(), { visibilityState: "visible" }),
   initial = meta(),
+  bodyReady = false,
   overview,
   selectedDetail,
 } = {}) {
@@ -128,7 +130,7 @@ function harness({
       TextDecoder,
       Uint8Array,
       Date,
-      document: { visibilityState: "visible" },
+      document,
       crypto: require("node:crypto").webcrypto,
     },
   );
@@ -140,7 +142,7 @@ function harness({
       assert.ok(n++ < 30, "render loop");
       dirty = false;
       index = 0;
-      result = m.useTaskCenter(workspace, true, selected, overview, selectedDetail);
+      result = m.useTaskCenter(workspace, true, selected, overview, selectedDetail, bodyReady);
       for (const e of effects.splice(0)) {
         cells[e.n]?.cleanup?.();
         cells[e.n] = { deps: e.deps, cleanup: e.f() };
@@ -200,6 +202,39 @@ test("unknown task saves survive remount without an automatic replacement or res
   assert.equal(pending.size, 0);
   restored.close();
 });
+test("opening a task resolves a confirmed manual request without sending another write", async () => {
+  const original = { taskId: "task_A", operationId: "center_original", action: "manual_intent" };
+  const receipt = { requestId: original.operationId, fingerprint: "verified-by-workspace" };
+  const h = harness({
+    pending: new Map([["task_A", original]]),
+    transport: (path) => {
+      if (path.endsWith("/manual"))
+        return Response.json({
+          items: [{ snapshot: { taskId: "task_A", requestId: original.operationId } }],
+        });
+      if (path.endsWith("/manual/center_original")) return Response.json({ receipt });
+    },
+  });
+  try {
+    h.workspace.finishTaskCenterPending = async (task, received) => {
+      assert.equal(received.requestId, receipt.requestId);
+      assert.equal(received.fingerprint, receipt.fingerprint);
+      return h.pending.delete(task);
+    };
+    const m = await h.ready();
+    assert.equal(
+      countCalls(h, "/manual/center_original"),
+      1,
+      JSON.stringify(h.calls.map(({ path }) => path)),
+    );
+    assert.equal(m.runState, "ready");
+    assert.equal(m.pending, null);
+    assert.equal(h.calls.filter(({ options }) => options.method === "POST").length, 0);
+  } finally {
+    h.close();
+  }
+});
+
 test("safe abandonment addresses the original operation with its signing-input fingerprint", async () => {
   const h = harness({
     transport: async (path, o) => {
@@ -670,6 +705,68 @@ test("an earlier visit cannot replace the selected outbox or enable a run before
   }
 });
 
+test("manual preflight failure leaves no submitted operation, but a lost POST preserves its identity", async () => {
+  let failChecks = false;
+  const h = harness({
+    transport: (path, options) => {
+      if (options.method === "POST") return Response.json({}, { status: 503 });
+      if (failChecks && (path.endsWith("/tasks/task_A") || path.endsWith("/manual")))
+        return Response.json({}, { status: 503 });
+    },
+  });
+  try {
+    let m = await h.ready();
+    failChecks = true;
+    await assert.rejects(m.command("task_A", "manual_intent", ["agent"]), /service_unavailable/);
+    m = h.render();
+    assert.equal(m.error, "manual_not_sent");
+    assert.equal(m.pending, null);
+    assert.equal(h.calls.filter((c) => c.options.method === "POST").length, 0);
+    failChecks = false;
+    await assert.rejects(m.command("task_A", "manual_intent", ["agent"]), /service_unavailable/);
+    m = h.render();
+    const posts = h.calls.filter((c) => c.options.method === "POST");
+    assert.equal(posts.length, 1);
+    assert.equal(m.pending.action, "manual_intent");
+    assert.equal(posts[0].options.headers["Idempotency-Key"], m.pending.operationId);
+    assert.notEqual(m.error, "manual_not_sent");
+  } finally {
+    h.close();
+  }
+});
+
+test("an active request for different executors is not returned as confirmation", async () => {
+  let other = false;
+  const h = harness({
+    transport: (path) =>
+      other && path.endsWith("/manual")
+        ? Response.json({
+            items: [
+              {
+                snapshot: {
+                  taskId: "task_A",
+                  requestId: "different",
+                  executors: [{ assignmentId: "another" }],
+                },
+                aggregate: { hasActiveExecutors: true },
+              },
+            ],
+          })
+        : undefined,
+  });
+  try {
+    let m = await h.ready();
+    other = true;
+    assert.equal(await m.command("task_A", "manual_intent", ["selected"]), undefined);
+    m = h.render();
+    assert.equal(m.error, "manual_other_active");
+    assert.equal(m.pending, null);
+    assert.equal(h.calls.filter((c) => c.options.method === "POST").length, 0);
+  } finally {
+    h.close();
+  }
+});
+
 test("run confirmation checks the current definition and history together and preserves another client's active run", async () => {
   let confirming = false,
     releaseDefinition,
@@ -705,16 +802,233 @@ test("run confirmation checks the current definition and history together and pr
     releaseHistory(
       Response.json({
         items: [
-          { snapshot: { requestId: "from_other_device" }, aggregate: { hasActiveExecutors: true } },
+          {
+            snapshot: {
+              taskId: "task_A",
+              requestId: "different_executor",
+              executors: [{ assignmentId: "unselected" }],
+            },
+            aggregate: { hasActiveExecutors: true },
+          },
+          {
+            snapshot: {
+              taskId: "task_A",
+              requestId: "from_other_device",
+              executors: [{ assignmentId: "agent" }],
+            },
+            aggregate: { hasActiveExecutors: true },
+          },
         ],
       }),
     );
-    await confirmed;
+    const receipt = await confirmed;
+    assert.equal(receipt.taskId, "task_A");
+    assert.equal(receipt.requestId, "from_other_device");
     m = h.render();
-    assert.equal(m.manual.task_A[0].snapshot.requestId, "from_other_device");
+    assert.equal(m.manual.task_A[1].snapshot.requestId, "from_other_device");
     assert.equal(m.error, "");
     assert.equal(signed, 0);
     assert.equal(h.calls.filter((c) => c.options.method === "POST").length, 0);
+  } finally {
+    h.close();
+  }
+});
+
+test("manual confirmation bounds both reads and abandons them on navigation or expiry before signing", async () => {
+  for (const outcome of ["cancel", "deadline"]) {
+    const timers = new Map(),
+      signals = [];
+    let confirming = false;
+    const h = harness({
+      timers,
+      transport: (_path, options) => {
+        if (!confirming) return;
+        signals.push(options.signal);
+        return new Promise(() => {});
+      },
+    });
+    try {
+      const m = await h.ready();
+      assert.equal(m.runState, "ready");
+      confirming = true;
+      const confirmation = m.command("task_A", "manual_intent", ["agent"]);
+      const rejected = assert.rejects(
+        confirmation,
+        outcome === "cancel" ? /cancelled/ : /request_timeout/,
+      );
+      await settle();
+      assert.deepEqual(
+        [...timers.values()].map((entry) => entry.ms),
+        [24000, 24000],
+      );
+      assert.equal(signals.length, 2);
+      assert.ok(signals.every((signal) => !signal.aborted));
+      if (outcome === "cancel") h.close();
+      else for (const timer of timers.values()) timer.fn();
+      await rejected;
+      assert.ok(signals.every((signal) => signal.aborted));
+      assert.equal(h.pending.size, 0);
+      assert.equal(h.calls.filter((call) => call.options.method === "POST").length, 0);
+      assert.equal(timers.size, 0);
+    } finally {
+      h.close();
+    }
+  }
+});
+
+test("selected run polling waits for initial history, spaces slow reads, and stops when hidden, left or terminal", async () => {
+  for (const finish of ["terminal", "leave"]) {
+    const timers = new Map();
+    const doc = Object.assign(new EventTarget(), { visibilityState: "visible" });
+    const history = [];
+    const active = { items: [{ aggregate: { hasActiveExecutors: true } }] };
+    const h = harness({
+      timers,
+      document: doc,
+      transport(path, options) {
+        if (!path.endsWith("/tasks/task_A/manual")) return;
+        const waiting = Promise.withResolvers();
+        history.push({ ...waiting, signal: options.signal });
+        return waiting.promise;
+      },
+    });
+    const tickFive = () => {
+      for (const [id, timer] of [...timers])
+        if (timer.ms === 5000) {
+          timers.delete(id);
+          timer.fn();
+        }
+    };
+    try {
+      (await h.ready()).setRunView("progress");
+      assert.equal(history.length, 1);
+      tickFive();
+      tickFive();
+      assert.equal(history.length, 1, "first history is still being read");
+      history[0].resolve(Response.json(active));
+      await h.ready();
+      tickFive();
+      await settle();
+      assert.equal(history.length, 2);
+      tickFive();
+      tickFive();
+      tickFive();
+      assert.equal(history.length, 2, "no overlapping polls during a slow read");
+      doc.visibilityState = "hidden";
+      doc.dispatchEvent(new Event("visibilitychange"));
+      await h.ready();
+      assert.equal(history[1].signal.aborted, true);
+      tickFive();
+      tickFive();
+      assert.equal(history.length, 2);
+      doc.visibilityState = "visible";
+      doc.dispatchEvent(new Event("visibilitychange"));
+      tickFive();
+      await settle();
+      assert.equal(history.length, 3);
+      history[1].resolve(Response.json({ items: [] }));
+      await h.ready();
+      assert.equal(
+        h.render().manual.task_A.length,
+        1,
+        "hidden read must not overwrite current progress",
+      );
+      if (finish === "leave") {
+        h.select(meta("task_B"));
+        await h.ready();
+        assert.equal(history[2].signal.aborted, true);
+      }
+      history[2].resolve(Response.json({ items: [] }));
+      await h.ready();
+      tickFive();
+      tickFive();
+      assert.equal(history.length, 3, "terminal and unselected tasks stop polling");
+      if (finish === "terminal") assert.equal(h.render().manual.task_A.length, 0);
+      else {
+        h.select(meta("task_A", { taskVersion: 2 }));
+        await h.ready();
+        assert.equal(history.length, 4);
+        tickFive();
+        tickFive();
+        assert.equal(
+          history.length,
+          4,
+          "the previous visit's active run cannot start polling before fresh history arrives",
+        );
+        history[3].resolve(Response.json({ items: [] }));
+        await h.ready();
+        tickFive();
+        assert.equal(history.length, 4);
+      }
+    } finally {
+      h.close();
+    }
+  }
+});
+
+test("watching results uses slower non-overlapping history reads and surfaces the original report", async () => {
+  const timers = new Map(),
+    history = [];
+  const waiting = {
+    items: [{ aggregate: { hasActiveExecutors: true }, snapshot: { requestId: "request_A" } }],
+  };
+  const h = harness({
+    timers,
+    transport(path, options) {
+      if (!path.endsWith("/tasks/task_A/manual")) return;
+      const request = Promise.withResolvers();
+      history.push({ ...request, signal: options.signal });
+      return request.promise;
+    },
+  });
+  const delay = () =>
+    [...timers.values()].filter((t) => [5000, 30000].includes(t.ms)).map((t) => t.ms);
+  const tick = () => {
+    const entry = [...timers].find(([, timer]) => [5000, 30000].includes(timer.ms));
+    assert.ok(entry);
+    timers.delete(entry[0]);
+    entry[1].fn();
+  };
+  try {
+    const { setRunView } = await h.ready();
+    history[0].resolve(Response.json(waiting));
+    await h.ready();
+    assert.deepEqual(delay(), []);
+    setRunView("progress");
+    assert.deepEqual(delay(), [5000]);
+    setRunView("summary");
+    assert.deepEqual(delay(), [30000]);
+    setRunView("hidden");
+    assert.deepEqual(delay(), []);
+    setRunView("summary");
+    tick();
+    await settle();
+    assert.equal(history.length, 2);
+    setRunView("progress");
+    assert.deepEqual(delay(), []);
+    assert.equal(history[1].signal.aborted, false);
+    history[1].resolve(Response.json(waiting));
+    await h.ready();
+    assert.deepEqual(delay(), [5000]);
+    tick();
+    await settle();
+    setRunView("summary");
+    assert.equal(history[2].signal.aborted, false);
+    history[2].resolve(
+      Response.json({
+        items: [
+          {
+            aggregate: { hasActiveExecutors: false },
+            snapshot: { requestId: "request_A", executors: [{ resultId: "presult_A" }] },
+          },
+        ],
+      }),
+    );
+    const result = await h.ready();
+    assert.equal(result.manual.task_A[0].snapshot.executors[0].resultId, "presult_A");
+    assert.deepEqual(delay(), []);
+    assert.equal(history.length, 3);
+    assert.ok(h.calls.every((c) => !c.options.method || c.options.method === "GET"));
   } finally {
     h.close();
   }
@@ -771,5 +1085,280 @@ test("combined legacy evidence is checked against the original task and optional
     } finally {
       h.close();
     }
+  }
+});
+
+const retired = {
+  ownerSubject: "subject_A",
+  vaultId: "vault_A",
+  taskId: "task_A",
+  taskVersion: 1,
+  executionEpoch: 1,
+  definitionVersion: 4,
+  lifecycleEpoch: 2,
+  deletedAt: 10,
+  status: "trashed",
+};
+const trashRow = {
+  taskId: "task_A",
+  title: "My task",
+  canRestore: true,
+  definition: retired,
+  envelope: { metadata: { vaultId: "vault_A", taskId: "task_A", taskVersion: 1 } },
+};
+test("permanent deletion binds the reviewed task and its version before signing", async () => {
+  let version = 5;
+  const h = harness({
+    transport: async (path) => {
+      if (path.endsWith("/tasks/task_A"))
+        return Response.json(
+          state("task_A", { rules: { definition: { ...retired, definitionVersion: version } } }),
+        );
+      if (path.endsWith("/commands")) return Response.json({ accepted: true });
+      if (path.endsWith("/maintenance"))
+        return Response.json({ contractVersion: CONTRACT, complete: true, reviewRequired: false });
+    },
+  });
+  const m = await h.ready();
+  await assert.rejects(m.purgeTrashTask(trashRow, "foreign-scope"), /unlock_required/);
+  await assert.rejects(m.purgeTrashTask(trashRow, m.scope), /version_conflict/);
+  assert.equal(h.calls.filter((c) => c.path.endsWith("/commands")).length, 0);
+  version = 4;
+  assert.equal(await m.purgeTrashTask(trashRow, m.scope), "purgeComplete");
+  assert.equal(h.calls.filter((c) => c.path.endsWith("/commands")).length, 1);
+  assert.equal(h.calls.filter((c) => c.path.endsWith("/maintenance")).length, 1);
+  h.close();
+});
+test("an erased original receipt is reconciled only by an authenticated maintenance outcome", async () => {
+  for (const missing of [true, false]) {
+    const pending = new Map([
+      [
+        "task_A",
+        {
+          taskId: "task_A",
+          action: "purge",
+          definition: retired,
+          operationId: "original",
+          body: {},
+        },
+      ],
+    ]);
+    const h = harness({
+      pending,
+      transport: async (path) => {
+        if (path.endsWith("/commands")) return new Response(null, { status: 404 });
+        if (path.endsWith("/maintenance"))
+          return missing
+            ? new Response(null, { status: 404 })
+            : Response.json({ contractVersion: CONTRACT, complete: true, reviewRequired: false });
+      },
+    });
+    h.workspace.clearConfirmedPurge = async (task, operation) => {
+      assert.equal(operation, "original");
+      pending.delete(task);
+    };
+    const m = await h.ready();
+    if (missing) {
+      await assert.rejects(m.purgeTrashTask(trashRow, m.scope), /purge_unconfirmed/);
+      assert.equal(pending.size, 1);
+    } else {
+      assert.equal(await m.purgeTrashTask(trashRow, m.scope), "purgeComplete");
+      assert.equal(pending.size, 0);
+    }
+    assert.equal(h.calls.filter((c) => c.path.endsWith("/commands")).length, 1);
+    h.close();
+  }
+});
+
+test("one verified control read serves state and history, with explicit legacy and size fallbacks only", async () => {
+  const { controls } = require("./task-overview-fixtures.cjs");
+  for (const mode of [
+    "ready",
+    "old",
+    "too large",
+    "denied",
+    "gone",
+    "conflict",
+    "failed",
+    "wrong 400",
+    "malformed",
+    "wrong task",
+    "wrong version",
+    "other owner",
+  ]) {
+    const task = meta("task_A", { vaultId: "vault_A" });
+    let outboxReads = 0;
+    const h = harness({
+      initial: task,
+      bodyReady: true,
+      transport: (path, opts) => {
+        if (!path.endsWith("/detail/query")) return;
+        assert.equal(opts.json.includeManual, true);
+        const errors = {
+          old: [400, "malformed_request"],
+          "too large": [413, "payload_too_large"],
+          denied: [403, "insufficient_scope"],
+          gone: [404, "not_found"],
+          conflict: [409, "version_conflict"],
+          failed: [503, "source_unavailable"],
+          "wrong 400": [400, "unsupported_query"],
+        };
+        if (errors[mode]) {
+          const [status, code] = errors[mode];
+          return Response.json(
+            {
+              contractVersion: CONTRACT,
+              error: { code, requestId: "request_A", retryable: status === 503 },
+            },
+            { status },
+          );
+        }
+        const view = controls(
+          path.split("/").at(-3),
+          mode === "other owner" ? "owner_B" : "subject_A",
+          true,
+        );
+        if (mode === "wrong task") view.manual.items[0].snapshot.taskId = "other_task";
+        if (mode === "malformed") view.manual.items[0] = {};
+        if (mode === "wrong version") view.state.taskVersion++;
+        return Response.json(view);
+      },
+    });
+    h.workspace.loadTaskCenterPending = async () => {
+      outboxReads++;
+      return null;
+    };
+    const selectedPaths = () =>
+      h.calls.filter((c) => c.path.includes("/tasks/")).map((c) => c.path.split("/").at(-1));
+    try {
+      const current = await h.ready();
+      const fallback = mode === "old" || mode === "too large";
+      assert.deepEqual(selectedPaths(), fallback ? ["query", "task_A", "manual"] : ["query"], mode);
+      const success = mode === "ready" || fallback;
+      assert.equal(current.runState, success ? "ready" : "error", mode);
+      assert.equal(Boolean(current.selectedRecord), success, mode);
+      assert.equal(outboxReads, success ? 1 : 0, mode);
+      if (mode === "ready") {
+        assert.equal(current.manual.task_A[0].snapshot.executors[0].resultId, "result_A");
+        await current.load("task_A", true);
+        assert.deepEqual(selectedPaths(), ["query", "task_A"]);
+      }
+      if (!success)
+        await assert.rejects(current.command("task_A", "manual_intent", []), /request_failed/);
+      if (mode === "old") {
+        h.select(meta("task_B", { vaultId: "vault_A" }));
+        await h.ready();
+        assert.deepEqual(selectedPaths(), ["query", "task_A", "manual", "task_B", "manual"]);
+      }
+    } finally {
+      h.close();
+    }
+  }
+});
+
+test("returning to an expired task reads history from the refreshed controls once", async (t) => {
+  const { controls } = require("./task-overview-fixtures.cjs");
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const task = meta("task_A", { vaultId: "vault_A" });
+  const h = harness({
+    initial: task,
+    bodyReady: true,
+    transport: (path) => {
+      if (path.endsWith("/detail/query")) return Response.json(controls("task_A"));
+    },
+  });
+  try {
+    assert.equal((await h.ready()).runState, "ready");
+    h.select(null);
+    await h.ready();
+    now += 16_000;
+    h.calls.length = 0;
+    h.select(task);
+    assert.equal((await h.ready()).runState, "ready");
+    assert.deepEqual(
+      h.calls.filter((c) => c.path.includes("/tasks/")).map((c) => c.path.split("/").at(-1)),
+      ["query"],
+    );
+  } finally {
+    h.close();
+  }
+});
+
+test("returning to a selected task ignores an older unfinished control read and can finish the new visit", async () => {
+  const { controls } = require("./task-overview-fixtures.cjs");
+  const queues = [];
+  const a = meta("task_A", { vaultId: "vault_A" }),
+    b = meta("task_B", { vaultId: "vault_A" });
+  const h = harness({
+    initial: a,
+    bodyReady: true,
+    transport: (path) => {
+      if (!path.endsWith("/detail/query")) return;
+      const gate = Promise.withResolvers();
+      queues.push({ id: path.split("/").at(-3), gate });
+      return gate.promise;
+    },
+  });
+  try {
+    await h.ready();
+    h.select(b);
+    await h.ready();
+    h.select(a);
+    await h.ready();
+    assert.deepEqual(
+      queues.map((q) => q.id),
+      ["task_A", "task_B", "task_A"],
+    );
+    for (const q of queues.slice(0, 2))
+      q.gate.resolve(Response.json(controls(q.id, "subject_A", true)));
+    const waiting = await h.ready();
+    assert.equal(waiting.runState, "loading");
+    assert.equal(waiting.selectedRecord, undefined);
+    queues[2].gate.resolve(Response.json(controls("task_A")));
+    const selected = await h.ready();
+    assert.equal(selected.runState, "ready");
+    assert.equal(selected.selectedRecord.taskId, "task_A");
+    assert.equal(selected.manual.task_A.length, 0);
+    assert.equal(h.calls.filter((c) => c.path.endsWith("/manual")).length, 0);
+  } finally {
+    h.close();
+  }
+});
+
+test("the combined display read waits for the local outbox, then a manual command still checks independent live state and history", async () => {
+  const { controls } = require("./task-overview-fixtures.cjs");
+  const task = meta("task_A", { vaultId: "vault_A" }),
+    gate = Promise.withResolvers();
+  const h = harness({
+    bodyReady: true,
+    initial: task,
+    transport: (path, o) => {
+      if (path.endsWith("/detail/query")) return Response.json(controls("task_A"));
+      if (path.endsWith("/manual") && o.method === "GET") return Response.json({}, { status: 503 });
+    },
+  });
+  h.workspace.loadTaskCenterPending = () => gate.promise;
+  try {
+    const waiting = await h.ready();
+    assert.equal(waiting.runState, "loading");
+    await assert.rejects(waiting.command("task_A", "manual_intent", []), /request_failed/);
+    gate.resolve(null);
+    const ready = await h.ready();
+    assert.equal(ready.runState, "ready");
+    await assert.rejects(ready.command("task_A", "manual_intent", []), /service_unavailable/);
+    assert.deepEqual(
+      h.calls
+        .filter((c) => c.path.includes("/tasks/"))
+        .map((c) => [c.options.method, c.path.split("/").at(-1)]),
+      [
+        ["POST", "query"],
+        ["GET", "task_A"],
+        ["GET", "manual"],
+      ],
+    );
+    assert.equal(h.pending.size, 0);
+  } finally {
+    h.close();
   }
 });

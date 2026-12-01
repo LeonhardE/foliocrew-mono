@@ -222,6 +222,16 @@ async def delete_archive(vault_id: str, request: Request, user: Owner, service: 
     )
 
 
+@owner_router.post("/{vault_id}/retired-archive-cleanup")
+async def retired_archive_cleanup(vault_id: str, request: Request, user: Owner, service: Service):
+    from .retired_archive import cleanup_retired_archive
+
+    await body(request, {"contractVersion"}, max_bytes=1024)
+    return await run_in_threadpool(
+        _invoke, lambda: cleanup_retired_archive(service, user.uid, vault_id)
+    )
+
+
 @owner_router.post("/{vault_id}/archive-deletion-withdrawals", status_code=201)
 async def withdraw_archive_deletion(
     vault_id: str, request: Request, user: Owner, service: Lifecycle
@@ -444,6 +454,10 @@ def require_fence_caller(
     request: Request,
     verifier: Annotated[GoogleCallerVerifier, Depends(get_fence_verifier)],
 ):
+    return verify_workload(request, verifier)
+
+
+def verify_workload(request, verifier):
     _invoke(lambda: transport(request))
     # Only a full signed Authorization token is accepted. Cloud Run may strip
     # X-Serverless-Authorization signatures; that header is never proof here.
@@ -468,6 +482,42 @@ def require_fence_caller(
         raise HTTPException(503, {"code": "authorization_unavailable"}) from None
 
 
+@lru_cache(maxsize=2)
+def work_verifier(base, subject, email):
+    return GoogleCallerVerifier(
+        origin(base) + "/internal/v2/chatgpt-work/dispatch", {subject: email}
+    )
+
+
+def require_work_scheduler(request: Request):
+    from .work_events import configured
+
+    if not configured():
+        raise HTTPException(404, {"code": "not_found"})
+    try:
+        verifier = work_verifier(
+            os.environ["HUB_SERVICE_AUDIENCE"],
+            os.environ["HUB_WORK_SCHEDULER_SUBJECT"],
+            os.environ["HUB_WORK_SCHEDULER_EMAIL"],
+        )
+    except (KeyError, ValueError, ContractError):
+        raise HTTPException(503, {"code": "authorization_unavailable"}) from None
+    return verify_workload(request, verifier)
+
+
+@internal_router.post("/chatgpt-work/dispatch")
+async def dispatch_work(
+    request: Request, caller: Annotated[object, Depends(require_work_scheduler)]
+):
+    from .work_dispatch import drain
+
+    await body(request, {"contractVersion"}, max_bytes=128)
+    result = await run_in_threadpool(drain, get_store())
+    if result["failed"]:
+        raise HTTPException(503, {"code": "authorization_unavailable"})
+    return result
+
+
 @internal_router.post("/source-fences")
 async def invalidate_fence(
     request: Request,
@@ -488,7 +538,7 @@ async def invalidate_fence(
         max_bytes=8192,
     )
     return await run_in_threadpool(
-        _invoke, lambda: service.invalidate(value, source_service="portfolio")
+        _invoke, lambda: service.deliver(value, source_service="portfolio")
     )
 
 

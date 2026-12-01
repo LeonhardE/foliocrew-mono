@@ -28,6 +28,7 @@ ORIGINAL_HEAD_PROFILE = "folioview.owner-original-registry-head.v1"
 COLLECTION = "user_private_registry_history"
 MAX_ENTRY_BYTES = MAX_REGISTRY_BYTES + 1024
 MAX_PAGE_ENTRIES = 4
+HISTORY_READ_BATCH_SIZE = 12
 
 
 class RegistryPageRequest(ClosedModel):
@@ -62,7 +63,7 @@ class RegistryHistory:
         return self.store.client.collection(COLLECTION)
 
     @staticmethod
-    def _entry(raw, sequence, scope, memo):
+    def _entry(raw, sequence):
         if not isinstance(raw, (str, bytes)):
             raise ContractError("authorization_unavailable")
         try:
@@ -71,17 +72,6 @@ class RegistryHistory:
                 raise ValueError
             head = RegistryHead.model_validate(value["head"]).model_dump()
             if head["registrySequence"] != sequence:
-                raise ValueError
-            registry = verify_registry(
-                value["bundle"],
-                root_jwk=value["rootJwk"],
-                pinned_root_key_id=scope["rootKeyId"],
-                owner_subject=scope["ownerSubject"],
-                vault_id=scope["vaultId"],
-                now=int(time.time()),
-                signature_memo=memo,
-            )
-            if PrivateRegistryCursor(registry, head["registryEpoch"]).head() != head:
                 raise ValueError
             return value
         except (ContractError, ValueError):
@@ -142,7 +132,7 @@ class RegistryHistory:
 
         write(BoundedTransaction(self.store.client, max_attempts=2))
 
-    def _read(self, scope, epoch, sequences):
+    def _entries(self, scope, epoch, sequences):
         keys = [_index(scope["ownerSubject"], scope["vaultId"], epoch, n) for n in sequences]
         if isinstance(self.store, SQLiteUserResourceStore):
             placeholders = ", ".join("?" for _ in keys)
@@ -160,17 +150,71 @@ class RegistryHistory:
         else:
             collection = self._collection()
             docs = read_documents(
-                self.store.client, None, [collection.document(key) for key in keys]
+                self.store.client,
+                None,
+                [collection.document(key) for key in keys],
+                maximum=HISTORY_READ_BATCH_SIZE,
             )
             values = [
                 doc["entry"] if type(doc) is dict and doc.keys() == {"entry"} else None
                 for doc in docs
             ]
+        return [self._entry(raw, sequence) for raw, sequence in zip(values, sequences, strict=True)]
+
+    @staticmethod
+    def _verify_entry(entry, scope, epoch, memo, *, now, previous=None):
+        registry = verify_registry(
+            entry["bundle"],
+            root_jwk=entry["rootJwk"],
+            pinned_root_key_id=scope["rootKeyId"],
+            owner_subject=scope["ownerSubject"],
+            vault_id=scope["vaultId"],
+            previous=previous,
+            now=now,
+            signature_memo=memo,
+        )
+        if PrivateRegistryCursor(registry, epoch).head() != entry["head"]:
+            raise ContractError("authorization_unavailable")
+        return registry
+
+    def _read(self, scope, epoch, sequences, *, memo=None):
+        entries = self._entries(scope, epoch, sequences)
+        memo = memo if memo is not None else RegistryCertificateMemo()
+        try:
+            for entry in entries:
+                self._verify_entry(entry, scope, epoch, memo, now=int(time.time()))
+        except ContractError:
+            raise ContractError("authorization_unavailable") from None
+        return entries
+
+    def successors(self, scope, start, target_sequence, root, now):
+        """Read every signed successor against its predecessor and exact stored head."""
+        registry = start.registry
+        epoch = start.registry_epoch
         memo = RegistryCertificateMemo()
-        return [
-            self._entry(raw, sequence, scope, memo)
-            for raw, sequence in zip(values, sequences, strict=True)
-        ]
+        bundles = []
+        wall_time = int(time.time())
+        for first in range(
+            registry.registry_sequence + 1, target_sequence + 1, HISTORY_READ_BATCH_SIZE
+        ):
+            numbers = range(first, min(target_sequence + 1, first + HISTORY_READ_BATCH_SIZE))
+            for entry in self._entries(scope, epoch, numbers):
+                if entry["rootJwk"] != root:
+                    raise ContractError("authorization_unavailable")
+                try:
+                    registry = self._verify_entry(
+                        entry, scope, epoch, memo, previous=registry, now=min(now, wall_time)
+                    )
+                except ContractError:
+                    # Preserve the distinction between a corrupt storage row and a valid
+                    # checkpoint that conflicts with its predecessor or the request time.
+                    try:
+                        self._verify_entry(entry, scope, epoch, memo, now=wall_time)
+                    except ContractError:
+                        raise ContractError("authorization_unavailable") from None
+                    raise
+                bundles.append(entry["bundle"])
+        return registry, bundles
 
     def _require_original_target(self, uid, vault, head, target):
         if (

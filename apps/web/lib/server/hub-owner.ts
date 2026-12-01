@@ -1,11 +1,16 @@
 import { createHash } from "node:crypto";
 import { readResourceDisplay, RESOURCE_DISPLAY_PATH } from "../resource-display";
 import "server-only";
-import { parseTaskDetail, taskDetailRequest } from "../task-detail-read";
-import { taskOverviewRequest } from "../task-overview-request";
+import {
+  parseTaskDetail,
+  parseTaskControls,
+  taskControlsRequest,
+  taskDetailRequest,
+} from "../task-detail-read";
+import { taskOverviewRequest, TASK_OVERVIEW_PROXY_MS } from "../task-overview-request";
 import { parseTaskOverview, overviewPacketIds } from "../task-overview";
 import { taskCenterRoute, taskCenterRequest, taskCenterResponse } from "./task-center-owner";
-import { persistentOwnerRoute } from "../persistent-owner-routes";
+import { isManualPreflightRead, persistentOwnerRoute } from "../persistent-owner-routes";
 import { connectionSummary, connectionDisplay } from "../connection-summary";
 import {
   persistentRequest,
@@ -87,9 +92,21 @@ function displayResponse(path: string, body: unknown) {
   );
 }
 function detailResponse(path: string, body: unknown, request: unknown, uid: string) {
-  if (!taskDetailRequest(request)) return false;
   const [, , , , vault, , task] = path.split("/");
   try {
+    if (taskControlsRequest(request)) {
+      const view = parseTaskControls(
+        body,
+        vault,
+        task,
+        createHash("sha256").update(uid).digest("hex"),
+      );
+      const base = `/api/v3/task-center/${vault}/tasks/${task}`;
+      return (
+        taskCenterResponse(base, view.state) && taskCenterResponse(base + "/manual", view.manual)
+      );
+    }
+    if (!taskDetailRequest(request)) return false;
     const v = parseTaskDetail(body, vault, task, request);
     return (
       taskCenterResponse(`/api/v3/task-center/${vault}/tasks/${task}`, v.state) &&
@@ -125,10 +142,11 @@ function taskDisplayResponse(path: string, body: unknown, request: unknown, uid:
       path.split("/")[4],
       request.knownPacketVersions,
       request.packetLimit,
+      request.preferredTaskId,
     );
     const ids =
       request.packetLimit === 4
-        ? overviewPacketIds(v.tasks.items, request.knownPacketVersions)
+        ? overviewPacketIds(v.tasks.items, request.knownPacketVersions, request.preferredTaskId)
         : [];
     return (
       hubResponse("/api/v2/tasks", "GET", v.tasks) &&
@@ -324,6 +342,11 @@ function route(
     new RegExp(`^/api/v2/vaults/${ID}/archive-deletion-checks$`).test(path)
   )
     rule = { kind: "lifecycle-control", max: 8192, responseStatus: 200 };
+  else if (
+    request.method === "POST" &&
+    new RegExp(`^/api/v2/vaults/${ID}/retired-archive-cleanup$`).test(path)
+  )
+    rule = { kind: "small", max: 1024, responseStatus: 200 };
   else if (request.method === "PUT" && new RegExp(`^/api/v2/vaults/${ID}/archive$`).test(path))
     rule = { kind: "archive", max: 65536, operation: true, vaultId: path.split("/")[4] };
   else if (
@@ -397,7 +420,7 @@ function validBody(body: unknown, kind: Rule["kind"], vaultId?: string) {
   if (!record(body) || body.contractVersion !== CONTRACT) return false;
   switch (kind) {
     case "task-detail":
-      return taskDetailRequest(body);
+      return taskDetailRequest(body) || taskControlsRequest(body);
     case "task-overview":
       return taskOverviewRequest(body);
     case "task-packets":
@@ -594,17 +617,37 @@ export function createHubProxy(options: Options = {}) {
   return async function hubProxy(request: Request): Promise<Response> {
     const started = proxyClock();
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), options.deadlineMs ?? 12000);
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const signal = AbortSignal.any([request.signal, controller.signal]);
     try {
       const config = hubConfiguration(env);
       if (!config) fail("authorization_unavailable");
       const { path, rule } = route(request, edgeOrigin);
+      const budget =
+        options.deadlineMs ??
+        (rule.kind === "task-overview"
+          ? TASK_OVERVIEW_PROXY_MS
+          : isManualPreflightRead(path, request.method)
+            ? 20_000
+            : 12_000);
+      const setBudget = (ms: number) => {
+        clearTimeout(timer);
+        const remaining = ms - (proxyClock() - started);
+        if (remaining <= 0) controller.abort();
+        else timer = setTimeout(() => controller.abort(), Math.ceil(remaining));
+      };
+      setBudget(budget);
       const { headers, raw, token, taskIds, displayRequest } = await transport(
         request,
         rule,
         signal,
       );
+      if (
+        options.deadlineMs === undefined &&
+        rule.kind === "task-detail" &&
+        taskControlsRequest(displayRequest)
+      )
+        setBudget(20_000);
       const uid = await verifyOwner(token, config!.project, signal);
       const response = await until(
         send(config!.origin + path, {

@@ -1,16 +1,21 @@
 """Fetch and verify the current User vault for a transferred Hub account."""
 
 import hashlib
+import logging
 import os
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import lru_cache
 from uuid import uuid4
 
 import httpx
+from anyio import NoEventLoopError, fail_after
+from anyio.from_thread import run as run_from_worker
+from anyio.from_thread import start_blocking_portal
 
 from folioview_shared.delegation import PRIVATE_AUTHORITY_DELEGATION_TYPE
-from folioview_shared.encrypted.authority import verify_registry
+from folioview_shared.encrypted.authority import RegistryCertificateMemo, verify_registry
 from folioview_shared.encrypted.constants import CONTRACT_VERSION, MAX_READ_BYTES
 from folioview_shared.encrypted.crypto import signing_input_fingerprint
 from folioview_shared.encrypted.errors import ContractError
@@ -24,12 +29,14 @@ from folioview_shared.encrypted.private_resources import (
 )
 from folioview_shared.identity import owner_key
 
-from .catalogue import _JWT, bounded_bytes, remaining, workload_token
+from .catalogue import _JWT, remaining, workload_token
 from .private_authority import numbered_user_origin
+from .registry_reads import RegistryPrefixCache
 from .signing import _EMAIL, get_signer, origin
 from .store import private_resource_writer_fence_path
 
 HUB_AUTHORITY_PATH = "/internal/v2/private-resources/hub-authority/read"
+ARCHIVE_RETIREMENT_PATH = "/internal/v2/private-resources/hub-archive-retirement/read"
 _AUTHORITY_FIELDS = {
     "ownerSubject",
     "vaultId",
@@ -45,6 +52,31 @@ _AUTHORITY_FIELDS = {
     "sources",
 }
 _OWNER = re.compile(r"[a-f0-9]{64}\Z")
+_READ_WINDOW = 8.0
+_LOG = logging.getLogger("uvicorn.error.hub_user_authority")
+
+
+@dataclass
+class _ReadTiming:
+    started: float
+    stage: str = "prepare"
+    requested: float | None = None
+    headers: float | None = None
+    received: float | None = None
+
+    def emit(self, result, now):
+        def elapsed(start, end):
+            return -1 if start is None or end is None else round(1000 * (end - start))
+
+        log = _LOG.info if result == "ok" else _LOG.warning
+        log(
+            "hub_user_authority result=%s stage=%s elapsed_ms=%d header_ms=%d body_ms=%d",
+            result,
+            self.stage,
+            elapsed(self.started, now),
+            elapsed(self.requested, self.headers if self.headers is not None else now),
+            elapsed(self.headers, self.received if self.received is not None else now),
+        )
 
 
 @dataclass(frozen=True)
@@ -53,6 +85,8 @@ class CurrentUserVault:
     cursor: PrivateRegistryCursor
     writer_fence: dict
     expires_at: float
+    retirement: dict | None = None
+    verified_prefixes: RegistryPrefixCache | None = field(default=None, compare=False, repr=False)
 
     def require_active_holdings(self, bindings):
         active = {
@@ -91,8 +125,19 @@ class UserVaultAuthority:
         self.issuer, self.caller, self.user_origin = issuer, caller, user_origin
         self.signer_factory, self.token_factory = signer_factory, token_factory
         self.transport, self.clock, self.wall_clock = transport, clock, wall_clock
+        self._last_verified_history = None
 
-    def read(self, uid, vault, writer_fence, *, minimum_epoch=2, deadline=None):
+    def read(
+        self,
+        uid,
+        vault,
+        writer_fence,
+        *,
+        minimum_epoch=2,
+        deadline=None,
+        retirement=False,
+        retain_prefixes=False,
+    ):
         owner = owner_key(uid)
         if (
             type(writer_fence) is not dict
@@ -117,42 +162,67 @@ class UserVaultAuthority:
                 "nonce": uuid4().hex,
             }
         )
+        timing = _ReadTiming(self.clock())
         try:
             started_at = self.wall_clock()
-            window = self.clock() + 8
+            window = timing.started + _READ_WINDOW
             deadline = window if deadline is None else min(window, deadline)
             remaining(deadline, self.clock)
             raw = canonical_json(lookup)
             request_digest = hashlib.sha256(raw).hexdigest()
-            response = self._fetch(uid, lookup["nonce"], raw, request_digest, started_at, deadline)
+            path = ARCHIVE_RETIREMENT_PATH if retirement else HUB_AUTHORITY_PATH
+            response = self._fetch(
+                uid, lookup["nonce"], raw, request_digest, started_at, deadline, path, timing
+            )
+            timing.stage = "verify"
             expected = {
                 key: lookup[key] for key in ("contractVersion", "profile", "consumer", "nonce")
             }
             expected["requestDigest"] = request_digest
             if (
                 type(response) is not dict
-                or set(response) != {*expected, "authority"}
+                or set(response)
+                != (
+                    {*expected, "authority", "retirement"}
+                    if retirement
+                    else {*expected, "authority"}
+                )
                 or any(response[key] != value for key, value in expected.items())
             ):
                 raise ContractError("recipient_binding_mismatch")
+            prefix_cache = RegistryPrefixCache() if retain_prefixes else None
             verified = self._verify(
-                response["authority"], lookup, writer_fence, int(self.wall_clock())
+                response["authority"], lookup, writer_fence, int(self.wall_clock()), prefix_cache
             )
             remaining(deadline, self.clock)
-            return CurrentUserVault(
-                response["authority"], verified, dict(writer_fence), started_at + 8
+            result = CurrentUserVault(
+                response["authority"],
+                verified,
+                dict(writer_fence),
+                started_at + _READ_WINDOW,
+                response.get("retirement"),
+                prefix_cache,
             )
-        except (ContractError, httpx.HTTPError, TypeError, ValueError, OverflowError):
+        except (TimeoutError, httpx.TimeoutException):
+            timing.emit("timeout", self.clock())
             raise ContractError("source_unavailable") from None
+        except (ContractError, httpx.HTTPError, TypeError, ValueError, OverflowError):
+            now = self.clock()
+            timing.emit("timeout" if deadline is not None and now >= deadline else "failed", now)
+            raise ContractError("source_unavailable") from None
+        timing.emit("ok", self.clock())
+        return result
 
-    def _fetch(self, uid, nonce, raw, request_digest, started_at, deadline):
+    def _fetch(self, uid, nonce, raw, request_digest, started_at, deadline, path, timing):
         issuer = origin(self.issuer)
         user_origin = numbered_user_origin(issuer, self.user_origin)
         if _EMAIL.fullmatch(self.caller) is None:
             raise ContractError("authorization_unavailable")
         now = int(started_at)
-        url = user_origin + HUB_AUTHORITY_PATH
+        url = user_origin + path
+        timing.stage = "workload_token"
         workload = self.token_factory(user_origin, deadline=deadline, clock=self.clock)
+        timing.stage = "sign"
         delegation = self.signer_factory().sign(
             {
                 "iss": issuer,
@@ -174,36 +244,61 @@ class UserVaultAuthority:
             for token in (workload, delegation)
         ):
             raise ContractError("invalid_token")
-        with httpx.Client(
-            trust_env=False, follow_redirects=False, transport=self.transport
-        ) as client:
-            with client.stream(
-                "POST",
-                url,
-                headers={
-                    "Authorization": f"Bearer {workload}",
-                    "X-FolioView-Delegation": delegation,
-                    "X-FolioView-Contract": CONTRACT_VERSION,
-                    "Content-Type": "application/json",
-                    "Cache-Control": "no-store",
-                    "Accept-Encoding": "identity",
-                },
-                content=raw,
-                timeout=remaining(deadline, self.clock),
-            ) as response:
+        headers = {
+            "Authorization": f"Bearer {workload}",
+            "X-FolioView-Delegation": delegation,
+            "X-FolioView-Contract": CONTRACT_VERSION,
+            "Content-Type": "application/json",
+            "Cache-Control": "no-store",
+            "Accept-Encoding": "identity",
+        }
+        # FastAPI worker threads can run cancellable HTTP on the server event loop.
+        # Standalone synchronous callers use a short-lived, joined portal.
+        try:
+            body = run_from_worker(self._exchange, url, headers, raw, deadline, timing)
+        except NoEventLoopError:
+            with start_blocking_portal() as portal:
+                body = portal.call(self._exchange, url, headers, raw, deadline, timing)
+        timing.stage = "decode"
+        return strict_json_loads(body, max_bytes=MAX_READ_BYTES)
+
+    async def _exchange(self, url, headers, raw, deadline, timing):
+        budget = remaining(deadline, self.clock, maximum=_READ_WINDOW)
+        timeout = httpx.Timeout(min(4.0, budget), read=budget)
+        timing.requested = self.clock()
+        timing.stage = "headers"
+        # The outer deadline also cancels a partial body or an upstream trickling data.
+        with fail_after(budget):
+            async with (
+                httpx.AsyncClient(
+                    trust_env=False, follow_redirects=False, transport=self.transport
+                ) as client,
+                client.stream(
+                    "POST", url, headers=headers, content=raw, timeout=timeout
+                ) as response,
+            ):
+                timing.headers = self.clock()
+                timing.stage = "response"
                 if (
                     response.status_code != 200
                     or response.headers.get("content-type", "").split(";", 1)[0].lower()
                     != "application/json"
                     or response.headers.get("x-folioview-contract") != CONTRACT_VERSION
+                    or response.headers.get("content-encoding", "identity") != "identity"
                 ):
                     raise ContractError("source_unavailable")
-                return strict_json_loads(
-                    bounded_bytes(response, deadline, self.clock, maximum=MAX_READ_BYTES),
-                    max_bytes=MAX_READ_BYTES,
-                )
+                timing.stage = "body"
+                body = bytearray()
+                async for chunk in response.aiter_bytes():
+                    remaining(deadline, self.clock)
+                    if len(chunk) > MAX_READ_BYTES - len(body):
+                        raise ContractError("source_unavailable")
+                    body.extend(chunk)
+                remaining(deadline, self.clock)
+                timing.received = self.clock()
+                return bytes(body)
 
-    def _verify(self, value, lookup, fence, now):
+    def _verify(self, value, lookup, fence, now, prefix_cache=None):
         if (
             type(value) is not dict
             or value.keys() != _AUTHORITY_FIELDS
@@ -236,15 +331,46 @@ class UserVaultAuthority:
             authenticated_start=value["registryStart"],
             **scope,
         )
-        registry = start.registry
-        for bundle in later:
-            following = verify_registry(bundle, previous=registry, **scope)
-            if following.registry_sequence != registry.registry_sequence + 1:
+        # Reuse only the signed chain. The nonce-bound User response, current root
+        # transition, source digest, head and transaction fence are checked on every read.
+        history_key = hashlib.sha256(
+            canonical_json(
+                [
+                    lookup["ownerSubject"],
+                    lookup["vaultId"],
+                    value["rootKeyId"],
+                    value["rootJwk"],
+                    start.head(),
+                    value["registryHistory"],
+                ]
+            )
+        ).digest()
+        cached = self._last_verified_history
+        if cached is not None and cached[0] == history_key:
+            prefixes = cached[1]
+            # Consecutive checkpoints have nondecreasing issue times.
+            if prefixes[-1].issued_at > now:
                 raise ContractError("registry_conflict")
-            registry = following
-        result = PrivateRegistryCursor(registry, start.registry_epoch)
+        else:
+            verified = [start.registry]
+            signature_memo = RegistryCertificateMemo()
+            for bundle in later:
+                previous = verified[-1]
+                following = verify_registry(
+                    bundle, previous=previous, signature_memo=signature_memo, **scope
+                )
+                if following.registry_sequence != previous.registry_sequence + 1:
+                    raise ContractError("registry_conflict")
+                verified.append(following)
+            prefixes = tuple(verified)
+        result = PrivateRegistryCursor(prefixes[-1], start.registry_epoch)
         if result.head() != value["registry"]:
             raise ContractError("registry_conflict")
+        # One immutable entry per configured client. Concurrent replacements only
+        # cause another verification. Never retain the response or its source list.
+        self._last_verified_history = (history_key, prefixes)
+        if prefix_cache is not None:
+            prefix_cache._remember(value["ownerSubject"], value, prefixes)
         return result
 
 
@@ -256,12 +382,12 @@ class ScopedUserVaults:
             raise ContractError("authorization_unavailable")
         self.store, self.owner, self.client = store, owner, client
 
-    def read(self, uid, vault=None, *, deadline=None):
+    def read(self, uid, vault=None, *, deadline=None, retain_prefixes=False):
         owner = owner_key(uid)
         if owner != self.owner:
             return None
         fence_path = private_resource_writer_fence_path(owner)
-        fence = self.store.transact(lambda unit: unit.get(fence_path))
+        fence = self.store.read_snapshot(lambda: [fence_path], lambda unit: unit.get(fence_path))
         if fence is None:
             return None
         if self.client is None or type(fence) is not dict:
@@ -269,9 +395,17 @@ class ScopedUserVaults:
         selected_vault = vault if vault is not None else fence.get("vaultId")
         if type(selected_vault) is not str:
             raise ContractError("source_unavailable")
+        options = {}
         if deadline is not None:
-            return self.client.read(uid, selected_vault, fence, deadline=deadline)
-        return self.client.read(uid, selected_vault, fence)
+            options["deadline"] = deadline
+        if retain_prefixes:
+            options["retain_prefixes"] = True
+        return self.client.read(uid, selected_vault, fence, **options)
+
+
+@lru_cache(maxsize=1)
+def _user_authority(issuer, caller, user_origin):
+    return UserVaultAuthority(issuer=issuer, caller=caller, user_origin=user_origin)
 
 
 def scoped_user_vaults(store):
@@ -281,7 +415,7 @@ def scoped_user_vaults(store):
     return ScopedUserVaults(
         store,
         owner=owner,
-        client=UserVaultAuthority(
+        client=_user_authority(
             issuer=os.getenv("HUB_SERVICE_AUDIENCE", ""),
             caller=os.getenv("HUB_CATALOGUE_CALLER_EMAIL", ""),
             user_origin=os.getenv("HUB_USER_ORIGIN", ""),

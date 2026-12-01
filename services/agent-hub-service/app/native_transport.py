@@ -33,6 +33,7 @@ from .agent_rollout import (
     owner_allowed,
     require_owner_enrollment,
 )
+from .native_origin import BRAND_RESOURCE
 from .oauth import (
     _S256,
     _TOKEN,
@@ -86,7 +87,9 @@ class NativeUnit:
 
     def _path(self, path):
         table, identifier = path.split("/", 1)
-        return AUTH_TABLES.get(table, table) + "/" + identifier
+        if table not in AUTH_TABLES:
+            return path
+        return AUTH_TABLES[table] + "/" + identifier
 
     def get(self, path):
         row = self.unit.get(self._path(path))
@@ -649,6 +652,12 @@ class NativeTransportService(OwnerConnectionService):
             conn = _row(
                 unit, "hub_oauth_connections", family["ownerSubject"], family["connectionId"]
             )
+            if conn.get("provider") == "chatgpt":
+                from .work_events import route_path
+
+                unit.unit.delete(
+                    route_path(conn["ownerSubject"], conn["vaultId"], conn["connectionId"])
+                )
             if disconnect:
                 conn["status"] = "revoked"
             conn["transportStatus"] = "revoked" if disconnect else "reauth_required"
@@ -663,6 +672,14 @@ class NativeTransportService(OwnerConnectionService):
         if endpoint not in {"token", "revoke"} or type(form) is not dict:
             raise OAuthFailure("invalid_request")
         if endpoint == "token":
+            if (
+                self.connection_resource == BRAND_RESOURCE
+                and form.get("grant_type") == "refresh_token"
+                and "resource" not in form
+            ):
+                # NativeUnit exposes only refresh records bound to this resource.
+                # Authlib still authenticates the client and checks the original grant.
+                form = {**form, "resource": BRAND_RESOURCE}
             if form.get("resource") != self.config.resource:
                 raise OAuthFailure("invalid_target")
             required = {"grant_type", "resource"}
@@ -779,6 +796,10 @@ class NativeConnectionOwnerService(OwnerConnectionService):
                 or conn.get("transportKind") != "persistent_runtime"
             ):
                 raise ContractError("not_found")
+            if conn.get("provider") == "chatgpt":
+                from .work_events import route_path
+
+                unit.delete(route_path(owner, conn["vaultId"], connection))
             conn.update(status="revoked", transportStatus="revoked")
             _put(unit, "hub_oauth_connections", (owner, connection), conn)
             return {
