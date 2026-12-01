@@ -159,7 +159,7 @@ required aggregate and rejects missing or unsuccessful selected checks. See the
 Follow [AGENTS.md](AGENTS.md): each implementation PR targets one backend or `apps/web`; shared
 contracts, tooling and infrastructure foundations use separate PRs. Add a dated
 [change record](changelog/README.md), use scoped Conventional Commits, the required author identity
-and the Codex collaborator footer. [CODEOWNERS](.github/CODEOWNERS) names the repository owner;
+and the executing agent collaborator footer. [CODEOWNERS](.github/CODEOWNERS) names the repository owner;
 GitHub branch protection controls required owner approval and authorized bypass.
 
 ## Deployment and configuration

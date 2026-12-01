@@ -4,7 +4,9 @@
 
 - Use the contributing developer's Git author name and email configured for this repository.
   Automated commits made on their behalf must preserve that same identity.
-- Credit Codex as a collaborator by adding `Co-authored-by: Codex <codex@openai.com>` to every commit message.
+- Credit the executing coding agent as a collaborator by adding its `Co-authored-by:` trailer
+  to every commit message (for example, `Co-authored-by: Antigravity <antigravity@google.com>`
+  or `Co-authored-by: Codex <codex@openai.com>`).
 - Follow [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/) for every commit message.
 - Every commit must include a scope identifying its service or client, such as
   `feat(web): ...`, `fix(market): ...`, `feat(user): ...`, or `fix(config): ...`.
