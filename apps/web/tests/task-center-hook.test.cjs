@@ -202,6 +202,39 @@ test("unknown task saves survive remount without an automatic replacement or res
   assert.equal(pending.size, 0);
   restored.close();
 });
+test("opening a task resolves a confirmed manual request without sending another write", async () => {
+  const original = { taskId: "task_A", operationId: "center_original", action: "manual_intent" };
+  const receipt = { requestId: original.operationId, fingerprint: "verified-by-workspace" };
+  const h = harness({
+    pending: new Map([["task_A", original]]),
+    transport: (path) => {
+      if (path.endsWith("/manual"))
+        return Response.json({
+          items: [{ snapshot: { taskId: "task_A", requestId: original.operationId } }],
+        });
+      if (path.endsWith("/manual/center_original")) return Response.json({ receipt });
+    },
+  });
+  try {
+    h.workspace.finishTaskCenterPending = async (task, received) => {
+      assert.equal(received.requestId, receipt.requestId);
+      assert.equal(received.fingerprint, receipt.fingerprint);
+      return h.pending.delete(task);
+    };
+    const m = await h.ready();
+    assert.equal(
+      countCalls(h, "/manual/center_original"),
+      1,
+      JSON.stringify(h.calls.map(({ path }) => path)),
+    );
+    assert.equal(m.runState, "ready");
+    assert.equal(m.pending, null);
+    assert.equal(h.calls.filter(({ options }) => options.method === "POST").length, 0);
+  } finally {
+    h.close();
+  }
+});
+
 test("safe abandonment addresses the original operation with its signing-input fingerprint", async () => {
   const h = harness({
     transport: async (path, o) => {

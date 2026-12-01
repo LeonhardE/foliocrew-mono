@@ -1505,6 +1505,8 @@
     "finishPairing": "继续连接",
     "retryAccountLink": "重新发起账号关联",
     "confirmAccount": "确认账号",
+    "invitationExpired": "这份授权邀请已过期。请回到 Agent 获取新邀请。",
+    "invitationDeadline": "请在 {time} 前确认这份邀请。",
     "authorizeTitle": "授权你的 Agent",
     "preparingAuthorization": "正在加载授权详情…",
     "savingAuthorization": "正在保存授权…",

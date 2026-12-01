@@ -117,10 +117,15 @@ export function PersistentAgentsPanel({
     selected: string[];
     lifetimeSeconds: number;
   } | null>(null);
-  const nextClockUpdate = model.views.reduce((next, { credential }) => {
-    const expiry = credential?.expiresAt;
-    return expiry > now ? Math.min(next, expiry) : next;
-  }, now + 60);
+  const invitationExpiresAt =
+    authorization?.scope === scope ? authorization?.value.setup?.expiresAt : undefined;
+  const nextClockUpdate = model.views.reduce(
+    (next, { credential }) => {
+      const expiry = credential?.expiresAt;
+      return expiry > now ? Math.min(next, expiry) : next;
+    },
+    invitationExpiresAt > now ? Math.min(invitationExpiresAt, now + 60) : now + 60,
+  );
   useEffect(() => {
     if (!active || !model.unlocked) return;
     const timer = setTimeout(
@@ -224,7 +229,7 @@ export function PersistentAgentsPanel({
       } else if (!live.current.unlocked) {
         reviewedHandoff.current = null;
       }
-      void reload(false);
+      if (reviewed) void reload(false);
     }
   }, [execute, reload]);
   useEffect(() => {
@@ -261,6 +266,10 @@ export function PersistentAgentsPanel({
     const value = authorization?.scope === scope ? authorization : null,
       secret = handoff.current;
     if (!value || !secret) return;
+    if (invitationExpiresAt <= Date.now() / 1000) {
+      setNow(Date.now() / 1000);
+      return;
+    }
     const result = await model.execute(
       (c) => c.authorize(secret, value.value, value.selected, value.lifetimeSeconds),
       "authorization",
@@ -371,6 +380,8 @@ export function PersistentAgentsPanel({
   };
   const currentAuthorization =
       model.unlocked && authorization?.scope === scope ? authorization : null,
+    invitationExpired =
+      handoffReady && (invitationExpiresAt <= now || model.error === "invitation_expired"),
     currentAccount = account?.owner === model.owner ? account.value : null;
   // Account OAuth only links a signed-in user's existing vault. The separate
   // Agent pairing operation still signs in the unlocked Owner Worker.
@@ -464,7 +475,7 @@ export function PersistentAgentsPanel({
         </div>
       ) : null}
       {model.waitingForService && <p role="status">{t("waitingForService")}</p>}
-      {(linkError || (model.error && !model.loadError)) && (
+      {(linkError || (model.error && model.error !== "invitation_expired" && !model.loadError)) && (
         <p role="alert" className={styles.warning}>
           {t(
             model.error === "review_changed"
@@ -521,7 +532,9 @@ export function PersistentAgentsPanel({
       {handoffReady && (
         <div className={`${styles.setup} ${styles.authorization}`}>
           <h2>{t("authorizeTitle")}</h2>
-          {!currentAuthorization ? (
+          {invitationExpired ? (
+            <p role="status">{t("invitationExpired")}</p>
+          ) : !currentAuthorization ? (
             <p role="status">
               {t(readingAuthorization ? "preparingAuthorization" : "authorizeHelp")}
             </p>
@@ -542,6 +555,15 @@ export function PersistentAgentsPanel({
                       provider: providerName(currentAuthorization.value.connection.provider),
                     })}
               </p>
+              {invitationExpiresAt && (
+                <p className={styles.note}>
+                  {t("invitationDeadline", {
+                    time: new Intl.DateTimeFormat(locale, { timeStyle: "medium" }).format(
+                      invitationExpiresAt * 1000,
+                    ),
+                  })}
+                </p>
+              )}
               {currentAuthorization.value.providerState && (
                 <p className={styles.note}>{t("taskReview")}</p>
               )}
@@ -597,7 +619,7 @@ export function PersistentAgentsPanel({
             </>
           )}
           <div className={styles.actions}>
-            {currentAuthorization ? (
+            {invitationExpired ? null : currentAuthorization ? (
               <button
                 className={styles.primary}
                 disabled={model.busy || !workspace.canWriteState}

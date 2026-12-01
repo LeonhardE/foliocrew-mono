@@ -322,6 +322,7 @@ export function usePersistentWorkspace(
             setState((s) => ({
               ...s,
               error: [
+                "invitation_expired",
                 "review_changed",
                 "select_task",
                 "select_resource",

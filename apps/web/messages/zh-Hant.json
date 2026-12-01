@@ -1505,6 +1505,8 @@
     "finishPairing": "繼續連線",
     "retryAccountLink": "重新發起帳號連結",
     "confirmAccount": "確認帳號",
+    "invitationExpired": "這份授權邀請已過期。請回到 Agent 取得新邀請。",
+    "invitationDeadline": "請在 {time} 前確認這份邀請。",
     "authorizeTitle": "授權你的 Agent",
     "preparingAuthorization": "正在載入授權詳情…",
     "savingAuthorization": "正在儲存授權…",

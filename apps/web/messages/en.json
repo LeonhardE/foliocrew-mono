@@ -1505,6 +1505,8 @@
     "finishPairing": "Continue connection",
     "retryAccountLink": "Restart account link",
     "confirmAccount": "Confirm account",
+    "invitationExpired": "This invitation has expired. Request a new invitation from your Agent to continue.",
+    "invitationDeadline": "Confirm this invitation by {time}.",
     "authorizeTitle": "Authorize your Agent",
     "preparingAuthorization": "Preparing authorization…",
     "savingAuthorization": "Saving authorization…",

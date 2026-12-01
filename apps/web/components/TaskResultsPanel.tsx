@@ -164,7 +164,9 @@ export function TaskResultsPanel({
           <article className={styles.report}>
             <div className={styles.meta}>
               <span>{agentName(model.providerFor(detail.row))}</span>
-              <span>{t(`trigger.${detail.row.triggerKind}`)}</span>
+              {(!model.loading || detail.row.triggerKind !== "legacy_unknown") && (
+                <span>{t(`trigger.${detail.row.triggerKind}`)}</span>
+              )}
               <time>{date(detail.row.metadata.receivedAt)}</time>
             </div>
             <div className={styles.reportActions}>
@@ -264,7 +266,9 @@ function ResultCard({
         </strong>
         <span className={styles.meta}>
           <span>{agentName(model.providerFor(row))}</span>
-          <span>{t(`trigger.${row.triggerKind}`)}</span>
+          {(!model.loading || row.triggerKind !== "legacy_unknown") && (
+            <span>{t(`trigger.${row.triggerKind}`)}</span>
+          )}
           <time>{date(row.metadata.receivedAt)}</time>
           {row.metadata.starred && <span aria-label={t("star")}>★</span>}
         </span>

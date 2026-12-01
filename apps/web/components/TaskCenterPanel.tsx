@@ -839,7 +839,13 @@ export function TaskCenterView({
                 center.pending.action === "manual_intent" ? "manualReceiptPending" : "unknownSave",
               )}
             </span>
-            <button onClick={() => void center.recover(center.pending!.taskId)} disabled={busy}>
+            <button
+              onClick={() => {
+                if (localError === "operation_pending") setLocalError("");
+                void center.recover(center.pending!.taskId);
+              }}
+              disabled={busy}
+            >
               {t("checkSave")}
             </button>
             <button
@@ -1381,7 +1387,8 @@ export function TaskCenterView({
                     disabled={
                       busy ||
                       Boolean(model.pending) ||
-                      (step === 3 && Boolean(model.dirty && !model.confirmation))
+                      (step === 3 &&
+                        Boolean(center.pending || (model.dirty && !model.confirmation)))
                     }
                     onClick={step === 3 ? confirm : next}
                   >
