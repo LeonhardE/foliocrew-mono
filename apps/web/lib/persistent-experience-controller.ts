@@ -38,6 +38,11 @@ export type PersistentTask = {
   authority: Json;
   plan: Json | null;
 };
+type TaskActivation = {
+  state?: Json;
+  previous?: Json;
+  beforePublish: (packet: Json, context: Json, authority: Json | null) => Promise<void>;
+};
 export type PersistentConnectionView = {
   connection: PersistentConnection;
   identity: Json | null;
@@ -147,7 +152,7 @@ export class PersistentExperienceController {
     this.assert();
     return { actor, identityState, resourceState, receipts, policy };
   }
-  async send(connection: PersistentConnection, packet: Json) {
+  async send(connection: PersistentConnection, packet: Json, recoverReceipt = true) {
     if (packet.kind === "no_change") return;
     if (!["credential", "consent", "revocation", "publication"].includes(packet.kind))
       fail("verification_failed");
@@ -168,10 +173,12 @@ export class PersistentExperienceController {
               (packet.kind === "identity" ? "/operations/" : "/resource-operations/") +
               packet.operationId;
     let receipt: Json | null = null;
-    try {
-      receipt = await this.request(receiptPath);
-    } catch (e) {
-      if (!(e instanceof PersistentExperienceError) || e.code !== "not_found") throw e;
+    if (recoverReceipt) {
+      try {
+        receipt = await this.request(receiptPath);
+      } catch (e) {
+        if (!(e instanceof PersistentExperienceError) || e.code !== "not_found") throw e;
+      }
     }
     if (!receipt) {
       if (credential && packet.registryUpdate) {
@@ -207,13 +214,15 @@ export class PersistentExperienceController {
           fail("version_conflict");
         }
       }
+      const publicationRoute =
+        publication && packet.context?.ref ? "resource-publications" : "publications";
       const path =
         credential && packet.providerActivation
           ? `/api/v3/provider-connections/${v.vaultId}/${packet.providerActivation.provider}/commands`
           : credential
             ? `/api/v3/agent-credentials/${v.vaultId}/${connection.connectionId}/approvals`
             : publication
-              ? `/api/v2/persistent-content/${v.vaultId}/connections/${connection.connectionId}/publications`
+              ? `/api/v2/persistent-content/${v.vaultId}/connections/${connection.connectionId}/${publicationRoute}`
               : base +
                 (
                   {
@@ -349,23 +358,43 @@ export class PersistentExperienceController {
       fail("invalid_handoff");
     const base = `/api/v3/agent-credentials/${handoff.vaultId}/${handoff.connectionId}`;
     const workspace = this.workspace();
-    const [setup, list, current, slots] = await Promise.all([
-      this.request(`${base}/setups/${handoff.setupIntentId}`),
-      this.request("/api/v2/persistent-connections"),
+    const connectionRead = this.request("/api/v2/persistent-connections").then((list) => {
+      const connection = list.connections.find(
+        (v: PersistentConnection) => v.connectionId === handoff.connectionId,
+      ) as PersistentConnection | undefined;
+      if (!connection || !["muse", "chatgpt"].includes(connection.provider))
+        return fail("connection_unavailable");
+      this.actor(connection);
+      return connection;
+    });
+    const providerRead = workspace.providerSlotsSupported
+      ? Promise.all([
+          connectionRead,
+          this.request("/api/v3/provider-connections/capabilities"),
+        ]).then(([connection, slots]) =>
+          slots.enabled
+            ? this.request(`/api/v3/provider-connections/${handoff.vaultId}/${connection.provider}`)
+            : null,
+        )
+      : null;
+    // Verify the owner vault alongside the independent Hub reads. Review and every write
+    // below still require successful verification in the same unlocked session.
+    const [setup, connection, current, providerState] = await Promise.all([
+      this.request(`${base}/setups/${handoff.setupIntentId}`).then((setup) => {
+        if (Number.isSafeInteger(setup.expiresAt) && setup.expiresAt <= Date.now() / 1000)
+          fail("invitation_expired");
+        return setup;
+      }),
+      connectionRead,
       this.request(base),
-      workspace.providerSlotsSupported
-        ? this.request("/api/v3/provider-connections/capabilities")
-        : null,
+      providerRead,
+      workspace.refreshVault(this.signal, false),
     ]);
-    const connection = list.connections.find(
-      (v: PersistentConnection) =>
-        v.connectionId === handoff.connectionId &&
-        v.clientId === setup.clientId &&
-        v.provider === setup.provider,
-    );
-    if (!connection) fail("connection_unavailable");
+    this.assert();
+    if (connection.clientId !== setup.clientId || connection.provider !== setup.provider)
+      fail("connection_unavailable");
     const actor = this.actor(connection);
-    const [review, providerState, pending] = await Promise.all([
+    const [review, pending] = await Promise.all([
       workspace.inspectAgentCredentialSetup({
         actor,
         handoff,
@@ -373,9 +402,6 @@ export class PersistentExperienceController {
         current,
         hubOrigin: handoff.issuer,
       }),
-      slots?.enabled
-        ? this.request(`/api/v3/provider-connections/${handoff.vaultId}/${connection.provider}`)
-        : null,
       workspace.loadPersistentPending(actor),
     ]);
     this.assert();
@@ -506,7 +532,7 @@ export class PersistentExperienceController {
         ...(current.providerState ? { providerState: current.providerState } : {}),
       }));
     this.assert();
-    await this.send(connection, packet);
+    await this.send(connection, packet, Boolean(pending));
     const installed = await this.request(this.credentialBase(connection));
     if (
       installed.lease?.credentialFingerprint !== packet.expectedLease.credentialFingerprint ||
@@ -611,36 +637,42 @@ export class PersistentExperienceController {
     connection: PersistentConnection,
     task: Pick<PersistentTask, "taskId">,
     previous?: Json,
+    enrolled?: Pick<TaskActivation, "state">,
   ) {
-    try {
-      return await this.request(
-        `/api/v2/persistent-content/${connection.vaultId}/tasks/${task.taskId}/authority`,
-      );
-    } catch (error) {
-      if (!(error instanceof PersistentExperienceError) || error.code !== "version_conflict")
-        throw error;
-      const state = await this.workspace().verifyTaskCenterState(
-        await this.request(`/api/v3/task-center/${connection.vaultId}/tasks/${task.taskId}`),
-      );
-      const head =
-        state.assignments.find(
-          (r: Json) => r.assignment.credential.connectionId === connection.connectionId,
-        )?.authority ??
-        (previous?.authority?.context.connectionId === connection.connectionId
-          ? previous.authority
-          : null);
-      const receipt = head
-        ? await this.request(
-            `/api/v2/persistent-content/${connection.vaultId}/connections/${connection.connectionId}/operations/${head.publicationId}`,
-          )
-        : null;
-      return {
-        contractVersion: PERSISTENT_CONTRACT,
-        profile: "folioview.persistent-content.v1",
-        authority: head,
-        envelope: receipt?.envelope ?? (head ? previous?.envelope : null),
-      };
+    // Once rules exist the legacy task-wide authority endpoint always rejects the request.
+    if (!enrolled) {
+      try {
+        return await this.request(
+          `/api/v2/persistent-content/${connection.vaultId}/tasks/${task.taskId}/authority`,
+        );
+      } catch (error) {
+        if (!(error instanceof PersistentExperienceError) || error.code !== "version_conflict")
+          throw error;
+      }
     }
+    const state = await this.workspace().verifyTaskCenterState(
+      enrolled?.state ??
+        (await this.request(`/api/v3/task-center/${connection.vaultId}/tasks/${task.taskId}`)),
+    );
+    if (state.taskId !== task.taskId || !state.rules) fail("version_conflict");
+    const head =
+      state.assignments.find(
+        (r: Json) => r.assignment.credential.connectionId === connection.connectionId,
+      )?.authority ??
+      (previous?.authority?.context.connectionId === connection.connectionId
+        ? previous.authority
+        : null);
+    const receipt = head
+      ? await this.request(
+          `/api/v2/persistent-content/${connection.vaultId}/connections/${connection.connectionId}/operations/${head.publicationId}`,
+        )
+      : null;
+    return {
+      contractVersion: PERSISTENT_CONTRACT,
+      profile: "folioview.persistent-content.v1",
+      authority: head,
+      envelope: receipt?.envelope ?? (head ? previous?.envelope : null),
+    };
   }
   async tasks() {
     const v = this.vault(),
@@ -701,16 +733,18 @@ export class PersistentExperienceController {
   async approveTask(
     connection: PersistentConnection,
     metadata: TaskMetadata,
-    options: {
-      previous?: Json;
-      beforePublish: (packet: Json, context: Json) => Promise<void>;
-    },
+    options: TaskActivation,
   ) {
     const actor = this.actor(connection);
-    const [packet, pending] = await Promise.all([
+    // The envelope and catalogue are owner reads. Await the current vault before
+    // opening the outbox or performing any recovery, signing, or publication.
+    const [packet, catalogue] = await Promise.all([
       this.request("/api/v2/tasks/" + metadata.taskId),
-      this.workspace().loadPersistentPending(actor),
+      this.catalogue(),
+      this.workspace().refreshVault(this.signal, false),
     ]);
+    this.assert();
+    const pending = await this.workspace().loadPersistentPending(actor);
     if (!same(packet.metadata, metadata)) fail("version_conflict");
     this.assert();
     if (pending) {
@@ -740,6 +774,7 @@ export class PersistentExperienceController {
       if (!matchesPublication && !matchesConsent) fail("persistent_operation_pending");
       // Only recover the exact signed operation for this task or one of its sources.
       await this.send(connection, pending);
+      if (publication?.objectType === "task") options = { ...options, state: undefined };
     }
     return this.approveReviewed(
       connection,
@@ -747,6 +782,7 @@ export class PersistentExperienceController {
       null,
       false,
       options,
+      catalogue,
     );
   }
 
@@ -764,19 +800,21 @@ export class PersistentExperienceController {
     tasks: Pick<PersistentTask, "taskId" | "packet">[],
     expected: Json | null,
     allowReassign = false,
-    taskCenter?: {
-      previous?: Json;
-      beforePublish: (packet: Json, context: Json) => Promise<void>;
-    },
+    taskCenter?: TaskActivation,
+    reviewedCatalogue?: Awaited<ReturnType<PersistentExperienceController["catalogue"]>>,
   ) {
     if (!tasks.length) fail("select_task");
-    const [context, catalogue] = await Promise.all([this.context(connection), this.catalogue()]);
+    const [context, catalogue, reviewedAuthority] = await Promise.all([
+      this.context(connection),
+      reviewedCatalogue ?? this.catalogue(),
+      taskCenter ? this.taskAuthority(connection, tasks[0], taskCenter.previous, taskCenter) : null,
+    ]);
     if (
       !taskCenter &&
       !same({ identity: context.identityState.identity, policy: context.policy }, expected)
     )
       fail("review_changed");
-    const sources = new Map<string, Json>();
+    const selectedItems = new Map<string, Json>();
     for (const task of tasks) {
       // Task Center already fetched the exact current packet within this operation.
       const current = taskCenter ? task.packet : await this.request("/api/v2/tasks/" + task.taskId);
@@ -792,24 +830,24 @@ export class PersistentExperienceController {
           !["active", "ready", "empty"].includes(item.state)
         )
           fail("source_unavailable");
-        sources.set(sourceKey(b.ref), {
-          ref: b.ref,
-          sourceEpoch: b.sourceEpoch,
-          revision: item!.revision,
-          state: "active",
-        });
+        selectedItems.set(sourceKey(b.ref), item!);
       }
     }
-    if (!sources.size) fail("select_resource");
+    if (!selectedItems.size) fail("select_resource");
     const packet = await this.workspace().preparePersistentConsent({
       ...this.control(context),
-      resources: [...sources.values()],
+      resources: [...selectedItems.values()].map(({ ref, sourceEpoch, revision }) => ({
+        ref,
+        sourceEpoch,
+        revision,
+        state: "active",
+      })),
     });
     this.assert();
-    await this.send(connection, packet);
+    await this.send(connection, packet, false);
     const current = packet.kind === "no_change" ? context : await this.context(connection);
     for (const task of tasks) {
-      const authority = await this.taskAuthority(connection, task, taskCenter?.previous);
+      const authority = reviewedAuthority ?? (await this.taskAuthority(connection, task));
       const p = await this.workspace().preparePersistentTask({
         ...this.control(current),
         authority,
@@ -818,43 +856,53 @@ export class PersistentExperienceController {
         allowReassign,
       });
       this.assert();
-      if (taskCenter) await taskCenter.beforePublish(p, current);
+      if (taskCenter) await taskCenter.beforePublish(p, current, authority.authority);
       this.assert();
-      await this.send(connection, p);
+      await this.send(connection, p, false);
     }
     if (!taskCenter) {
       await this.synchronize(connection);
       return;
     }
-    const latest = await this.catalogue();
-    for (const source of sources.values()) {
-      const item = latest.groups
-        .flatMap((group) => group.items)
-        .find((entry) => same(entry.ref, source.ref));
-      if (
-        !item ||
-        item.sourceEpoch !== source.sourceEpoch ||
-        item.revision === null ||
-        item.revision < source.revision ||
-        !["active", "ready", "empty"].includes(item.state)
-      )
-        return fail("source_unavailable");
-      await this.publishResource(connection, current, item, latest);
-    }
+    for (const item of selectedItems.values())
+      await this.publishResource(connection, current, item, catalogue, true);
   }
   private async publishResource(
     connection: PersistentConnection,
     context: Json,
     item: Json,
     discovered?: Awaited<ReturnType<PersistentExperienceController["catalogue"]>>,
-  ) {
-    const before = discovered ?? (await this.catalogue()),
-      find = (c: any) =>
-        c.groups
-          .flatMap((g: any) => g.items)
-          .find((v: any) => sourceKey(v.ref) === sourceKey(item.ref));
+    followAdvance = false,
+  ): Promise<void> {
+    const before = discovered ?? (await this.catalogue());
+    const find = (catalogue: typeof before) =>
+      catalogue.groups.flatMap((group) => group.items).find((entry) => same(entry.ref, item.ref));
     if (!same(find(before), item)) fail("source_unavailable");
-    let source: Json;
+    const source = await this.readPublicationSource(item);
+    const after = await this.catalogue();
+    const latest = find(after);
+    if (!source || !same(latest, item)) {
+      if (
+        followAdvance &&
+        latest &&
+        latest.sourceEpoch === item.sourceEpoch &&
+        latest.revision !== null &&
+        latest.revision > item.revision &&
+        ["active", "ready", "empty"].includes(latest.state)
+      ) {
+        // Re-read the new revision once. Never carry old content across revisions or epochs.
+        return await this.publishResource(connection, context, latest, after);
+      }
+      return fail("source_unavailable");
+    }
+    const packet = await this.workspace().preparePersistentResource({
+      ...this.control(context),
+      source,
+    });
+    this.assert();
+    await this.send(connection, packet, false);
+  }
+  private async readPublicationSource(item: Json) {
     if (item.ref.kind === "holdings") {
       if (!item.snapshotId) fail("source_unavailable");
       const vault = this.vault();
@@ -885,7 +933,7 @@ export class PersistentExperienceController {
         `/api/v2/holdings/sources/${item.ref.resourceId}/snapshots/${item.snapshotId}`,
       );
       this.assert();
-      source = {
+      return {
         kind: "holdings",
         ref: item.ref,
         sourceEpoch: item!.sourceEpoch,
@@ -904,8 +952,8 @@ export class PersistentExperienceController {
         item.ref.kind === "channel_follows" &&
         (response as { revision: number }).revision !== item.revision
       )
-        fail("source_unavailable");
-      source = {
+        return null;
+      return {
         kind: item.ref.kind,
         ref: item.ref,
         sourceEpoch: item!.sourceEpoch,
@@ -915,14 +963,6 @@ export class PersistentExperienceController {
         response,
       };
     }
-    const after = await this.catalogue();
-    if (!same(find(after), item)) fail("source_unavailable");
-    const packet = await this.workspace().preparePersistentResource({
-      ...this.control(context),
-      source,
-    });
-    this.assert();
-    await this.send(connection, packet);
   }
   async syncSavedHoldings(saved: SavedHoldingsRevision) {
     const vaultId = this.vault().vaultId;

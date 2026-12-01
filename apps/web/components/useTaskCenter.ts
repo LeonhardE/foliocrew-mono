@@ -1,16 +1,22 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SelectedTaskDetail } from "./useTasks";
-import type { TaskDetailRead } from "@/lib/task-detail-read";
+import {
+  parseTaskControls,
+  TASK_CONTROLS_REQUEST,
+  type TaskDetailRead,
+} from "@/lib/task-detail-read";
 import type { TaskOverviewRead } from "@/lib/task-overview";
 import { useAuth } from "./AuthProvider";
 import type { HoldingsWorkspace } from "./useHoldingsWorkspace";
+import { isManualPreflightRead } from "@/lib/persistent-owner-routes";
 import { boundedJson, untilSignal } from "@/lib/workspace-cache";
 import type { TaskMetadata, Vault } from "@/lib/encrypted-types";
 import { readReportProviders } from "@/lib/report-provider-attribution";
 const CONTRACT = "folioview.agent-workspace.v2.0";
 type J = Record<string, any>;
 type ExecutorDisplay = { status: "ready" | "loading" | "error"; providers: string[] };
+export type TaskRunView = "hidden" | "summary" | "progress";
 const ready = (providers: string[] = []): ExecutorDisplay => ({ status: "ready", providers });
 const taskHead = (meta: TaskMetadata | null) =>
   meta && [
@@ -64,6 +70,7 @@ export function useTaskCenter(
   selected: TaskMetadata | null,
   overview?: TaskOverviewRead,
   selectedDetail?: SelectedTaskDetail,
+  bodyReady = false,
 ) {
   const auth = useAuth(),
     owner = auth.status === "authenticated" ? auth.sessionKey : null;
@@ -77,7 +84,7 @@ export function useTaskCenter(
   const [state, setState] = useState<{
     scope: string | null;
     enabled: boolean;
-    capabilityState: "loading" | "ready" | "error";
+    capabilityState: "loading" | "retrying" | "ready" | "error";
     loading: boolean;
     busy: boolean;
     error: string;
@@ -109,16 +116,30 @@ export function useTaskCenter(
     workspace.vault?.version,
     taskHead(selected),
   ]);
-  const live = useRef({ scope, workspace, owner, active, selected, selectedKey, selectedDetail });
-  live.current = { scope, workspace, owner, active, selected, selectedKey, selectedDetail };
-  const selectedHistories = useRef(new WeakMap<SelectedTaskDetail, Promise<J>>());
-  const combinedEvidence = useRef(
-    new WeakMap<J, Pick<TaskDetailRead, "legacy" | "attribution"> & { selection: symbol }>(),
-  );
+  const inputs = {
+    scope,
+    workspace,
+    owner,
+    active,
+    selected,
+    selectedKey,
+    selectedDetail,
+    bodyReady,
+  };
+  const live = useRef(inputs);
+  live.current = inputs;
+  const combinedEvidence = useRef(new WeakMap<J, Pick<TaskDetailRead, "legacy" | "attribution">>());
   const runVisit = useRef({ key: selectedKey, active });
   if (runVisit.current.key !== selectedKey || runVisit.current.active !== active)
     runVisit.current = { key: selectedKey, active };
   const visit = runVisit.current;
+  const queuedHistory = useRef<{
+    visit: typeof visit;
+    generation: symbol;
+    promise: Promise<J>;
+  } | null>(null);
+  const unsupportedControls = useRef<string | null>(null);
+  const failedControls = useRef<symbol | null>(null);
   const recordHeads = useRef(new Map<string, { key: string; at: number }>());
   const runReceipts = useRef(new WeakMap<J, number>());
   const [runRead, setRunRead] = useState<{
@@ -128,6 +149,12 @@ export function useTaskCenter(
   } | null>(null);
   const [runAttempt, setRunAttempt] = useState(0);
   const runGate = useRef({ key: "", ready: false, running: false });
+  const runObserver = useRef<{ view: TaskRunView; reschedule?: () => void }>({ view: "hidden" });
+  const setRunView = useCallback((view: TaskRunView) => {
+    if (runObserver.current.view === view) return;
+    runObserver.current.view = view;
+    runObserver.current.reschedule?.();
+  }, []);
   const legacyCache = useRef(new WeakMap<J, string[]>());
   const [legacy, setLegacy] = useState<{
     key: string;
@@ -137,7 +164,16 @@ export function useTaskCenter(
   } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const reads = useRef(
-      new Map<string, { key: string; source?: SelectedTaskDetail; promise: Promise<J> }>(),
+      new Map<
+        string,
+        {
+          key: string;
+          source?: SelectedTaskDetail;
+          visit?: typeof visit;
+          force: boolean;
+          promise: Promise<J>;
+        }
+      >(),
     ),
     generations = useRef(new Map<string, symbol>()),
     writes = useRef(false),
@@ -154,7 +190,11 @@ export function useTaskCenter(
       } = {},
     ): Promise<J> => {
       const start = live.current;
-      if (options.method) overview?.invalidate();
+      const controlsRead =
+        options.json === TASK_CONTROLS_REQUEST &&
+        options.method === "POST" &&
+        path.endsWith("/detail/query");
+      if (options.method && !controlsRead) overview?.invalidate();
       if (!start.owner) throw Error("session_expired");
       const control = new AbortController();
       controllers.current.add(control);
@@ -163,14 +203,18 @@ export function useTaskCenter(
       else options.signal?.addEventListener("abort", abort, { once: true });
       let timedOut = false;
       const cancelled = () => Error(timedOut ? "request_timeout" : "cancelled");
-      const timer = setTimeout(() => {
-        timedOut = true;
-        control.abort();
-      }, 14000);
+      const method = options.method ?? "GET";
+      const timer = setTimeout(
+        () => {
+          timedOut = true;
+          control.abort();
+        },
+        controlsRead || isManualPreflightRead(path, method) ? 24_000 : 14_000,
+      );
       try {
         const response = await untilSignal(
           auth.requestPrivate("agent-hub", path, start.owner, {
-            method: options.method ?? "GET",
+            method,
             json: options.json,
             ...(options.display ? { coalesceDisplay: true } : {}),
             signal: control.signal,
@@ -185,6 +229,22 @@ export function useTaskCenter(
         if (live.current.owner !== start.owner || live.current.scope !== start.scope)
           throw Error("cancelled");
         if (!response.ok) {
+          if (controlsRead && [400, 413].includes(response.status)) {
+            const body = await boundedJson(response, 4096, control.signal, cancelled);
+            if (
+              body?.contractVersion === CONTRACT &&
+              response.status === 400 &&
+              body.error?.code === "malformed_request"
+            )
+              throw Error("controls_unsupported");
+            if (
+              body?.contractVersion === CONTRACT &&
+              response.status === 413 &&
+              body.error?.code === "payload_too_large"
+            )
+              throw Error("controls_too_large");
+            throw Error("request_failed");
+          }
           void response.body?.cancel().catch(() => {});
           throw Error(
             response.status === 404
@@ -244,41 +304,82 @@ export function useTaskCenter(
         JSON.stringify(taskHead(start.selectedDetail.metadata)) === JSON.stringify(taskHead(meta))
           ? start.selectedDetail
           : undefined;
+      const openingVisit = runVisit.current;
+      const combined =
+        !source && !force && start.bodyReady && unsupportedControls.current !== start.scope;
       const inFlight = reads.current.get(task);
-      if (inFlight?.key === key && inFlight.source === source) return inFlight.promise;
+      if (
+        inFlight?.key === key &&
+        inFlight.source === source &&
+        (!force || inFlight.force) &&
+        (!combined || inFlight.visit === openingVisit)
+      )
+        return inFlight.promise;
       const generation = Symbol();
       generations.current.set(task, generation);
       const sameGeneration = () =>
         live.current.scope === start.scope &&
         live.current.active &&
         generations.current.get(task) === generation;
+      const original = () => {
+        const stateRead = source?.read() ?? api(base(task)).then((state) => ({ state }));
+        if (source || (start.bodyReady && !force)) {
+          const history = api(base(task) + "/manual", { signal: source?.signal });
+          void history.catch(() => {});
+          queuedHistory.current = { visit: openingVisit, generation, promise: history };
+        }
+        return stateRead;
+      };
+      const read = async (): Promise<TaskDetailRead | { state: J }> => {
+        if (!combined) return original();
+        try {
+          const wire = await api(base(task) + "/detail/query", {
+            method: "POST",
+            json: TASK_CONTROLS_REQUEST,
+          });
+          const view = parseTaskControls(
+            wire,
+            meta.vaultId,
+            task,
+            start.workspace.vault?.archive?.ownerSubject,
+          );
+          if (sameGeneration() && runVisit.current === openingVisit)
+            queuedHistory.current = {
+              visit: openingVisit,
+              generation,
+              promise: Promise.resolve(view.manual),
+            };
+          return view;
+        } catch (cause) {
+          if (!sameGeneration() || runVisit.current !== openingVisit) throw Error("cancelled");
+          const code = error(cause);
+          if (code !== "controls_unsupported" && code !== "controls_too_large") throw cause;
+          if (code === "controls_unsupported") unsupportedControls.current = start.scope;
+          return original();
+        }
+      };
       const promise = (async () => {
         update({ detailLoading: key, detailFailure: null }, start.scope);
         try {
-          const selectionRead = source?.read();
-          if (source && !selectedHistories.current.has(source)) {
-            // Read run history beside the combined task/vault receipt. Its result is
-            // consumed only for this visit’s verified task.
-            const history = api(base(task) + "/manual", { signal: source.signal });
-            // Selection can end before the history consumer mounts.
-            void history.catch(() => {});
-            selectedHistories.current.set(source, history);
-          }
-          const combined = selectionRead ? await selectionRead : undefined;
-          const data = combined ? combined.state : await api(base(task));
+          const response = await read();
+          const data = response.state;
           const checked = await start.workspace.verifyTaskCenterState(data);
-          if (!sameGeneration() || (source && !source.current())) return {};
+          if (
+            !sameGeneration() ||
+            (source && !source.current()) ||
+            (combined && runVisit.current !== openingVisit)
+          )
+            return {};
           if (
             checked.taskId !== task ||
             checked.taskVersion !== meta.taskVersion ||
             checked.executionEpoch !== meta.executionEpoch
           )
             throw Error("version_conflict");
-          if (combined && source)
+          if ("legacy" in response)
             combinedEvidence.current.set(checked, {
-              selection: source.id,
-              legacy: combined.legacy,
-              attribution: combined.attribution,
+              legacy: response.legacy,
+              attribution: response.attribution,
             });
           recordHeads.current.set(task, { key, at: Date.now() });
           const visible = live.current.selectedKey === key;
@@ -290,14 +391,22 @@ export function useTaskCenter(
           }));
           return data;
         } catch (e) {
-          if (sameGeneration() && live.current.selectedKey === key && error(e) !== "cancelled")
+          if (sameGeneration() && live.current.selectedKey === key && error(e) !== "cancelled") {
+            if (combined) failedControls.current = generation;
             update({ detailFailure: key, detailLoading: null }, start.scope);
+          }
           return {};
         } finally {
           if (generations.current.get(task) === generation) reads.current.delete(task);
         }
       })();
-      reads.current.set(task, { key, source, promise });
+      reads.current.set(task, {
+        key,
+        source,
+        visit: combined ? openingVisit : undefined,
+        force,
+        promise,
+      });
       return promise;
     },
     [api, base, update],
@@ -384,15 +493,17 @@ export function useTaskCenter(
           throw Error("request_failed");
         if (gate.running) throw Error("operation_pending");
       };
-      requireRunState();
+      let checkingManualRun = false;
       writes.current = true;
       update({ busy: true, error: "" }, start.scope);
       try {
+        requireRunState();
         const existing = await start.workspace.loadTaskCenterPending(task);
         if (existing) {
           update({ pending: existing }, start.scope);
           throw Error("operation_pending");
         }
+        checkingManualRun = action === "manual_intent";
         const definition = provided && action !== "manual_intent" ? provided : api(base(task));
         const [current, history] = await Promise.all([
           definition,
@@ -404,8 +515,26 @@ export function useTaskCenter(
           const items = history.items;
           setState((s) => ({ ...s, manual: { ...s.manual, [task]: items } }));
           // Another client may have started this task since its detail was opened.
-          if (items.some((item: J) => item.aggregate?.hasActiveExecutors)) return;
+          const active = items.filter((item: J) => item.aggregate?.hasActiveExecutors);
+          if (active.length) {
+            const matching = active.find(
+              ({ snapshot }: J) =>
+                snapshot?.taskId === task &&
+                Array.isArray(value) &&
+                Array.isArray(snapshot.executors) &&
+                snapshot.executors.length === value.length &&
+                snapshot.executors.every((entry: J) => value.includes(entry.assignmentId)),
+            );
+            if (!matching) {
+              update({ error: "manual_other_active" }, start.scope);
+              return;
+            }
+            const requestId = matching.snapshot.requestId;
+            if (typeof requestId !== "string" || !requestId) throw Error("invalid_response");
+            return { taskId: task, requestId };
+          }
         }
+        checkingManualRun = false;
         const packet = await start.workspace.prepareTaskCenterControl({
           state: current,
           action,
@@ -414,8 +543,13 @@ export function useTaskCenter(
         update({ pending: packet }, start.scope);
         return await send(packet, refreshDetail);
       } catch (e) {
-        if (action !== "manual_intent" || runVisit.current === startingVisit)
-          update({ error: error(e) }, start.scope);
+        if (action !== "manual_intent" || runVisit.current === startingVisit) {
+          const code = error(e);
+          const failedCheck =
+            checkingManualRun &&
+            !["authorization_changed", "not_found", "version_conflict", "cancelled"].includes(code);
+          update({ error: failedCheck ? "manual_not_sent" : code }, start.scope);
+        }
         throw e;
       } finally {
         writes.current = false;
@@ -432,7 +566,10 @@ export function useTaskCenter(
       update({ busy: true, error: "" }, start.scope);
       try {
         const packet = await start.workspace.loadTaskCenterPending(task);
-        if (!packet) return;
+        if (!packet) {
+          update({ pending: null }, start.scope);
+          return;
+        }
         update({ pending: packet }, start.scope);
         if (abandon) {
           const bytes = new TextEncoder().encode(
@@ -489,6 +626,122 @@ export function useTaskCenter(
     },
     [api, base, load, update],
   );
+  const purgeTrashTask = useCallback(
+    async (row: J, reviewedScope: string) => {
+      const start = live.current;
+      if (start.scope !== reviewedScope || !start.scope || !start.workspace.canWriteState)
+        throw Error("unlock_required");
+      if (writes.current) throw Error("operation_pending");
+      writes.current = true;
+      update({ busy: true, error: "" }, reviewedScope);
+      const checked = () => {
+        if (live.current.scope !== reviewedScope) throw Error("cancelled");
+      };
+      try {
+        const d = row.definition,
+          task = row.taskId;
+        if (
+          !d ||
+          !row.title ||
+          !row.canRestore ||
+          d.status !== "trashed" ||
+          d.taskId !== task ||
+          d.vaultId !== start.workspace.vault!.vaultId ||
+          row.envelope?.metadata?.taskId !== task ||
+          row.envelope.metadata.taskVersion !== d.taskVersion
+        )
+          throw Error("version_conflict");
+        const path = base(task);
+        const sameReview = (actual: J | null | undefined) =>
+          actual?.status === "trashed" &&
+          [
+            "ownerSubject",
+            "vaultId",
+            "taskId",
+            "taskVersion",
+            "executionEpoch",
+            "definitionVersion",
+            "lifecycleEpoch",
+            "deletedAt",
+          ].every((key) => actual[key] === d[key]);
+        let packet = await start.workspace.loadTaskCenterPending(task);
+        checked();
+        if (packet && (packet.action !== "purge" || !sameReview(packet.definition)))
+          throw Error("operation_pending");
+        if (!packet) {
+          const current = await api(path);
+          checked();
+          if (
+            current.taskId !== task ||
+            !sameReview(current.rules?.definition) ||
+            current.taskVersion !== d.taskVersion ||
+            current.executionEpoch !== d.executionEpoch
+          )
+            throw Error("version_conflict");
+          packet = await start.workspace.prepareTaskCenterControl({
+            state: current,
+            action: "purge",
+            value: null,
+          });
+          checked();
+        }
+        // A lost POST can have committed already. Only a confirmed maintenance result
+        // can resolve that ambiguity. An ordinary 404 neither proves nor completes erasure.
+        let accepted = false;
+        try {
+          await send(packet, false);
+          accepted = true;
+        } catch (e) {
+          checked();
+          if (
+            ![
+              "not_found",
+              "request_timeout",
+              "service_unavailable",
+              "request_failed",
+              "Failed to fetch",
+            ].includes(error(e))
+          )
+            throw e;
+        }
+        checked();
+        try {
+          const result = await api(path + "/maintenance", {
+            method: "POST",
+            json: { contractVersion: CONTRACT },
+          });
+          if (
+            result.contractVersion !== CONTRACT ||
+            typeof result.complete !== "boolean" ||
+            typeof result.reviewRequired !== "boolean" ||
+            (result.complete && result.reviewRequired)
+          )
+            throw Error("invalid_response");
+          if (!accepted) await start.workspace.clearConfirmedPurge(task, packet.operationId);
+          checked();
+          update({ pending: null }, reviewedScope);
+          if (result.complete) return "purgeComplete" as const;
+          return result.reviewRequired ? ("purgeReview" as const) : ("purgePending" as const);
+        } catch (e) {
+          checked();
+          if (
+            accepted &&
+            ["request_timeout", "service_unavailable", "not_found"].includes(error(e))
+          )
+            return "purgePending" as const;
+          if (error(e) === "not_found") throw Error("purge_unconfirmed");
+          throw e;
+        }
+      } catch (e) {
+        update({ error: error(e) }, reviewedScope);
+        throw e;
+      } finally {
+        writes.current = false;
+        update({ busy: false }, reviewedScope);
+      }
+    },
+    [api, base, send, update],
+  );
   const trashList = useCallback(
     async (more = false) => {
       const start = live.current;
@@ -518,10 +771,19 @@ export function useTaskCenter(
           }
         }
         const rows = await Promise.all(
-          page.items.map(async (row: J) => ({
-            ...row,
-            title: row.envelope ? (await start.workspace.openTask(row.envelope)).name : null,
-          })),
+          page.items.map(async (row: J) => {
+            if (
+              row.envelope &&
+              (row.envelope.metadata?.taskId !== row.taskId ||
+                row.envelope.metadata?.vaultId !== start.workspace.vault!.vaultId ||
+                row.envelope.metadata?.taskVersion !== row.definition?.taskVersion)
+            )
+              throw Error("invalid_response");
+            return {
+              ...row,
+              title: row.envelope ? (await start.workspace.openTask(row.envelope)).name : null,
+            };
+          }),
         );
         update(
           {
@@ -545,7 +807,9 @@ export function useTaskCenter(
     setRunRead(null);
     legacyCache.current = new WeakMap();
     combinedEvidence.current = new WeakMap();
-    selectedHistories.current = new WeakMap();
+    queuedHistory.current = null;
+    failedControls.current = null;
+    unsupportedControls.current = null;
     recordHeads.current.clear();
     setLegacy(null);
     setState({
@@ -567,12 +831,13 @@ export function useTaskCenter(
       for (const c of controllers.current) c.abort();
     };
   }, [scope, api, update, overview]);
-  const capabilitiesReady = state.scope === scope && state.capabilityState === "ready";
+  const capabilityState = state.scope === scope ? state.capabilityState : "loading";
   useEffect(() => {
-    if (!scope || !active || capabilitiesReady) return;
+    if (!scope || !active || capabilityState === "ready" || capabilityState === "error") return;
     const control = new AbortController();
     const loadCapabilities = async () => {
-      const snapshot = await overview?.acquireWithFallback(control.signal);
+      const snapshot =
+        capabilityState === "retrying" ? null : await overview?.acquireWithFallback(control.signal);
       if (
         control.signal.aborted ||
         live.current.scope !== scope ||
@@ -589,7 +854,7 @@ export function useTaskCenter(
       if (!control.signal.aborted) update({ capabilityState: "error" }, scope);
     });
     return () => control.abort();
-  }, [scope, active, capabilitiesReady, api, update, overview]);
+  }, [scope, active, capabilityState, api, update, overview]);
   const overviewReceipt = overview?.receipt;
   useEffect(() => {
     if (overviewReceipt && scope)
@@ -601,49 +866,6 @@ export function useTaskCenter(
   useEffect(() => {
     if (scope && active && selected) void load(selected.taskId);
   }, [scope, active, selectedKey, selectedDetail, load]);
-  useEffect(() => {
-    if (!scope || !active) return;
-    const tasks = Object.entries(state.manual)
-      .filter(([, rows]) => rows.some((v) => v.aggregate?.hasActiveExecutors))
-      .map(([task]) => task);
-    if (!tasks.length) return;
-    let stopped = false;
-    const poll = async () => {
-      if (stopped || document.visibilityState === "hidden") return;
-      for (const task of tasks) {
-        if (stopped || live.current.scope !== scope) break;
-        const generation = generations.current.get(task);
-        try {
-          const data = await api(base(task) + "/manual");
-          if (!Array.isArray(data.items)) throw Error("invalid_response");
-          if (
-            !stopped &&
-            live.current.scope === scope &&
-            generation === generations.current.get(task)
-          )
-            setState((s) => ({ ...s, manual: { ...s.manual, [task]: data.items } }));
-        } catch (e) {
-          if (
-            !stopped &&
-            live.current.scope === scope &&
-            generation === generations.current.get(task) &&
-            live.current.selected?.taskId === task &&
-            error(e) !== "cancelled"
-          ) {
-            const currentVisit = runVisit.current;
-            setRunRead((previous) =>
-              previous?.visit === currentVisit ? { ...previous, status: "error" } : previous,
-            );
-          }
-        }
-      }
-    };
-    const timer = setInterval(() => void poll(), 5000);
-    return () => {
-      stopped = true;
-      clearInterval(timer);
-    };
-  }, [scope, active, state.manual, api, base, update]);
   const current = scope && state.scope === scope ? state : null;
   const task = selected?.taskId;
   const record =
@@ -730,16 +952,16 @@ export function useTaskCenter(
   // Dispatch the primary state and, when necessary, its original authority first.
   // Run history and the encrypted outbox govern actions, not executor presentation.
   const recordFailed = current?.detailFailure === selectedKey;
-  const historySource =
-    selectedDetail &&
-    (recordFailed ||
-      (record && combinedEvidence.current.get(record)?.selection === selectedDetail.id))
-      ? selectedDetail
-      : undefined;
   useEffect(() => {
     if (!active || !scope || !task || (!record && !recordFailed)) return;
+    // A returning visit can still see the old record in the render that starts its refresh.
+    if (reads.current.has(task)) return;
     const control = new AbortController();
     const generation = generations.current.get(task);
+    if (recordFailed && generation && failedControls.current === generation) {
+      setRunRead({ visit, record, status: "error" });
+      return;
+    }
     const valid = () =>
       !control.signal.aborted &&
       runVisit.current === visit &&
@@ -749,19 +971,41 @@ export function useTaskCenter(
       const at = record && runReceipts.current.get(record);
       const age = at === undefined ? Infinity : Date.now() - at;
       if (age >= 0 && age < 15000) return;
-      const queued = historySource && selectedHistories.current.get(historySource);
+      const early = queuedHistory.current;
+      const queued =
+        early?.visit === visit && early.generation === generation ? early.promise : undefined;
       const data = await (queued ?? api(base(task) + "/manual", { signal: control.signal }));
       if (!Array.isArray(data.items)) throw Error("invalid_response");
       if (!valid()) return;
-      if (queued && historySource) selectedHistories.current.delete(historySource);
+      if (queued && queuedHistory.current === early) queuedHistory.current = null;
       if (record) runReceipts.current.set(record, Date.now());
       setState((s) => ({ ...s, manual: { ...s.manual, [task]: data.items } }));
+      return data.items as J[];
     };
+    const selectedWorkspace = live.current.workspace;
     const readPending = async () => {
-      const pending = await live.current.workspace.loadTaskCenterPending(task);
-      if (valid() && !writes.current) update({ pending }, scope);
+      const packet = await selectedWorkspace.loadTaskCenterPending(task);
+      if (valid() && !writes.current) update({ pending: packet }, scope);
+      return packet;
     };
-    void Promise.all([readHistory(), readPending()]).then(
+    const checkControls = async () => {
+      const [items, packet] = await Promise.all([readHistory(), readPending()]);
+      if (!valid() || writes.current || packet?.action !== "manual_intent") return;
+      // Recover a lost response only when this exact request is already in the owner's history.
+      if (
+        !items?.some(
+          ({ snapshot }) => snapshot?.taskId === task && snapshot.requestId === packet.operationId,
+        )
+      )
+        return;
+      const data = await api(base(task) + `/manual/${packet.operationId}`, {
+        signal: control.signal,
+      });
+      if (!valid() || writes.current) return;
+      await selectedWorkspace.finishTaskCenterPending(task, data.receipt);
+      if (valid() && !writes.current) update({ pending: null }, scope);
+    };
+    void checkControls().then(
       () => {
         if (valid()) setRunRead({ visit, record, status: "ready" });
       },
@@ -770,28 +1014,87 @@ export function useTaskCenter(
       },
     );
     return () => control.abort();
-  }, [
-    active,
-    scope,
-    visit,
-    task,
-    record,
-    recordFailed,
-    historySource,
-    runAttempt,
-    api,
-    base,
-    update,
-  ]);
+  }, [active, scope, visit, task, record, recordFailed, runAttempt, api, base, update]);
   const runState =
     active && runRead?.visit === visit && runRead.record === record ? runRead.status : "loading";
-  runGate.current = {
-    key: selectedKey,
-    ready: runState === "ready" && Boolean(record),
-    running: Boolean(
-      task && current?.manual[task]?.some((item) => item.aggregate?.hasActiveExecutors),
-    ),
-  };
+  const running = Boolean(
+    task && current?.manual[task]?.some((item) => item.aggregate?.hasActiveExecutors),
+  );
+  runGate.current = { key: selectedKey, ready: runState === "ready" && Boolean(record), running };
+  useEffect(() => {
+    if (!task || runState !== "ready" || !running) return;
+    const taskId = task;
+    const generation = generations.current.get(taskId);
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let pending: AbortController | undefined;
+    const currentVisit = () =>
+      !stopped && runVisit.current === visit && generations.current.get(taskId) === generation;
+    const schedule = () => {
+      const view = runObserver.current.view;
+      if (
+        view !== "hidden" &&
+        currentVisit() &&
+        document.visibilityState !== "hidden" &&
+        !pending &&
+        !timer
+      )
+        timer = setTimeout(poll, view === "progress" ? 5_000 : 30_000);
+    };
+    async function poll() {
+      timer = undefined;
+      if (
+        !currentVisit() ||
+        document.visibilityState === "hidden" ||
+        runObserver.current.view === "hidden"
+      )
+        return;
+      const control = new AbortController();
+      pending = control;
+      try {
+        const data = await api(base(taskId) + "/manual", { signal: control.signal });
+        if (!Array.isArray(data.items)) throw Error("invalid_response");
+        if (!currentVisit() || control.signal.aborted) return;
+        stopped = !data.items.some((item: J) => item.aggregate?.hasActiveExecutors);
+        setState((s) => ({ ...s, manual: { ...s.manual, [taskId]: data.items } }));
+      } catch {
+        if (currentVisit() && !control.signal.aborted) {
+          stopped = true;
+          setRunRead((previous) =>
+            previous?.visit === visit ? { ...previous, status: "error" } : previous,
+          );
+        }
+      } finally {
+        pending = undefined;
+        schedule();
+      }
+    }
+    const pause = () => {
+      clearTimeout(timer);
+      timer = undefined;
+      pending?.abort();
+    };
+    const visibilityChanged = () => {
+      if (document.visibilityState === "hidden") pause();
+      else schedule();
+    };
+    // Switching between progress, results and editing may reuse an in-flight
+    // history read. Cancel it only when the document, task or owner changes.
+    const reschedule = () => {
+      clearTimeout(timer);
+      timer = undefined;
+      schedule();
+    };
+    runObserver.current.reschedule = reschedule;
+    schedule();
+    document.addEventListener("visibilitychange", visibilityChanged);
+    return () => {
+      stopped = true;
+      delete runObserver.current.reschedule;
+      pause();
+      document.removeEventListener("visibilitychange", visibilityChanged);
+    };
+  }, [task, runState, running, visit, api, base]);
   const currentAssignments: J[] =
     selected?.status === "active" &&
     record?.rules?.definition.taskVersion === selected.taskVersion &&
@@ -820,7 +1123,11 @@ export function useTaskCenter(
   return {
     scope,
     enabled: current?.enabled ?? false,
-    capabilityState: current?.capabilityState ?? "loading",
+    capabilityState: capabilityState === "retrying" ? "loading" : capabilityState,
+    retryCapabilities: () => {
+      if (scope && active && capabilityState === "error")
+        update({ capabilityState: "retrying" }, scope);
+    },
     loading: Boolean(current?.loading || (task && current?.detailLoading === selectedKey)),
     busy: current?.busy ?? false,
     error: current?.error ?? "",
@@ -830,8 +1137,14 @@ export function useTaskCenter(
     executors,
     retryExecutors,
     runState,
+    setRunView,
     retryRunState: () => {
-      if (historySource) selectedHistories.current.delete(historySource);
+      if (task && recordFailed && failedControls.current === generations.current.get(task)) {
+        recordHeads.current.delete(task);
+        void load(task);
+        return;
+      }
+      queuedHistory.current = null;
       if (record) runReceipts.current.delete(record);
       setRunAttempt((n) => n + 1);
     },
@@ -845,6 +1158,7 @@ export function useTaskCenter(
     recover,
     cancel,
     trashList,
+    purgeTrashTask,
     api,
     base,
   };

@@ -13,7 +13,7 @@ from folioview_shared.http import PrivateRoute
 
 from .agent_transport import recovery_transport
 from .api import Owner, _invoke, body, transport
-from .persistent_execution_routes import get_execution
+from .persistent_execution_routes import get_execution, record_run_checkpoint
 from .persistent_results import PersistentOwnerResultService, PersistentResultService
 from .report_source_authority import get_report_source_authority, selected_report_owner
 from .store import get_store
@@ -85,24 +85,28 @@ History = Annotated[PersistentOwnerResultService, Depends(get_result_history)]
 async def submit(owner: str, vault: str, connection: str, request: Request, service: Writer):
     _invoke(lambda: recovery_transport(request))
     value = await body(request, {"contractVersion", "proof", "request"}, max_bytes=557056)
-    return await run_in_threadpool(
+    result = await run_in_threadpool(
         _invoke,
         lambda: service.submit(
             owner, vault, connection, value["proof"], request.url.path, value["request"]
         ),
     )
+    record_run_checkpoint("submit", result)
+    return result
 
 
 @agent_router.post("/runs/result-receipt")
 async def receipt(owner: str, vault: str, connection: str, request: Request, service: Writer):
     _invoke(lambda: recovery_transport(request))
     value = await body(request, {"contractVersion", "proof", "request"}, max_bytes=24576)
-    return await run_in_threadpool(
+    result = await run_in_threadpool(
         _invoke,
         lambda: service.result_receipt(
             owner, vault, connection, value["proof"], request.url.path, value["request"]
         ),
     )
+    record_run_checkpoint("result_receipt", result)
+    return result
 
 
 @owner_router.get("/{vault_id}")

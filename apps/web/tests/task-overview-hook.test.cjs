@@ -1,11 +1,20 @@
 const test = require("node:test"),
   assert = require("node:assert/strict");
 const { compile } = require("./resource-library-helpers.cjs"),
-  { hooks, jsx } = require("./resource-ui-harness.cjs");
+  { hooks, jsx, all } = require("./resource-ui-harness.cjs");
 const { types, overview, reader, inbox, providers } = require("./task-overview-helpers.cjs"),
   fixtures = require("./task-overview-fixtures.cjs");
 const tick = () => new Promise((r) => setImmediate(r));
-function harness({ count = 2, respond, open, overviewEnabled = true, readDetail } = {}) {
+function harness({
+  count = 2,
+  respond,
+  open,
+  overviewEnabled = true,
+  readDetail,
+  timers,
+  userVault = false,
+  preferredTaskId,
+} = {}) {
   const ui = hooks(),
     calls = [],
     opens = [],
@@ -42,6 +51,8 @@ function harness({ count = 2, respond, open, overviewEnabled = true, readDetail 
     const custom = respond?.(path, options);
     if (custom !== undefined) return custom;
     const full = fixtures.body(options.json?.knownPacketVersions ? options.json : undefined, count);
+    if (options.json?.includeManual && path.endsWith("/detail/query"))
+      return Response.json(fixtures.controls(path.split("/").at(-3)));
     if (path.endsWith("/overview/query")) return Response.json(full);
     if (path === types.TASK_PACKET_QUERY)
       return Response.json(fixtures.batch(options.json.taskIds, full.tasks.items));
@@ -59,14 +70,15 @@ function harness({ count = 2, respond, open, overviewEnabled = true, readDetail 
       profile: { uid: "uid_A" },
       sessionKey: owner,
       agentHubConfigured: true,
+      ownerCapabilities: { userVault },
       requestPrivate,
     }),
   };
   const window = {
     location: { hash: "", pathname: "/tasks", search: "" },
     history: { replaceState() {} },
-    setTimeout,
-    clearTimeout,
+    setTimeout: timers?.setTimeout ?? setTimeout,
+    clearTimeout: timers?.clearTimeout ?? clearTimeout,
     addEventListener: (n, f) => events.set(n, f),
     removeEventListener: (n) => events.delete(n),
   };
@@ -84,8 +96,8 @@ function harness({ count = 2, respond, open, overviewEnabled = true, readDetail 
     window,
     document,
     Date: Clock,
-    setTimeout,
-    clearTimeout,
+    setTimeout: timers?.setTimeout ?? setTimeout,
+    clearTimeout: timers?.clearTimeout ?? clearTimeout,
     setInterval,
     clearInterval,
     crypto: require("node:crypto").webcrypto,
@@ -142,6 +154,7 @@ function harness({ count = 2, respond, open, overviewEnabled = true, readDetail 
       "@/lib/task-center-schedule": { nextCenterOccurrence: () => null },
       "@/lib/task-types": types,
       "./ReportDialog": { ReportDialog: () => null },
+      "./useWorkSubscription": { useWorkSubscription: () => ({ state: "ready" }) },
       "./WorkspaceFeedback": { InlineError: () => null, LoadingIndicator: () => null },
       "./TaskCenterPanel.module.css": { __esModule: true, default: {} },
     },
@@ -153,6 +166,7 @@ function harness({ count = 2, respond, open, overviewEnabled = true, readDetail 
         active,
         catalogueOnDemand: true,
         overview: overviewEnabled,
+        preferredTaskId,
         readDetail,
       });
       const c = center.useTaskCenter(
@@ -161,6 +175,7 @@ function harness({ count = 2, respond, open, overviewEnabled = true, readDetail 
         m.opening ?? m.selected,
         m.overview,
         m.selectedDetail,
+        Boolean(m.selected && m.form && !m.opening),
       );
       const observed = Object.values(c.manual)
         .flatMap((rows) =>
@@ -472,6 +487,114 @@ test("slow original Worker verification remains globally bounded to two and cann
     h.active(false);
     releases.forEach((f) => f());
     await tick();
+    h.close();
+  }
+});
+
+function controlledTimers() {
+  const pending = new Map();
+  let now = 0;
+  return {
+    setTimeout(callback, delay) {
+      const id = {};
+      pending.set(id, { at: now + delay, callback });
+      return id;
+    },
+    clearTimeout(id) {
+      pending.delete(id);
+    },
+    advance(to) {
+      now = to;
+      for (const [id, timer] of pending) {
+        if (timer.at > now) continue;
+        pending.delete(id);
+        timer.callback();
+      }
+    },
+  };
+}
+
+test("a cold overview finishing after 12.7s reaches task names, run capabilities and reports in one read", async () => {
+  const timers = controlledTimers(),
+    gate = Promise.withResolvers();
+  const h = harness({
+    timers,
+    respond: (path) => (path.endsWith("/overview/query") ? gate.promise : undefined),
+  });
+  try {
+    await h.ready();
+    timers.advance(12_788);
+    let x = await h.ready();
+    assert.equal(h.calls[0].options.signal.aborted, false);
+    assert.equal(x.m.loading, true);
+    assert.equal(x.m.listError, "");
+    gate.resolve(Response.json(fixtures.body()));
+    x = await h.ready();
+    assert.equal(x.tree.props["data-load-state"], "ready");
+    assert.equal(x.c.enabled, true);
+    assert.equal(x.r.unreadCounts.task_1, 1);
+    assert.equal(h.calls.length, 1);
+  } finally {
+    h.close();
+  }
+});
+
+test("a late proxy 503 leaves time for the list fallback", async () => {
+  const timers = controlledTimers(),
+    overview = Promise.withResolvers(),
+    list = Promise.withResolvers();
+  const h = harness({
+    timers,
+    respond: (path) => {
+      if (path.endsWith("/overview/query")) return overview.promise;
+      if (path.includes("/tasks?")) return list.promise;
+    },
+  });
+  try {
+    await h.ready();
+    timers.advance(20_100);
+    overview.resolve(Response.json({}, { status: 503 }));
+    await h.ready();
+    timers.advance(28_000);
+    const listCall = h.calls.find((call) => call.path.includes("/tasks?"));
+    assert.equal(listCall.options.signal.aborted, false);
+    list.resolve(Response.json(fixtures.body().tasks));
+    const x = await h.ready();
+    assert.equal(x.tree.props["data-load-state"], "ready");
+    assert.equal(h.calls.filter((call) => call.path.includes("/tasks?")).length, 1);
+  } finally {
+    h.close();
+  }
+});
+
+test("a genuine overview timeout remains visible until retry verifies the list and available run actions", async () => {
+  const timers = controlledTimers(),
+    late = Promise.withResolvers();
+  const h = harness({
+    timers,
+    respond: (path) => (path.endsWith("/overview/query") ? late.promise : undefined),
+  });
+  try {
+    await h.ready();
+    timers.advance(24_000);
+    let x = await h.ready();
+    assert.equal(x.m.listError, "request_timeout");
+    assert.equal(x.c.capabilityState, "error");
+    assert.equal(x.c.enabled, false);
+    assert.equal(all(x.tree, (n) => n.props?.children === "noTasks").length, 0);
+    assert.equal(h.calls.length, 1);
+    const [feedback] = all(x.tree, (n) => n.props?.message === "listTimeout");
+    feedback.props.onRetry();
+    x = await h.ready();
+    late.resolve(Response.json(fixtures.body(undefined, 0)));
+    x = await h.ready();
+    assert.equal(x.tree.props["data-load-state"], "ready");
+    assert.equal(x.c.enabled, true);
+    assert.equal(x.m.listError, "");
+    assert.equal(x.m.items.length, 2);
+    assert.equal(h.calls.filter((c) => c.path.endsWith("/capabilities")).length, 1);
+    assert.equal(h.calls.filter((c) => c.path.endsWith("/overview/query")).length, 1);
+  } finally {
     h.close();
   }
 });
@@ -1236,15 +1359,8 @@ test("opening a task whose historical run is already in the overview keeps the f
   const h = harness({
     open: () => ({ ...syntheticForm(), name: "Synthetic", goal: "Research" }),
     respond: (path) => {
-      if (path.endsWith("/tasks/task_1/manual"))
-        return Response.json({
-          items: [
-            {
-              snapshot: { executors: [{ resultId: "result_A" }] },
-              aggregate: { hasActiveExecutors: false },
-            },
-          ],
-        });
+      if (path.endsWith("/task_1/detail/query"))
+        return Response.json(fixtures.controls("task_1", "owner_A", true));
       if (path.endsWith("/tasks/task_1")) return Response.json(detailFixture("task_1", null).state);
     },
   });
@@ -1514,5 +1630,305 @@ test("a late vault verification cannot publish the former selection or its avail
     assert.equal(result.c.runState, "ready");
   } finally {
     h.close();
+  }
+});
+
+test("a direct link opens an unlisted task without waiting for the overview and shares controls with history", async () => {
+  for (const pendingOverview of [true, false]) {
+    let finishOverview, finishControls;
+    const list = new Promise((resolve) => {
+      finishOverview = resolve;
+    });
+    const h = harness({
+      readDetail: require("./task-overview-helpers.cjs").detail.readTaskDetail,
+      open: () => ({ ...syntheticForm(), name: "Linked task", goal: "Research" }),
+      respond: (path, options) => {
+        if (path.endsWith("/overview/query")) return list;
+        if (path === "/api/v2/tasks/task_9")
+          return Response.json(fixtures.packet(fixtures.metadata(9)));
+        if (path === "/api/v3/task-center/vault_A/tasks/task_9/detail/query") {
+          return new Promise((resolve) => {
+            finishControls = () => resolve(Response.json(fixtures.controls("task_9")));
+          });
+        }
+        if (path.endsWith("/task_9/manual")) return Response.json({ items: [] });
+      },
+    });
+    try {
+      if (!pendingOverview) finishOverview(Response.json({}, { status: 503 }));
+      await h.ready();
+      h.workspace.loadTaskCenterPending = async () => null;
+      h.workspace.verifyTaskCenterState = async (s) => s;
+      let vaultReads = 0;
+      h.workspace.refreshVault = async (signal, forWrite, bundled, reuseStartup) => {
+        assert.equal(forWrite, false);
+        assert.equal(reuseStartup, true);
+        vaultReads++;
+        return h.workspace.vault;
+      };
+      await h.current.m.openLinkedTask("task_9");
+      let current = await h.ready();
+      assert.equal(current.m.selected?.taskId, "task_9");
+      assert.equal(vaultReads, 1);
+      assert.equal(typeof finishControls, "function");
+      assert.equal(current.c.runState, "loading");
+      assert.deepEqual(
+        h.calls.filter((c) => c.path.includes("task_9")).map((c) => c.path.split("/").at(-1)),
+        ["task_9", "query"],
+      );
+      finishControls();
+      current = await h.ready();
+      assert.equal(current.c.runState, "ready");
+      assert.equal(h.calls.filter((c) => c.path.includes("task_9")).length, 2);
+    } finally {
+      finishOverview(Response.json(fixtures.body()));
+      h.close();
+    }
+  }
+});
+
+test("independent User display verification overlaps the selected Hub read and fails closed on a changed root", async () => {
+  for (const changed of [false, true]) {
+    let finishDetail,
+      finishVault,
+      vaultReads = 0;
+    const h = harness({
+      userVault: true,
+      readDetail: require("./task-overview-helpers.cjs").detail.readTaskDetail,
+      open: () => ({ ...syntheticForm(), name: "Synthetic", goal: "Research" }),
+      respond: (path, options) => {
+        if (path.endsWith("/detail/query"))
+          return new Promise((resolve) => {
+            finishDetail = () => resolve(selectedReadFixture("task_1", options.json));
+          });
+        if (path.endsWith("/manual")) return Response.json({ items: [] });
+      },
+    });
+    try {
+      await h.ready();
+      h.workspace.loadTaskCenterPending = async () => null;
+      h.workspace.verifyTaskCenterState = async (s) => s;
+      h.workspace.refreshVault = async (signal, forWrite) => {
+        assert.ok(!forWrite);
+        vaultReads++;
+        return new Promise((resolve) => {
+          finishVault = () =>
+            resolve(
+              changed ? { ...h.workspace.vault, rootKeyId: "another_root" } : h.workspace.vault,
+            );
+        });
+      };
+      const opening = h.current.m.openTask("task_1");
+      await h.ready();
+      assert.equal(typeof finishVault, "function");
+      assert.equal(typeof finishDetail, "function");
+      finishDetail();
+      assert.equal((await h.ready()).m.selected, null);
+      finishVault();
+      await opening;
+      const current = await h.ready();
+      assert.equal(vaultReads, 1);
+      assert.equal(current.m.selected?.taskId, changed ? undefined : "task_1");
+      assert.equal(current.m.error, changed ? "version_conflict" : "");
+    } finally {
+      h.close();
+    }
+  }
+});
+
+test("a linked task reuses a just-arrived overview packet before list render, but an expired packet requires the original read", async () => {
+  for (const expired of [false, true]) {
+    let finishOverview;
+    const list = new Promise((resolve) => {
+      finishOverview = resolve;
+    });
+    const h = harness({
+      readDetail: require("./task-overview-helpers.cjs").detail.readTaskDetail,
+      open: () => ({ ...syntheticForm(), name: "Linked task", goal: "Research" }),
+      respond: (path) => {
+        if (path.endsWith("/overview/query")) return list;
+        if (path === "/api/v2/tasks/task_1")
+          return Response.json(fixtures.packet(fixtures.metadata(1)));
+        if (path === "/api/v3/task-center/vault_A/tasks/task_1")
+          return Response.json(detailFixture("task_1", null).state);
+        if (path.endsWith("/task_1/manual")) return Response.json({ items: [] });
+      },
+    });
+    try {
+      await h.ready();
+      h.workspace.loadTaskCenterPending = async () => null;
+      h.workspace.verifyTaskCenterState = async (s) => s;
+      h.workspace.refreshVault = async () => h.workspace.vault;
+      const reading = h.current.m.overview.acquire();
+      finishOverview(Response.json(fixtures.body()));
+      await reading;
+      assert.equal(h.current.m.items.length, 0);
+      if (expired) h.advance(30_000);
+      await h.current.m.openLinkedTask("task_1");
+      const result = await h.ready();
+      assert.equal(result.m.selected?.taskId, "task_1");
+      assert.equal(
+        h.calls.filter((c) => c.path === "/api/v2/tasks/task_1").length,
+        expired ? 1 : 0,
+      );
+    } finally {
+      h.close();
+    }
+  }
+});
+
+test("a cold task link shares one preferred overview and reads the User-backed task only when its packet is missing", async () => {
+  for (const mode of ["inline", "no packet", "out of page", "old server", "changed metadata"]) {
+    let finish;
+    const id = mode === "out of page" ? "task_7" : "task_6";
+    const n = Number(id.split("_")[1]);
+    const h = harness({
+      count: 6,
+      preferredTaskId: id,
+      readDetail: require("./task-overview-helpers.cjs").detail.readTaskDetail,
+      open: () => ({ ...syntheticForm(), name: "Linked task", goal: "Research" }),
+      respond(path, opts) {
+        if (mode === "old server" && path.endsWith("/overview/query") && !opts.json.preferredTaskId)
+          return Response.json(fixtures.body(opts.json, 6));
+        if (path.endsWith("/overview/query"))
+          return new Promise((resolve) => {
+            assert.equal(opts.json.preferredTaskId, id);
+            finish = () => {
+              if (mode === "old server") return resolve(Response.json({}, { status: 400 }));
+              const value = fixtures.body(opts.json, 6);
+              if (mode === "no packet") value.packets = null;
+              if (mode === "changed metadata")
+                value.packets.items[0].packet.metadata = fixtures.metadata(n, 2);
+              resolve(Response.json(value));
+            };
+          });
+        if (path === "/api/v2/tasks/" + id)
+          return Response.json(fixtures.packet(fixtures.metadata(n)));
+        if (path === "/api/v3/task-center/vault_A/tasks/" + id)
+          return Response.json(detailFixture(id, null).state);
+        if (path.endsWith("/manual")) return Response.json({ items: [] });
+      },
+    });
+    try {
+      await h.ready();
+      h.workspace.loadTaskCenterPending = async () => null;
+      h.workspace.verifyTaskCenterState = async (s) => s;
+      h.workspace.refreshVault = async () => h.workspace.vault;
+      const opening = h.current.m.openLinkedTask(id);
+      await h.ready();
+      assert.equal(h.current.m.selected, null);
+      assert.equal(h.calls.filter((c) => c.path === "/api/v2/tasks/" + id).length, 0);
+      assert.equal(h.calls.filter((c) => c.path.endsWith("/overview/query")).length, 1);
+      finish();
+      await opening;
+      const current = await h.ready();
+      assert.equal(current.m.selected?.taskId, id);
+      assert.equal(
+        h.calls.filter((c) => c.path === "/api/v2/tasks/" + id).length,
+        mode === "inline" ? 0 : 1,
+      );
+      assert.equal(
+        h.calls.filter((c) => c.path.endsWith("/overview/query")).length,
+        mode === "old server" ? 2 : 1,
+      );
+      if (mode === "changed metadata") assert.ok(current.m.listError);
+    } finally {
+      h.close();
+    }
+  }
+});
+
+test("a slow linked overview and its selected-task fallback display the first verified body without cancelling a successful read", async () => {
+  for (const winner of [
+    "overview",
+    "direct",
+    "temporary failure",
+    "permission denied",
+    "owner changed",
+  ]) {
+    const timers = controlledTimers();
+    const overview = Promise.withResolvers();
+    const direct = Promise.withResolvers();
+    let preferredBody, originalSignal, overviewSignal;
+    const id = "task_6";
+    const h = harness({
+      timers,
+      count: 6,
+      preferredTaskId: id,
+      open: () => ({ ...syntheticForm(), name: "Linked task", goal: "Research" }),
+      respond(path, options) {
+        if (path.endsWith("/overview/query")) {
+          overviewSignal = options.signal;
+          preferredBody = options.json;
+          return overview.promise;
+        }
+        if (path === "/api/v2/tasks/" + id) {
+          originalSignal = options.signal;
+          return direct.promise;
+        }
+        if (path === "/api/v3/task-center/vault_A/tasks/" + id)
+          return Response.json(detailFixture(id, null).state);
+        if (path.endsWith("/manual")) return Response.json({ items: [] });
+      },
+    });
+    try {
+      await h.ready();
+      h.workspace.loadTaskCenterPending = async () => null;
+      h.workspace.verifyTaskCenterState = async (s) => s;
+      h.workspace.refreshVault = async () => h.workspace.vault;
+      const opening = h.current.m.openLinkedTask(id);
+      await h.ready();
+      assert.equal(originalSignal, undefined);
+      timers.advance(10000);
+      await h.ready();
+      assert.equal(originalSignal.aborted, false);
+      assert.equal(overviewSignal.aborted, false);
+      if (winner === "owner changed") {
+        h.owner("owner_B");
+        assert.equal(originalSignal.aborted, true);
+        await opening;
+        assert.equal(h.current.m.selected, null);
+        continue;
+      }
+      if (winner === "temporary failure" || winner === "permission denied") {
+        direct.resolve(Response.json({}, { status: winner === "temporary failure" ? 503 : 403 }));
+        await h.ready();
+        if (winner === "permission denied") {
+          await opening;
+          const denied = await h.ready();
+          assert.equal(denied.m.error, "insufficient_scope");
+          assert.equal(denied.m.selected, null);
+          continue;
+        }
+        assert.equal(h.current.m.error, "");
+        assert.equal(h.current.m.selected, null);
+        overview.resolve(Response.json(fixtures.body(preferredBody, 6)));
+        await opening;
+        const recovered = await h.ready();
+        assert.equal(recovered.m.selected?.taskId, id);
+        assert.equal(recovered.m.error, "");
+        continue;
+      }
+      const list = () => overview.resolve(Response.json(fixtures.body(preferredBody, 6)));
+      const head = () => direct.resolve(Response.json(fixtures.packet(fixtures.metadata(6))));
+      if (winner === "overview") list();
+      else head();
+      await opening;
+      const current = await h.ready();
+      assert.equal(current.m.selected?.taskId, id);
+      assert.equal(current.m.error, "");
+      if (winner === "overview") {
+        assert.equal(originalSignal.aborted, false);
+        head();
+      } else {
+        assert.equal(overviewSignal.aborted, false);
+        list();
+      }
+      await h.ready();
+      assert.equal(h.calls.filter((c) => c.path.endsWith("/overview/query")).length, 1);
+      assert.equal(h.calls.filter((c) => c.path === "/api/v2/tasks/" + id).length, 1);
+    } finally {
+      h.close();
+    }
   }
 });

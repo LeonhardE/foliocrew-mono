@@ -21,7 +21,9 @@ class PublicationRoutes(unittest.TestCase):
         app.dependency_overrides[require_owner] = lambda: SimpleNamespace(uid="synthetic_owner")
         self.calls = []
         service = SimpleNamespace(
-            publish=lambda *a: self.calls.append(a) or {"accepted": True},
+            publish=lambda *a, resolve_resource: (
+                self.calls.append((*a, resolve_resource)) or {"accepted": True}
+            ),
             receipt=lambda *a: self.calls.append(a) or {"receipt": True},
             task_state=lambda *a: self.calls.append(a) or {"authority": None},
         )
@@ -52,8 +54,19 @@ class PublicationRoutes(unittest.TestCase):
                 "connection_A",
                 {"synthetic": True},
                 "synthetic_publication_http_01",
+                False,
             ),
         )
+
+    def test_resource_resolution_is_opt_in(self):
+        with patch("app.persistent_publication_routes.require_publication"):
+            response = self.client.post(
+                self.path.replace("/publications", "/resource-publications"),
+                headers=self.headers,
+                json=self.body,
+            )
+        self.assertEqual(response.status_code, 201)
+        self.assertIs(self.calls[0][-1], True)
 
     def test_history_and_authority_read_do_not_require_mutation_activation(self):
         h = {"X-FolioView-Contract": CONTRACT_VERSION}

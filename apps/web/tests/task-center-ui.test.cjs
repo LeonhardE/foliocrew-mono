@@ -4,6 +4,7 @@ const assert = require("node:assert/strict"),
 const { renderToStaticMarkup } = require("react-dom/server"),
   { createTranslator } = require("next-intl");
 const { compile } = require("./resource-library-helpers.cjs");
+const { hooks, jsx: testJsx, all } = require("./resource-ui-harness.cjs");
 function render({
   locale = "en",
   running = false,
@@ -15,16 +16,24 @@ function render({
   workspacePatch = {},
   navigating = false,
   unreadPartial = false,
+  trashOpen = false,
   centerPatch = {},
   nextOccurrence = null,
+  interact,
+  onRunViewChange,
 } = {}) {
+  const ui = interact ? hooks() : null;
   const messages = require(`../messages/${locale}.json`),
     metadata = { taskId: "task_PRIVATE_ID", status: "active", taskVersion: 1, executionEpoch: 1 };
   const mod = compile(
     "../components/TaskCenterPanel.tsx",
     {
-      react: React,
-      "react/jsx-runtime": require("react/jsx-runtime"),
+      react: ui?.react ?? {
+        ...React,
+        useState: (initial) =>
+          React.useState(trashOpen && initial === "browse" ? "trash" : initial),
+      },
+      "react/jsx-runtime": ui ? { jsx: testJsx, jsxs: testJsx } : require("react/jsx-runtime"),
       "next-intl": {
         useLocale: () => locale,
         useTranslations: (ns) =>
@@ -41,6 +50,7 @@ function render({
       "@/lib/task-center-schedule": { nextCenterOccurrence: () => nextOccurrence },
       "@/lib/task-types": { bindingKey: JSON.stringify },
       "./ReportDialog": { ReportDialog: () => null },
+      "./useWorkSubscription": { useWorkSubscription: () => ({ state: "ready" }) },
       "./WorkspaceFeedback": { InlineError: () => null, LoadingIndicator: () => null },
       "./TaskCenterPanel.module.css": {
         __esModule: true,
@@ -90,35 +100,54 @@ function render({
     pending: null,
     ...centerPatch,
   };
-  return renderToStaticMarkup(
-    React.createElement(mod.TaskCenterView, {
-      workspace: {
-        authenticated: true,
-        owner: "owner_A",
-        phase: "unlocked",
-        vault: { vaultId: "vault_A" },
-        vaultGeneration: 1,
-        ...workspacePatch,
-      },
-      model,
-      center,
-      navigating,
-      resultState: {
-        scope: "owner_A:vault_A:1",
-        ready: true,
-        complete: true,
-        loading: false,
-        error: "",
-        partial: false,
-        busy: false,
-        ...resultPatch,
-      },
-      unreadCounts: { task_PRIVATE_ID: count },
-      unreadPartial,
-    }),
-  );
+  const props = {
+    workspace: {
+      authenticated: true,
+      owner: "owner_A",
+      phase: "unlocked",
+      vault: { vaultId: "vault_A" },
+      vaultGeneration: 1,
+      ...workspacePatch,
+    },
+    model,
+    center,
+    navigating,
+    resultState: {
+      scope: "owner_A:vault_A:1",
+      ready: true,
+      complete: true,
+      loading: false,
+      error: "",
+      partial: false,
+      busy: false,
+      ...resultPatch,
+    },
+    unreadCounts: { task_PRIVATE_ID: count },
+    unreadPartial,
+    results: "Results panel",
+    onRunViewChange,
+  };
+  if (ui) {
+    try {
+      return interact(() => ui.render(() => mod.TaskCenterView(props)));
+    } finally {
+      ui.close();
+    }
+  }
+  return renderToStaticMarkup(React.createElement(mod.TaskCenterView, props));
 }
 for (const locale of ["en", "zh", "zh-Hant"]) {
+  test(`the ${locale} trash gives a named recoverable task separate restore and permanent-delete actions`, () => {
+    const row = { taskId: "test-task", title: "My <brief>", canRestore: true };
+    const messages = require(`../messages/${locale}.json`).taskCenter;
+    const show = (rows) => render({ locale, trashOpen: true, centerPatch: { trash: rows } });
+    const visible = show([row]);
+    assert.ok(visible.includes("My &lt;brief&gt;"));
+    for (const action of [messages.restore, messages.purge])
+      assert.ok(visible.includes(">" + action + "</button>"));
+    assert.ok(!show([{ ...row, title: null }]).includes(">" + messages.purge + "</button>"));
+    assert.ok(!show([{ ...row, canRestore: false }]).includes(">" + messages.purge + "</button>"));
+  });
   test(`the actual ${locale} task-list empty state resolves its message without translation fallback`, () => {
     const html = render({ locale, home: true, modelPatch: { items: [], taskNames: {} } });
     const messages = require(`../messages/${locale}.json`).taskCenter;
@@ -205,6 +234,33 @@ for (const locale of ["en", "zh", "zh-Hant"]) {
     assert.ok(render({ locale, name: false }).includes(messages.loadingName));
   });
 }
+test("normal schedule and assignment writes never advertise an unknown outcome", () => {
+  const messages = require("../messages/zh.json").taskCenter;
+  for (const action of ["set_rules", "remove_assignment", "set_assignment"]) {
+    const pending = { taskId: "task_PRIVATE_ID", operationId: "sent", action };
+    const saving = render({ locale: "zh", centerPatch: { pending, busy: true } });
+    assert.ok(!saving.includes(messages.unknownSave));
+    assert.ok(!saving.includes(messages.retryOriginal));
+    const interrupted = render({ locale: "zh", centerPatch: { pending, busy: false } });
+    assert.ok(interrupted.includes(messages.unknownSave));
+    assert.ok(interrupted.includes(messages.checkSave));
+  }
+});
+test("an active draft save hides only its own recovery controls", () => {
+  const messages = require("../messages/zh.json").taskCenter;
+  const pending = { taskId: "task_PRIVATE_ID", operationId: "active" };
+  const modelPatch = { pending, pendingOperations: [pending], busy: true };
+  assert.ok(!render({ locale: "zh", modelPatch }).includes(messages.unknownSave));
+  const other = { taskId: "other", operationId: "other" };
+  const mixed = render({
+    locale: "zh",
+    modelPatch: { ...modelPatch, pendingOperations: [pending, other] },
+  });
+  assert.ok(mixed.includes(messages.checkSave));
+  assert.ok(!mixed.includes(messages.retryOriginal));
+  const interrupted = render({ locale: "zh", modelPatch: { ...modelPatch, busy: false } });
+  assert.ok(interrupted.includes(messages.retryOriginal));
+});
 test("task actions live inside the task and technical IDs never replace verified names", () => {
   const html = render();
   assert.match(html, /Daily &lt;brief&gt;/);
@@ -219,7 +275,7 @@ test("Request a run requires verified status for this head and shows existing pr
     selectedRecord: record,
     currentAssignments: [{ assignment: { assignmentId: "current", provider: "muse" } }],
   };
-  const disabled = /disabled="">Request a run<\/button>/;
+  const disabled = /disabled="">(?:Request a run|Get instruction for one run)<\/button>/;
   assert.doesNotMatch(render({ centerPatch: center }), disabled);
   for (const patch of [
     { runState: "loading" },
@@ -241,6 +297,35 @@ test("known running requests show a returnable progress action and list/title in
   assert.equal((html.match(/aria-label="In progress"/g) || []).length, 2);
   assert.match(html, /2 unread results/);
   assert.doesNotMatch(render({ count: 0 }), /class="badge"/);
+});
+test("visible progress, results, and trash communicate the history they actually display", () => {
+  const observed = [];
+  render({
+    running: true,
+    centerPatch: { trash: [], trashList() {} },
+    onRunViewChange(view) {
+      observed.push(view);
+    },
+    interact(draw) {
+      const button = (tree, label) =>
+        all(tree, (n) => n.type === "button" && [n.props.children].flat().includes(label))[0];
+      let tree = draw();
+      assert.equal(observed.at(-1), "summary");
+      button(tree, "View progress").props.onClick();
+      tree = draw();
+      assert.equal(observed.at(-1), "progress");
+      all(tree, (n) => n.props?.id === "task-run-progress")[0].props.onClose();
+      tree = draw();
+      assert.equal(observed.at(-1), "summary");
+      button(tree, "Results").props.onClick();
+      tree = draw();
+      assert.equal(button(tree, "Results").props["aria-selected"], true);
+      assert.equal(observed.at(-1), "summary");
+      button(tree, "Trash").props.onClick();
+      draw();
+      assert.equal(observed.at(-1), "hidden");
+    },
+  });
 });
 test("an unresolved task name has a skeleton rather than an opaque ID", () => {
   const html = render({ name: false });
@@ -265,6 +350,7 @@ test("legacy task settings wait for the selected assignment and retain it when d
       "@/lib/task-center-schedule": { nextCenterOccurrence: () => nextOccurrence },
       "@/lib/task-types": { bindingKey: JSON.stringify },
       "./ReportDialog": { ReportDialog: () => null },
+      "./useWorkSubscription": { useWorkSubscription: () => ({ state: "ready" }) },
       "./WorkspaceFeedback": { InlineError: () => null, LoadingIndicator: () => null },
       "./TaskCenterPanel.module.css": {
         __esModule: true,
@@ -407,6 +493,7 @@ test("resource handoffs wait for the catalogue and review resources without fres
       "@/lib/task-center-schedule": { nextCenterOccurrence: () => nextOccurrence },
       "@/lib/task-types": { bindingKey: JSON.stringify },
       "./ReportDialog": { ReportDialog: () => null },
+      "./useWorkSubscription": { useWorkSubscription: () => ({ state: "ready" }) },
       "./WorkspaceFeedback": { LoadingIndicator, InlineError },
       "./TaskCenterPanel.module.css": {
         __esModule: true,
@@ -500,3 +587,97 @@ test("only the task-list homepage reports ready after current lists names capabi
   assert.doesNotMatch(state({ navigating: true }), /data-load-scope|data-load-state/);
   assert.doesNotMatch(state(), /PRIVATE|owner_A|vault_A/);
 });
+
+for (const locale of ["en", "zh", "zh-Hant"]) {
+  test(`Muse instructions bind to the saved schedule and the waiting assignment in ${locale}`, () => {
+    const messages = require(`../messages/${locale}.json`).taskCenter;
+    const taskId = "task_PRIVATE_ID";
+    const muse = { assignmentId: "assigned_muse", assignmentVersion: 2, provider: "muse" };
+    const schedule = {
+      frequency: "weekly",
+      days: [2, 5],
+      localTime: "22:00",
+      timeZone: "America/Toronto",
+    };
+    const center = {
+      selectedRecord: {
+        taskId,
+        taskVersion: 1,
+        executionEpoch: 1,
+        rules: { definition: { schedule } },
+      },
+      runState: "ready",
+      currentAssignments: [{ assignment: muse }],
+    };
+    const initial = render({ locale, centerPatch: center });
+    assert.ok(initial.includes(messages.prepareManualPrompt));
+    assert.ok(initial.includes(messages.scheduleInstruction));
+    assert.ok(initial.includes(messages.days[2]) && initial.includes(messages.days[5]));
+    assert.match(initial, /22:00 · America\/Toronto/);
+    assert.match(initial, /reportPlanAssigned/);
+    const request = (version, stage) => ({
+      [taskId]: [
+        {
+          aggregate: { hasActiveExecutors: true },
+          snapshot: {
+            requestId: "existing_request",
+            executors: [{ ...muse, assignmentVersion: version, stage }],
+          },
+        },
+      ],
+    });
+    const waiting = render({ locale, centerPatch: { ...center, manual: request(2, "waiting") } });
+    assert.match(waiting, /beginManual/);
+    assert.match(waiting, /existing_request/);
+    assert.ok(!waiting.includes(messages.prepareManualPrompt));
+    for (const manual of [request(1, "waiting"), request(2, "running")])
+      assert.doesNotMatch(render({ locale, centerPatch: { ...center, manual } }), /beginManual/);
+    assert.doesNotMatch(
+      render({
+        locale,
+        centerPatch: {
+          ...center,
+          currentAssignments: [{ assignment: { ...muse, provider: "chatgpt" } }],
+        },
+      }),
+      /beginManual|reportPlanAssigned/,
+    );
+    assert.doesNotMatch(
+      render({ locale, centerPatch: center, modelPatch: { historical: true } }),
+      /reportPlanAssigned/,
+    );
+    const manualOnly = render({
+      locale,
+      centerPatch: {
+        ...center,
+        selectedRecord: { ...center.selectedRecord, rules: { definition: { schedule: null } } },
+      },
+    });
+    assert.ok(manualOnly.includes(messages.museSetSchedule));
+    assert.doesNotMatch(manualOnly, /reportPlanAssigned/);
+    const calls = [];
+    render({
+      locale,
+      centerPatch: {
+        ...center,
+        currentAssignments: [
+          ...center.currentAssignments,
+          { assignment: { provider: "chatgpt", assignmentId: "other" } },
+        ],
+        command: (...args) => calls.push(args),
+      },
+      interact(draw) {
+        const button = all(
+          draw(),
+          (n) => n.type === "button" && n.props.children === messages.prepareManualPrompt,
+        )[0];
+        assert.equal(calls.length, 0);
+        assert.equal(button.props.disabled, false);
+        button.props.onClick();
+      },
+    });
+    assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+      [taskId, "manual_intent", ["assigned_muse"]],
+    ]);
+  });
+}

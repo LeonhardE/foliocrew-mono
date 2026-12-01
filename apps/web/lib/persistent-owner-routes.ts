@@ -60,11 +60,19 @@ export function persistentOwnerRoute(path: string, method: string): PersistentOw
       operation: true,
       responseStatus: 201,
     };
-  if (method === "POST" && match(`/api/v2/persistent-content/${ID}/connections/${ID}/publications`))
+  if (
+    method === "POST" &&
+    match(`/api/v2/persistent-content/${ID}/connections/${ID}/(?:resource-)?publications`)
+  )
     return { kind: "persistent-publication", max: 540672, operation: true, responseStatus: 201 };
   if (method === "PATCH" && match(`/api/v2/persistent-results/${ID}/${ID}/state`))
     return { kind: "control", max: 24576, operation: true, author: true, responseStatus: 200 };
   return null;
+}
+
+const manualPreflight = new RegExp(`^/api/v3/task-center/${ID}/tasks/${ID}(?:/manual)?$`);
+export function isManualPreflightRead(path: string, method: string) {
+  return method === "GET" && manualPreflight.test(path);
 }
 
 /** Shared by the browser admission boundary and the server proxy. No query strings. */
@@ -90,6 +98,7 @@ export function taskCenterRoute(path: string, method: string) {
     method === "GET" &&
     (path === "/api/v3/provider-connections/capabilities" ||
       new RegExp(`^/api/v3/provider-connections/${ID}/(?:summary|display)$`).test(path) ||
+      new RegExp(`^/api/v3/provider-connections/${ID}/chatgpt/work-events$`).test(path) ||
       providerPath.test(path))
   )
     return { kind: "read" as const, max: 0, responseStatus: 200 as const };

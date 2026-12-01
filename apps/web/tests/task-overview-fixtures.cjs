@@ -33,9 +33,11 @@ const batch = (ids, tasks) => ({
 });
 function body(request = { knownPacketVersions: [], packetLimit: 4 }, count = 2) {
   const tasks = Array.from({ length: count }, (_, i) => metadata(i + 1));
+  const preferred = tasks.find((task) => task.taskId === request.preferredTaskId);
   const ids = tasks
     .filter(
       (t) =>
+        t !== preferred &&
         !request.knownPacketVersions.some(
           (k) =>
             k.taskId === t.taskId &&
@@ -43,8 +45,9 @@ function body(request = { knownPacketVersions: [], packetLimit: 4 }, count = 2) 
             k.envelopeFingerprint === t.envelopeFingerprint,
         ),
     )
-    .slice(0, 4)
+    .slice(0, preferred ? 3 : 4)
     .map((t) => t.taskId);
+  if (preferred) ids.unshift(preferred.taskId);
   return {
     contractVersion: C,
     profile: "folioview.owner-task-overview.v1",
@@ -98,4 +101,61 @@ function body(request = { knownPacketVersions: [], packetLimit: 4 }, count = 2) 
     packets: request.packetLimit === 4 && ids.length ? batch(ids, tasks) : null,
   };
 }
-module.exports = { C, metadata, packet, batch, body };
+function controls(taskId, ownerSubject = "subject_A", hasReport = false) {
+  const state = {
+    contractVersion: C,
+    profile: "folioview.task-center.v1",
+    taskId,
+    taskVersion: 1,
+    executionEpoch: 1,
+    rules: null,
+    assignments: [],
+    dispatchSupported: false,
+    nativeScheduleAttested: false,
+  };
+  const completed = {
+    snapshot: {
+      contractVersion: C,
+      profile: state.profile,
+      ownerSubject,
+      vaultId: "vault_A",
+      taskId,
+      requestId: "manual_request_01234567890123",
+      requestedAt: 100,
+      executors: [
+        {
+          assignmentId: "assignment_A",
+          assignmentVersion: 1,
+          runId: "run_A",
+          resultId: "result_A",
+          stage: "result_received",
+        },
+      ],
+    },
+    aggregate: {
+      state: "result_received",
+      hasActiveExecutors: false,
+      counts: {
+        waiting: 0,
+        awaiting_confirmation: 0,
+        running: 0,
+        result_received: 1,
+        failed: 0,
+        cancelled: 0,
+      },
+    },
+    reasons: {},
+    expiresAt: 200,
+    canCancel: false,
+    dispatchSupported: false,
+    continuation: "open_agent",
+    nativeScheduleAttested: false,
+  };
+  return {
+    contractVersion: C,
+    profile: "folioview.owner-task-detail.v1",
+    state,
+    manual: { contractVersion: C, items: hasReport ? [completed] : [] },
+  };
+}
+module.exports = { C, metadata, packet, batch, body, controls };

@@ -80,7 +80,14 @@ const text = (n) =>
       : n && typeof n === "object"
         ? text(n.props?.children)
         : "";
-function picker({ locale = "en", mode = "unavailable", credential = "active" } = {}) {
+function picker({
+  locale = "en",
+  mode = "unavailable",
+  credential = "active",
+  schedule = null,
+  openPicker = true,
+  setup,
+} = {}) {
   const h = hooks(),
     messages = require("../messages/" + locale + ".json");
   let retries = 0,
@@ -108,6 +115,7 @@ function picker({ locale = "en", mode = "unavailable", credential = "active" } =
       "@/lib/task-center-schedule": { nextCenterOccurrence: () => null },
       "@/lib/task-types": types,
       "./ReportDialog": { ReportDialog: () => null },
+      "./useWorkSubscription": { useWorkSubscription: () => ({ state: "ready" }) },
       "./WorkspaceFeedback": { InlineError, LoadingIndicator },
       "./TaskCenterPanel.module.css": { __esModule: true, default: {} },
     },
@@ -144,7 +152,7 @@ function picker({ locale = "en", mode = "unavailable", credential = "active" } =
     scope: "owner_A:vault_A:1",
     enabled: true,
     capabilityState: "ready",
-    selectedRecord: { rules: { definition: { schedule: null } }, assignments: [] },
+    selectedRecord: { rules: { definition: { schedule } }, assignments: [] },
     currentAssignments: [],
     executors: { status: "ready", providers: [] },
     manual: {},
@@ -162,16 +170,18 @@ function picker({ locale = "en", mode = "unavailable", credential = "active" } =
       },
     ],
   };
+  const workspace = {
+    authenticated: true,
+    owner: "owner_A",
+    phase: "unlocked",
+    vault: { vaultId: "vault_A" },
+    vaultGeneration: 1,
+  };
+  setup?.({ model, center, persistent, workspace });
   const draw = () =>
     h.render(() =>
       component.TaskCenterView({
-        workspace: {
-          authenticated: true,
-          owner: "owner_A",
-          phase: "unlocked",
-          vault: { vaultId: "vault_A" },
-          vaultGeneration: 1,
-        },
+        workspace,
         model,
         center,
         persistent,
@@ -179,10 +189,10 @@ function picker({ locale = "en", mode = "unavailable", credential = "active" } =
     );
   const button = (tree, label) =>
     all(tree, (n) => n.type === "button" && n.props.children === label)[0];
-  let tree = draw();
-  button(tree, messages.taskCenter.settings).props.onClick();
-  tree = draw();
-  button(tree, messages.taskCenter.next).props.onClick();
+  if (openPicker) {
+    button(draw(), messages.taskCenter.settings).props.onClick();
+    button(draw(), messages.taskCenter.next).props.onClick();
+  }
   const rows = (tree) => {
     const field = all(
       tree,
@@ -196,6 +206,7 @@ function picker({ locale = "en", mode = "unavailable", credential = "active" } =
   return {
     draw,
     model,
+    center,
     messages: messages.taskCenter,
     rows,
     InlineError,
@@ -303,6 +314,22 @@ test("loading and transport failure do not masquerade as ready partial discovery
     p.close();
   }
 });
+test("a failed resource list is actionable in the picker and does not label a successful save as failed", () => {
+  const p = picker({ mode: "available" });
+  try {
+    p.model.catalogueError = "service_unavailable";
+    const errors = () => all(p.draw(), (n) => n.type?.name === "InlineError");
+    assert.equal(errors()[0].props.message, p.messages.resourceCatalogueFailed);
+    errors()[0].props.onRetry();
+    assert.equal(p.retries(), 1);
+    p.button(p.draw(), p.messages.next).props.onClick();
+    assert.equal(errors().length, 0);
+    p.model.error = "request_failed";
+    assert.equal(errors()[0].props.message, p.messages.errors.request_failed);
+  } finally {
+    p.close();
+  }
+});
 test("available and pending holdings remain independent of Agent credential status", () => {
   for (const mode of ["available", "pending"])
     for (const credential of ["active", "revoked"]) {
@@ -341,11 +368,341 @@ test("display reference does not invent a binding or relax catalogue validation"
     (v) => (v.groups[0].items[0].sourceEpoch = 0),
     (v) => (v.groups[0].items[0].sourceEpoch = true),
   ]) {
-    const value = catalogue();
+    const value = structuredClone(catalogue());
     mutate(value);
     assert.throws(
       () => types.taskCatalogue(value),
       (e) => e.code === "invalid_response",
     );
   }
+});
+
+for (const newTask of [false, true]) {
+  test(`saving a ${newTask ? "new" : "modified"} schedule after viewing a signed rule submits only editable fields`, async () => {
+    const p = picker({
+      schedule: {
+        frequency: "weekly",
+        days: [2, 4],
+        localTime: "22:00",
+        timeZone: "America/Toronto",
+        effectiveFrom: 1795489200,
+        graceMinutes: 60,
+        dstGap: "skip",
+        dstFold: "first",
+      },
+    });
+    try {
+      if (newTask) {
+        p.model.startNew = () => {
+          p.model.selected = null;
+        };
+        p.button(p.draw(), p.messages.new).props.onClick();
+        p.button(p.draw(), p.messages.next).props.onClick();
+        p.button(p.draw(), p.messages.scheduled).props.onClick();
+      }
+      const time = all(p.draw(), (n) => n.type === "input" && n.props.type === "time")[0];
+      time.props.onChange({ target: { value: "15:21" } });
+      p.button(p.draw(), p.messages.next).props.onClick();
+      if (newTask) {
+        p.model.selected = {
+          taskId: "task_B",
+          taskVersion: 1,
+          executionEpoch: 1,
+          status: "active",
+        };
+        p.center.selectedRecord = { rules: null, assignments: [] };
+      }
+      const commands = [];
+      p.center.base = (taskId) => taskId;
+      p.center.api = async () => p.center.selectedRecord;
+      p.center.command = async (taskId, action, schedule) => {
+        commands.push({ taskId, action, schedule });
+      };
+      p.center.load = async () => {};
+      p.button(p.draw(), p.messages.confirm).props.onClick();
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(JSON.parse(JSON.stringify(commands)), [
+        {
+          taskId: newTask ? "task_B" : "task_A",
+          action: "set_rules",
+          schedule: {
+            frequency: newTask ? "daily" : "weekly",
+            days: newTask ? [] : [2, 4],
+            localTime: "15:21",
+            timeZone: "America/Toronto",
+          },
+        },
+      ]);
+    } finally {
+      p.close();
+    }
+  });
+}
+
+for (const [scenario, expected] of [
+  ["reschedule", ["set_rules", "set_assignment"]],
+  ["same schedule", []],
+  ["pending publication", []],
+  ["check setup", []],
+  ["initially stale", ["set_rules"]],
+  ["deselect", ["set_rules", "remove_assignment"]],
+  ["concurrent replacement", ["set_rules"]],
+  ["publication changed", ["set_rules"]],
+  ["assignment removed before publish", ["set_rules"]],
+  ["rules changed before publish", ["set_rules"]],
+]) {
+  test(`saving a task with an existing Muse assignment: ${scenario}`, async () => {
+    const commands = [];
+    let checks = 0,
+      reads = 0,
+      localPendingReads = 0;
+    const p = picker({
+      mode: "available",
+      schedule: { frequency: "daily", days: [], localTime: "15:37", timeZone: "America/Toronto" },
+      setup({ model, center, persistent, workspace }) {
+        const state = center.selectedRecord;
+        state.taskId = model.selected.taskId;
+        const d = state.rules.definition;
+        const versions = { taskVersion: 1, executionEpoch: 1, ruleVersion: 2, lifecycleEpoch: 1 };
+        Object.assign(d, versions);
+        Object.assign(model.selected, { executionEpoch: 1, vaultId: "vault_A" });
+        const credential = { connectionId: "muse_connection" };
+        const row = {
+          assignment: {
+            ...versions,
+            ruleVersion: scenario === "initially stale" ? 1 : 2,
+            assignmentId: "original_muse",
+            assignmentVersion: 1,
+            credential,
+            provider: "muse",
+            status: "active",
+            authorityFingerprint: "same_publication",
+          },
+          authority: { fingerprint: "same_publication" },
+          plan: { currentAssignment: scenario !== "initially stale" },
+        };
+        state.assignments = [row];
+        center.currentAssignments = row.plan.currentAssignment ? [row] : [];
+        center.executors.providers = row.plan.currentAssignment ? ["muse"] : [];
+        center.base = (id) => id;
+        center.api = async () => {
+          reads++;
+          return state;
+        };
+        center.load = async () => {};
+        center.command = async (id, action, value, reviewed) => {
+          assert.equal(reviewed, state);
+          commands.push(action);
+          if (action === "set_rules") {
+            d.schedule = value;
+            d.ruleVersion++;
+            row.plan.currentAssignment = false;
+          } else if (action === "remove_assignment")
+            assert.equal(value, row.assignment.assignmentId);
+          else assert.equal(value.authorityFingerprint, row.assignment.authorityFingerprint);
+        };
+        workspace.verifyTaskCenterState = async (current) => current;
+        workspace.loadPersistentPending = async () => {
+          localPendingReads++;
+          return scenario === "pending publication" ? { kind: "publication" } : null;
+        };
+        persistent.views = [
+          {
+            connection: { provider: "muse", status: "active", ...credential },
+            credential: { status: "active", reference: credential },
+          },
+        ];
+        const controller = {
+          async approveTask(connection, selected, { state: reviewedState, beforePublish }) {
+            checks++;
+            assert.equal(reviewedState, state);
+            const reviewedHead = row.authority;
+            if (scenario === "publication changed") row.authority = { fingerprint: "replaced" };
+            if (scenario === "assignment removed before publish") {
+              row.assignment = { ...row.assignment, status: "revoked", assignmentVersion: 2 };
+              row.plan.currentAssignment = false;
+            }
+            if (scenario === "rules changed before publish") {
+              center.api = async () => ({
+                ...state,
+                rules: { definition: { ...d, definitionVersion: 4, ruleVersion: 4 } },
+              });
+            }
+            await beforePublish(
+              { kind: "no_change", authority: { fingerprint: "same_publication" } },
+              {},
+              reviewedHead,
+            );
+          },
+        };
+        persistent.executeTaskActivation = (run) =>
+          run(
+            controller,
+            async () => ({ slot: { currentCredential: credential } }),
+            () => {},
+          );
+      },
+    });
+    try {
+      const muse = all(p.draw(), (n) => n.type === "label" && text(n) === "Muse")[0];
+      const input = all(muse, (n) => n.type === "input")[0];
+      assert.equal(input.props.checked, scenario !== "initially stale");
+      if (scenario === "deselect" || scenario === "concurrent replacement")
+        input.props.onChange({ target: { checked: false } });
+      if (scenario === "concurrent replacement")
+        p.center.selectedRecord.assignments[0].assignment.assignmentVersion++;
+      const untouched = ["same schedule", "pending publication", "check setup"].includes(scenario);
+      if (!untouched) {
+        const time = all(p.draw(), (n) => n.type === "input" && n.props.type === "time")[0];
+        time.props.onChange({ target: { value: "14:37" } });
+      }
+      p.button(p.draw(), p.messages.next).props.onClick();
+      const action =
+        scenario === "check setup"
+          ? p.messages.checkExecutorSetup
+          : untouched
+            ? p.messages.done
+            : p.messages.confirm;
+      p.button(p.draw(), action).props.onClick();
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(commands, expected);
+      if (untouched) {
+        assert.equal(localPendingReads, scenario === "check setup" ? 0 : 1);
+        assert.equal(checks, scenario === "same schedule" ? 0 : 1);
+        if (scenario === "same schedule") assert.equal(reads, 0);
+      }
+      if (
+        [
+          "concurrent replacement",
+          "publication changed",
+          "assignment removed before publish",
+          "rules changed before publish",
+        ].includes(scenario)
+      ) {
+        assert.ok(
+          all(p.draw(), (node) => node.props?.message === p.messages.errors.version_conflict)
+            .length,
+        );
+      } else assert.ok(p.button(p.draw(), p.messages.settings));
+    } finally {
+      p.close();
+    }
+  });
+}
+
+test("a failed manual click never opens a past run, and confirmed progress stays tied to its receipt", async () => {
+  const row = (id, stage) => ({
+    snapshot: { requestId: id, executors: [{ assignmentId: "assignment_A", stage }] },
+    aggregate: { state: stage, hasActiveExecutors: stage === "waiting" },
+  });
+  const old = row("previous", "failed"),
+    current = row("original", "waiting");
+  const p = picker({
+    openPicker: false,
+    setup({ center, model }) {
+      Object.assign(center.selectedRecord, model.selected);
+      center.runState = "ready";
+      center.currentAssignments = [
+        { assignment: { assignmentId: "assignment_A", provider: "chatgpt" } },
+      ];
+      center.selectedRecord.assignments = center.currentAssignments;
+      center.manual.task_A = [old];
+    },
+  });
+  const dialog = (tree, id) => all(tree, (n) => n.props.id === id)[0];
+  const click = async () => {
+    p.button(p.draw(), p.messages.requestRun).props.onClick();
+    const choose = dialog(p.draw(), "task-run-choice");
+    assert.equal(choose.props.open, true);
+    p.button(choose, p.messages.requestRun).props.onClick();
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  try {
+    p.center.command = async () => {
+      p.center.error = "manual_not_sent";
+      throw Error("service_unavailable");
+    };
+    await click();
+    let view = p.draw();
+    assert.equal(dialog(view, "task-run-progress").props.open, false);
+    assert.ok(all(view, (n) => n.props.message === p.messages.errors.manual_not_sent).length);
+
+    let finishSubmission;
+    p.center.command = async () => {
+      p.center.busy = true;
+      p.center.pending = { action: "manual_intent", taskId: "task_A", operationId: "original" };
+      await new Promise((resolve) => {
+        finishSubmission = resolve;
+      });
+      p.center.busy = false;
+      p.center.error = "service_unavailable";
+      p.center.pending = { action: "manual_intent", taskId: "task_A", operationId: "original" };
+      throw Error("service_unavailable");
+    };
+    await click();
+    view = p.draw();
+    assert.equal(dialog(view, "task-run-progress").props.open, false);
+    assert.ok(text(view).includes(p.messages.manualProcessing));
+    assert.ok(!text(view).includes(p.messages.manualReceiptPending));
+    assert.equal(p.button(view, p.messages.checkSave), undefined);
+    assert.equal(p.button(view, p.messages.retryOriginal), undefined);
+    assert.equal(p.button(view, p.messages.abandonSave), undefined);
+    finishSubmission();
+    await new Promise((resolve) => setImmediate(resolve));
+    view = p.draw();
+    assert.ok(text(view).includes(p.messages.manualReceiptPending));
+    assert.ok(p.button(view, p.messages.checkSave));
+
+    p.center.pending = null;
+    p.center.error = "";
+    p.center.command = async () => {
+      p.center.manual.task_A = [old, current];
+      return { taskId: "task_A", requestId: "original" };
+    };
+    await click();
+    let progress = dialog(p.draw(), "task-run-progress");
+    assert.equal(progress.props.open, true);
+    assert.ok(progress.props.identity.endsWith(":original"));
+    p.center.manual.task_A = [row("original", "result_received"), row("other", "waiting")];
+    progress = dialog(p.draw(), "task-run-progress");
+    assert.ok(text(progress).includes(p.messages.stages.result_received));
+    assert.ok(!text(progress).includes(p.messages.stages.waiting));
+    p.center.manual.task_A = [old];
+    assert.equal(dialog(p.draw(), "task-run-progress").props.open, false);
+  } finally {
+    p.close();
+  }
+});
+
+test("Work subscription reads once across renders and rejects a superseded connection", async () => {
+  const h = hooks(),
+    calls = [];
+  const { useWorkSubscription } = compile(
+    "../components/useWorkSubscription.ts",
+    { react: h.react },
+    { AbortController },
+  );
+  const read = (path, signal) =>
+    new Promise((resolve, reject) => calls.push({ path, signal, resolve, reject }));
+  const draw = (cid) => h.render(() => useWorkSubscription("owner:vault:1", "vault_A", cid, read));
+  assert.equal(draw("connection_A").state, "checking");
+  draw("connection_A");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].path, "/api/v3/provider-connections/vault_A/chatgpt/work-events");
+  draw("connection_B");
+  assert.equal(calls[0].signal.aborted, true);
+  calls[0].resolve({ state: "ready", connectionId: "connection_A" });
+  calls[1].resolve({ state: "needs_subscription", connectionId: "connection_B" });
+  await new Promise((resolve) => setImmediate(resolve));
+  const setup = draw("connection_B");
+  assert.equal(setup.state, "needs_subscription");
+  setup.refresh();
+  draw("connection_B");
+  calls[2].resolve({ state: "ready", connectionId: "connection_B" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(draw("connection_B").state, "ready");
+  assert.equal(calls.length, 3);
+  draw(undefined);
+  assert.equal(calls.length, 3);
+  h.close();
 });

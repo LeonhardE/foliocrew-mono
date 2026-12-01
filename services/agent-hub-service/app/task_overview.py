@@ -80,7 +80,8 @@ class _OverviewSnapshot:
 def _request(value):
     if (
         type(value) is not dict
-        or set(value) != {"contractVersion", "knownPacketVersions", "packetLimit"}
+        or set(value) - {"preferredTaskId"}
+        != {"contractVersion", "knownPacketVersions", "packetLimit"}
         or value["contractVersion"] != CONTRACT_VERSION
         or type(value["packetLimit"]) is not int
         or value["packetLimit"] not in {0, 4}
@@ -88,6 +89,10 @@ def _request(value):
         or len(value["knownPacketVersions"]) > 32
     ):
         raise ContractError("malformed_request")
+    if "preferredTaskId" in value:
+        identifier(value["preferredTaskId"])
+        if value["packetLimit"] != 4:
+            raise ContractError("malformed_request")
     known = {}
     for row in value["knownPacketVersions"]:
         if type(row) is not dict or set(row) != {"taskId", "taskVersion", "envelopeFingerprint"}:
@@ -104,15 +109,20 @@ def _request(value):
     return known
 
 
-def _packet_page(view, owner, vault, selected, index):
+def _packet_page(view, owner, vault, selected_heads, source_prefixes):
     # Validate every selected carrier before deciding whether combined delivery
     # fits. A corrupt packet cannot be hidden behind the null delivery hint.
     packets = []
-    for task in selected:
-        head = _head(view, owner, vault["vaultId"], task, index)
-        if head is None:
-            raise StoreUnavailable
-        packet = _response(view, owner, vault, task, head["metadata"]["taskVersion"])
+    selected = list(selected_heads)
+    for task, head in selected_heads.items():
+        packet = _response(
+            view,
+            owner,
+            vault,
+            task,
+            head["metadata"]["taskVersion"],
+            source_prefixes=source_prefixes,
+        )
         if packet["metadata"] != head["metadata"]:
             raise StoreUnavailable
         packets.append(packet)
@@ -223,12 +233,16 @@ class TaskOverviewService:
             task_page = tasks._list(
                 view, owner, vault, now=now, limit=32, cursor=None, issued_token=issued_token
             )
-            pending = [
-                row["taskId"]
-                for row in task_page["items"]
-                if known.get(row["taskId"])
-                != {key: row[key] for key in ("taskId", "taskVersion", "envelopeFingerprint")}
-            ][: value["packetLimit"]]
+            pending = []
+            for row in task_page["items"]:
+                task_id = row["taskId"]
+                if task_id == value.get("preferredTaskId"):
+                    pending.insert(0, task_id)
+                elif known.get(task_id) != {
+                    key: row[key] for key in ("taskId", "taskVersion", "envelopeFingerprint")
+                }:
+                    pending.append(task_id)
+            pending = pending[: value["packetLimit"]]
             connection_index = native._owner(view, uid)
             head = view.get(persistent_index)
             page_path = None
@@ -286,7 +300,13 @@ class TaskOverviewService:
             }
             check_read_response(result)
             if pending:
-                result["packets"] = _packet_page(view, owner, vault, pending, index)
+                result["packets"] = _packet_page(
+                    view,
+                    owner,
+                    vault,
+                    selected_heads,
+                    current.verified_prefixes if current is not None else None,
+                )
                 try:
                     check_read_response(result)
                 except ContractError as error:
@@ -299,7 +319,9 @@ class TaskOverviewService:
 
         outcome = "unexpected"
         try:
-            current = self.user_vaults.read(uid, vault_id)
+            current = self.user_vaults.read(
+                uid, vault_id, retain_prefixes=bool(value["packetLimit"])
+            )
             advance("transaction")
             result = self.store.transact(read)
             outcome = "ok"
@@ -343,6 +365,9 @@ async def overview(vault: str, request: Request, user: Owner, service: Overview)
 
     _invoke(protocol)
     value = await body(
-        request, {"contractVersion", "knownPacketVersions", "packetLimit"}, max_bytes=MAX_BODY_BYTES
+        request,
+        {"contractVersion", "knownPacketVersions", "packetLimit"},
+        optional_fields={"preferredTaskId"},
+        max_bytes=MAX_BODY_BYTES,
     )
     return await run_in_threadpool(_invoke, lambda: service.overview(user.uid, vault, value))

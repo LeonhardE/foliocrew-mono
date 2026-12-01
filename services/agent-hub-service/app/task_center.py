@@ -360,6 +360,8 @@ class TaskCenterOwnerService(PersistentPublicationService):
             }:
                 raise ContractError("key_authorization_required")
             row = definition_row(unit, owner, vault, task)
+            if row is not None and row.get("cleanup", {}).get("format") == 2:
+                raise ContractError("version_conflict")
             definition = None if row is None else row["definition"]
             args = dict(
                 registry=registry,
@@ -483,6 +485,9 @@ class TaskCenterOwnerService(PersistentPublicationService):
                 "requiresFreshDelivery": assigned is not None and assigned["status"] == "active",
                 "nativeScheduleAttested": False,
             }
+            from .work_dispatch import schedule
+
+            schedule(unit, definition, assigned, self.now())
             unit.put(task_path(owner, vault, task), row)
             unit.put(op, {"taskId": task, "fingerprint": fp, "receipt": receipt})
             return snapshot(receipt)

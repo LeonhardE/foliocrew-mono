@@ -284,6 +284,18 @@ not the whole transaction: legitimate supplemental fence/lifecycle reads retain 
 bounds. SQLite retains its ordinary transaction. Other callers' write transactions, response
 budgets and the existing request-local static registry-verification memo are unchanged.
 
+For a transferred vault the Hub reads its current writer fence before each User authority
+lookup and rechecks it after that lookup. Each of the four single-document reads in a catalogue
+request starts its transaction with the fence BatchGet, followed by the normal zero-write Commit.
+The two nonce-bound User authority responses and the source comparison still bracket discovery.
+
+Each User authority lookup has at most eight seconds from credential setup through verification.
+An earlier caller deadline takes precedence. Connecting, writing and waiting for a connection
+each have a four-second cap. Response headers and body share the time left in the lookup, and
+the Hub cancels an incomplete transfer when that time expires. The `hub_user_authority` log
+records the outcome, last stage and elapsed times for headers, body and the full lookup. A value
+of `-1` means the phase never started.
+
 This reduces repeated Hub reads and HTTP calls; it does not establish a two-second UI result or
 remove external producer latency. The original cooperative deadline and blocking-SDK cancellation
 limits above still apply. No detached worker, producer prewarm, write, increased byte budget or
@@ -342,14 +354,27 @@ carrier signature check still run. Conflict retries and later requests start fre
 full cache or legacy unit retains the original full historical verification path; current
 revocation never substitutes for the exact authority at a report/task's original save.
 
+For transferred vaults, single task/version and batch reads retain the authenticated User
+history within the request. A stored proof must match the complete signed checkpoint and the
+ordered certificate list. Unrelated checkpoints need no proof reconstruction.
+
 ### Combined task overview
 
+When an overview requests task packets for a transferred vault, its fresh User authority response
+supplies the complete verified registry and its historical checkpoints. Packet reads can reuse
+a checkpoint only when the full signed history, Root bytes, Owner and vault match. Each transaction
+attempt checks the current writer fence and proof expiry before using a checkpoint. Each packet
+still verifies its signature, historical writer and recipients at its original save time.
+
 `POST /api/v3/tasks/{vault}/overview/query` is an additive Firebase Owner read with no query,
-operation/author/delegation/workload selectors. Its exact16KiB streamed body is
-`{contractVersion,knownPacketVersions,packetLimit}`. `packetLimit` is0or4; `knownPacketVersions`
-contains at most32 unique task IDs, each exactly `{taskId,taskVersion,envelopeFingerprint}`.
-All three fields must match this Owner's returned current metadata to omit packet delivery.
-Unknown/deleted cached IDs do not trigger extra lookups or grant any right.
+operation/author/delegation/workload selectors. Its 16 KiB streamed body requires
+`contractVersion`, `knownPacketVersions` and `packetLimit`. The limit is 0 or 4.
+`knownPacketVersions` accepts up to 32 unique `{taskId,taskVersion,envelopeFingerprint}`
+entries. An exact current metadata match omits that packet from ordinary delivery.
+With a limit of 4, a client opening a task can also send an optional `preferredTaskId`.
+If it is in the visible task page, its current packet comes first even when its version
+is already known, followed by uncached packets in page order. The total limit remains
+four. Unknown and hidden IDs leave the selection unchanged and cause no extra lookups.
 
 The response has exactly `{contractVersion,profile,vaultId,tasks,capabilities,feeds,connections,packets}`,
 with `profile:"folioview.owner-task-overview.v1"`. `tasks` is the original task metadata page
@@ -360,8 +385,8 @@ persistent results endpoint. `connections` retains the original Owner
 native inventory DTO, including historical revoked connections and other-vault metadata;
 consumers still filter by the selected vault and retain original Actor/provider attribution.
 
-`packets` is null for no uncached candidate or limit0. Otherwise it is the original nonempty
-packet batch for the first at most four uncached task IDs in page order, with the original
+`packets` is null for an empty selection or limit 0. Otherwise it is the original nonempty
+packet batch for the selected task IDs, with the original
 ordered prefix and exact remaining suffix. Every selected packet passes original crypto/schema
 checks and the standalone packet response budget first. Only when adding that valid batch
 exceeds the combined1MiB response limit may packets become null. Clients then use the original
@@ -478,6 +503,15 @@ vault first, then the packet, then the legacy section and its dependent attribut
 unavailable section through its original read. Browsing still requires the browser's existing
 proof checks, current private scope, and worker verification before decryption. Execution,
 settings changes and historical reads use their existing dedicated endpoints.
+
+Once the browser has verified the task body, it can request the task controls and manual run
+history together on the same detail endpoint. Send exactly `contractVersion`,
+`"includePacket":false`, `"includeAttribution":false` and `"includeManual":true`. The response
+contains `contractVersion`, the same detail `profile`, `state` from the original task controls
+read and `manual` from the original manual history read. Both are required. The server checks
+current Owner authority once and reads both sections in the same transaction after verifying task
+visibility. If the combined result exceeds 1 MiB, the endpoint returns `413 payload_too_large`
+and the browser can use the two original reads. Other authorization and storage failures propagate.
 
 ### Root-approved upload cancellation
 

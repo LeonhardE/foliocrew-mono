@@ -76,7 +76,8 @@ test("a committed publication with a lost acknowledgement resumes by exact recei
     if (receipt) return receipt;
     return missing();
   });
-  await assert.rejects(h.c.send(connection, packet), /network/);
+  await assert.rejects(h.c.send(connection, packet, false), /network/);
+  assert.equal(calls.length, 1, "a fresh operation starts with the idempotent write");
   assert.equal(h.w.pending, packet);
   assert.equal(h.w.finishes, 0);
   await h.c.resume(connection);
@@ -84,6 +85,26 @@ test("a committed publication with a lost acknowledgement resumes by exact recei
   assert.equal(h.w.finishes, 1);
   assert.equal(calls.filter((c) => c.options.method === "POST").length, 1);
   assert.equal(calls.find((c) => c.options.method === "POST").options.json, packet.body);
+});
+test("an unchanged source in a new assignment resolves its signed original with one request", async () => {
+  const original = { fingerprint: "b".repeat(64), envelope: { verifiedByWorker: true } };
+  const calls = [];
+  const h = harness(async (_service, path, options) => {
+    calls.push({ path, options });
+    return original;
+  });
+  let verified = false;
+  h.w.finishPersistentPending = async (actor, receipt) => {
+    assert.equal(actor.connectionId, connection.connectionId);
+    assert.equal(receipt, original);
+    verified = true;
+  };
+  await h.c.send(connection, { ...packet, context: { ref: { kind: "channel_follows" } } }, false);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].path, /\/resource-publications$/);
+  assert.equal(calls[0].options.method, "POST");
+  assert.equal(calls[0].options.headers["Idempotency-Key"], packet.operationId);
+  assert.ok(verified);
 });
 test("a delayed receipt after lock cannot clear the sealed original", async () => {
   let release;
@@ -358,6 +379,55 @@ test("source revision changing during owner retrieval prevents any new encryptio
   assert.equal(seals, 0);
   assert.equal(h.w.finishes, 0);
 });
+test("activation follows only one advance of the same source and signs only the re-read content", async () => {
+  const item = {
+    ref: {
+      kind: "channel_follows",
+      sourceService: "user",
+      resourceId: "approved",
+      incarnation: "inc_A",
+    },
+    sourceEpoch: 1,
+    revision: 1,
+    state: "ready",
+  };
+  const catalogue = (row) => ({ groups: [{ items: [row] }] });
+  for (const outcome of ["stable", "advance", "second advance", "replaced", "revoked"]) {
+    let reads = 0,
+      checks = 0;
+    const sealed = [];
+    const h = harness(async (_service, path) => {
+      assert.equal(path, "/api/v1/channel-follows");
+      reads++;
+      return { items: [], limit: 50, revision: outcome === "stable" ? 1 : 2 };
+    });
+    h.c.catalogue = async () => {
+      checks++;
+      return catalogue({
+        ...item,
+        revision: outcome === "stable" ? 1 : outcome === "second advance" ? checks + 1 : 2,
+        sourceEpoch: outcome === "replaced" ? 2 : 1,
+        state: outcome === "revoked" ? "disconnected" : "ready",
+      });
+    };
+    h.w.preparePersistentResource = async ({ source }) => {
+      sealed.push([source.revision, source.response.revision]);
+      return { kind: "no_change" };
+    };
+    const publication = h.c.publishResource(connection, {}, item, catalogue(item), true);
+    if (outcome === "stable" || outcome === "advance") {
+      await publication;
+      const revision = outcome === "stable" ? 1 : 2;
+      assert.deepEqual(sealed, [[revision, revision]]);
+    } else {
+      await assert.rejects(publication, /source_unavailable/);
+      assert.deepEqual(sealed, []);
+    }
+    assert.equal(reads, outcome === "advance" || outcome === "second advance" ? 2 : 1);
+    assert.equal(reads, checks);
+  }
+});
+
 test("a repeated confirmation sends the sealed original credential and never generates another key approval", async () => {
   const h = harness(async () => ({
     lease: { credentialFingerprint: "credential_A" },
@@ -548,6 +618,70 @@ test("authorization review exposes only the immutable pending connection duratio
   await assert.rejects(h.c.inspectAuthorization(handoff), (e) => e.code === "verification_failed");
 });
 
+test("an expired invitation cannot be reviewed or submitted", async () => {
+  const h = harness(async (_service, path, options) => {
+    assert.ok(!options?.method || options.method === "GET");
+    if (path.includes("/setups/")) return { expiresAt: Math.floor(Date.now() / 1000) - 1 };
+    if (path.endsWith("/persistent-connections")) return { connections: [connection] };
+    return {};
+  });
+  const handoff = {
+    issuer: h.c.hubOrigin,
+    vaultId: connection.vaultId,
+    connectionId: connection.connectionId,
+    setupIntentId: "expired_setup",
+  };
+  await assert.rejects(h.c.inspectAuthorization(handoff), { code: "invitation_expired" });
+  await assert.rejects(h.c.authorize(handoff, {}, []), { code: "invitation_expired" });
+});
+
+test("the provider slot starts loading while the credential setup is still in flight", async () => {
+  let finishSetup, slotStarted;
+  const setupRead = new Promise((resolve) => (finishSetup = resolve));
+  const slotRead = new Promise((resolve) => (slotStarted = resolve));
+  const h = harness(async (_service, path) => {
+    if (path.includes("/setups/")) return setupRead;
+    if (path.endsWith("/persistent-connections")) return { connections: [connection] };
+    if (path.endsWith("/capabilities")) return { enabled: true };
+    if (path.endsWith("/muse")) {
+      slotStarted();
+      return { slot: null };
+    }
+    return { identity: null, lease: null };
+  });
+  h.w.providerSlotsSupported = true;
+  h.w.inspectAgentCredentialSetup = async () => assert.fail("mismatched setup cannot be approved");
+  const review = h.c.inspectAuthorization({
+    issuer: h.c.hubOrigin,
+    connectionId: connection.connectionId,
+    vaultId: connection.vaultId,
+    setupIntentId: "setup_A",
+  });
+  await slotRead;
+  finishSetup({ provider: "chatgpt", clientId: connection.clientId });
+  await assert.rejects(review, (e) => e.code === "connection_unavailable");
+});
+
+test("an unsuccessful parallel vault verification prevents approval", async () => {
+  const h = harness(async (_service, path) =>
+    path.endsWith("/persistent-connections")
+      ? { connections: [connection] }
+      : { clientId: connection.clientId, provider: connection.provider },
+  );
+  h.w.refreshVault = async () => {
+    throw new ErrorType("untrusted_vault");
+  };
+  h.w.inspectAgentCredentialSetup = async () => assert.fail("must verify the vault first");
+  h.w.prepareAgentCredential = async () => assert.fail("must not prepare an approval");
+  const handoff = {
+    issuer: h.c.hubOrigin,
+    connectionId: connection.connectionId,
+    vaultId: connection.vaultId,
+    setupIntentId: "setup_A",
+  };
+  await assert.rejects(h.c.authorize(handoff, {}, []), (e) => e.code === "untrusted_vault");
+});
+
 test("restoration follows equivalent descriptors across server JSON property order", async () => {
   // The Hub head builds this descriptor directly, while source() snapshots its
   // response through canonical JSON (recursively sorted object properties).
@@ -729,25 +863,50 @@ test("task setup checks the exact saved version and recovers only its own pendin
   };
   const item = { ...binding, revision: 4, state: "active" };
   const saved = { metadata };
-  let taskReads = 0;
+  const head = { publicationId: "pub_muse", context: { connectionId: connection.connectionId } };
+  const centerState = {
+    taskId: metadata.taskId,
+    rules: { definition: {} },
+    assignments: [
+      {
+        assignment: { credential: { connectionId: "another" } },
+        authority: { publicationId: "other" },
+      },
+      { assignment: { credential: { connectionId: connection.connectionId } }, authority: head },
+    ],
+  };
+  const envelope = { proof: "signed" };
+  const reads = [];
   const h = harness(async (_service, path) => {
-    assert.equal(path, "/api/v2/tasks/task_A");
-    taskReads++;
-    return saved;
+    reads.push(path);
+    if (path === "/api/v2/tasks/task_A") return saved;
+    if (path === "/api/v3/task-center/vault_A/tasks/task_A") return centerState;
+    assert.equal(
+      path,
+      "/api/v2/persistent-content/vault_A/connections/connection_A/operations/pub_muse",
+    );
+    return { envelope };
   });
   const context = { identityState: {}, policy: {} };
   h.c.context = async () => context;
   h.c.catalogue = async () => ({
     groups: [{ items: [item, { ...item, ref: { ...ref, resourceId: "unrelated" } }] }],
   });
-  h.c.taskAuthority = async () => ({});
+  let verified = 0;
+  h.w.verifyTaskCenterState = async (state) => {
+    assert.equal(state, centerState);
+    verified++;
+    return state;
+  };
   h.w.preparePersistentConsent = async ({ resources }) => {
     assert.equal(resources.length, 1);
     assert.equal(resources[0].ref, ref);
     return { kind: "no_change" };
   };
-  h.w.preparePersistentTask = async ({ task }) => {
+  h.w.preparePersistentTask = async ({ task, authority }) => {
     assert.equal(task, saved);
+    assert.equal(authority.authority, head);
+    assert.equal(authority.envelope, envelope);
     return { kind: "no_change" };
   };
   const effects = [];
@@ -760,7 +919,13 @@ test("task setup checks the exact saved version and recovers only its own pendin
     assert.ok(catalogue);
     effects.push("selected resource");
   };
-  const options = { beforePublish: async () => effects.push("assignment") };
+  const options = {
+    state: centerState,
+    beforePublish: async (_packet, _context, actualHead) => {
+      assert.equal(actualHead, head);
+      effects.push("assignment");
+    },
+  };
   h.w.pending = { ...packet, context: { objectType: "task", taskId: "unrelated" } };
   await assert.rejects(
     h.c.approveTask(connection, metadata, options),
@@ -770,7 +935,29 @@ test("task setup checks the exact saved version and recovers only its own pendin
   h.w.pending = { ...packet, context: { objectType: "resource", ...binding } };
   await h.c.approveTask(connection, metadata, options);
   assert.deepEqual(effects, [h.w.pending, "assignment", "selected resource"]);
-  assert.equal(taskReads, 2);
+  assert.deepEqual(reads, [
+    "/api/v2/tasks/task_A",
+    "/api/v2/tasks/task_A",
+    "/api/v2/persistent-content/vault_A/connections/connection_A/operations/pub_muse",
+  ]);
+  assert.equal(verified, 1);
+  reads.length = 0;
+  h.w.pending = {
+    ...packet,
+    context: {
+      objectType: "task",
+      taskId: metadata.taskId,
+      taskVersion: metadata.taskVersion,
+      ownerTaskFingerprint: metadata.envelopeFingerprint,
+    },
+  };
+  await h.c.approveTask(connection, metadata, options);
+  assert.deepEqual(reads, [
+    "/api/v2/tasks/task_A",
+    "/api/v3/task-center/vault_A/tasks/task_A",
+    "/api/v2/persistent-content/vault_A/connections/connection_A/operations/pub_muse",
+  ]);
+  assert.equal(verified, 2);
 });
 
 function savedHoldingsHarness() {

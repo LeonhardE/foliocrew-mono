@@ -46,6 +46,15 @@ runtime tests before publishing the branded default. Once branded
 connections exist, use a compatible revision for rollback and keep their
 brand routing and key valid.
 
+The branded authorization request and code exchange require an explicit MCP
+resource. During refresh, a client that lost its discovery metadata can omit
+`resource`. The server selects only the single branded resource already
+bound to that refresh token and accepts only the original `runtime:connect`
+scope. When supplied, `resource` must match exactly. The native token endpoint logs a rejected request’s
+issuer (branded or primary), its OAuth error category and whether it included a
+resource. Each field uses a fixed set of values. [RFC 8707 §2.2](https://www.rfc-editor.org/rfc/rfc8707#section-2.2)
+and [RFC 6749 §6](https://www.rfc-editor.org/rfc/rfc6749#section-6).
+
 ## First pairing
 
 Only explicit user connection or reauthorization creates a ten-minute setup. The
@@ -92,3 +101,31 @@ managed execution; Owner history and disconnect remain available. Malformed list
 fail closed. Installations that omit this optional restriction retain their prior
 admission behavior. The list grants no resource consent and bypasses no Root,
 lease, scope, freshness or revocation checks. No new cloud resource is required.
+
+### Expired OAuth data
+
+The Hub retention worker inspects both native and foreground OAuth stores. It clears expired
+authorization attempts, unused one-time codes and credentials after their final use. The
+same job leaves current connections, authorization generations and reports accessible.
+
+A spent code or rotated refresh token can still detect replay against its live credential
+family. Until that family expires, the worker retains the lookup hash, protocol bindings
+and revocation state needed by the original flow. Rotating a native refresh token can
+extend this window. The stored deadline on a compacted record is its next cleanup date.
+The protocol always rejects it for data access.
+
+Native OAuth also lets an expired token disconnect the same enrolled agent. If that
+connection can still be revoked, the worker retains minimal revocation references even
+after the transport expires. After the family's deadline, disconnecting the connection
+or replacing its authorization generation releases those references on the next run.
+Verified account erasure includes these references at any time. The worker reports
+aggregate task and source counts. For OAuth it reports only `ok` or `review_required`.
+Unexpected results or storage errors produce a fixed review status and a nonzero exit.
+
+## ChatGPT Work task notifications
+
+Work asks the owner to confirm one subscription to `foliocrew.task_due` during initial connection. The account transport verifies the Work callback with a signed challenge. The subscription belongs to that authorization and vault. Expiry, unsubscribe and disconnect stop delivery. The service advertises events only to a registered ChatGPT client when delivery is enabled.
+
+The owner creates the manual request or signs a schedule in Foliocrew. The dispatch worker reads due entries and sends the original task and trigger identifiers to the verified callback. Retried deliveries use the same event ID. The private executor still needs its valid task assignment and execution key to read authorized inputs, run the task and submit an encrypted report. The report receipt establishes completion.
+
+Enable `HUB_CHATGPT_WORK_EVENTS_ENABLED=1` together with the authenticated minute schedule. Set `HUB_WORK_CALLBACK_KEY` from Secret Manager to a base64-encoded 32-byte key for callback credentials. The scheduler calls `POST /internal/v2/chatgpt-work/dispatch` with its own Google ID token. The audience is the full dispatch URI and the service verifies the configured numeric subject and email. Each tick finds due entries in an indexed query. The browser can close as soon as it receives the saved request.

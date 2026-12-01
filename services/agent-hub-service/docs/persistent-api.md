@@ -183,6 +183,10 @@ remain disabled by default. This does not enable execution or extend legacy OAut
 receipt atomically. `.../operations/{operation}` retrieves that original receipt.
 `/{vault}/tasks/{task}/authority` returns the current task authority for owner CAS.
 Unknown outcomes must reuse the same operation and carrier; never reseal on retry.
+Owners independently publishing an unchanged resource can use the sibling
+`.../resource-publications` route. An existing matching operation returns the original
+signed carrier for verification. A different source, permission, recipient identity or
+content fingerprint conflicts. Historical receipts do not confer current access.
 
 Task authority has one owner/vault/task slot across all Agents. The exact current
 task version, active status, execution epoch, source bindings and owner ciphertext
@@ -242,6 +246,14 @@ returning one exact frozen publication. Normal source version advances do not
 rewrite old input or invalidate an otherwise still-authorized in-flight Run.
 Unpublished newer source versions block a new Run until the owner client publishes
 the corresponding approved encrypted copy.
+
+Isolated QA deployments can set `HUB_LOG_RUN_CHECKPOINTS=1` to trace overlapping
+runs. Successful begin, run receipt, input, report submission and result receipt
+requests emit the step and a tag derived from the verified run manifest. To match
+a tag against a test receipt, SHA-256 hash the ASCII manifest fingerprint and take
+the first 20 hex characters. Each run has its own tag, including runs on the same
+task. Client-side work between requests remains visible only to the executor.
+The flag defaults to off.
 
 Every Run is limited to two hours and allocation to 20 per connection/minute and
 200 per owner/day. Original-operation replay does not consume another quota slot.
@@ -635,30 +647,82 @@ their wire formats. Read the provider's native history for actual dispatch and
 start times. A schedule-shaped identifier without a verified occurrence remains
 unknown. Manual intent attribution continues to use the verified Owner intent.
 
-### Task trash and request-driven retention
+### Task trash and permanent erasure
 
-Signed `trash`, `restore` and `purge` commands use the same Owner endpoint. Trash
-atomically increments the lifecycle epoch and hides all actors' results from both
-ordinary and historical Owner entry points. Existing Begin/input/result writes
-fail closed; legacy foreground writers cannot resume after a restore. Restore
-within 30 days recovers Owner history only, requiring fresh assignment approval.
-A paused or archived legacy task may initialize signed rules solely to enter this
-lifecycle; its business task status stays inactive, with no assignments or execution.
-The explicit purge control is allowed only after that retention deadline.
+Signed `trash`, `restore` and `purge` commands use the Owner endpoint. Trash advances
+the lifecycle epoch, hides the task and its results, and rejects stale writes. The
+Owner can restore a task for 30 days. Restoring requires fresh assignment approval.
+An Owner-confirmed purge or elapsed restore deadline makes the task eligible for
+physical erasure. The shared signed-command contract governs immediate purge.
 
-`POST /{vault}/trash/query` accepts `{contractVersion,cursor}`. Start with a null
-cursor and advance using the nullable `nextCursor`. Each page contains at most one
-task and its encrypted original until expiry.
-`POST /{vault}/tasks/{task}/maintenance` with `{contractVersion}` processes at most
-four Owner-scoped documents in one cleanup phase, in the current request. It can
-be safely repeated; no background response thread, worker or scheduler is created.
-The optional Web Trash view is the maintenance trigger. Thirty days is the restore
-deadline, **not a promise of precise physical cleanup at that instant**. Copies
-are retired as authenticated maintenance runs. Shared resource publications and
-public certificates are retained. Legacy uncommitted copies without a provable
-task association produce `reviewRequired:true` rather than a false completion.
-Minimal task/receipt tombstones remain to prevent ID and request resurrection.
-All maintenance is local-test only until separately authorized for real data.
+`POST /{vault}/trash/query` accepts `{contractVersion,cursor}`. Each page contains at
+most one task with its original encrypted body until expiry. A cursor still advances
+if the previous entry has since been erased. Authorized maintenance at
+`POST /{vault}/tasks/{task}/maintenance` takes `{contractVersion}` and advances a
+bounded transaction. The `complete` flag represents physical cleanup. Protected
+references that cannot be attributed return `reviewRequired`.
+
+The worker can run without an open browser. Set `AGENT_HUB_STORE_BACKEND=firestore`,
+`FIREBASE_PROJECT_ID` and the named `FIRESTORE_DATABASE`. Run
+`python -m app.task_retention_worker` for a count or add `--apply` to process
+Owner-confirmed purges, expired trash, and producer-confirmed deleted sources.
+Each transaction rechecks eligibility. An interrupted job resumes from database
+progress. The worker removes the task body, versions, results, receipts, task grants
+and proven copies, including foreground and persistent run inputs. A one-way key
+rejects admission of the original signed task creation after erasure. Its empty
+body retains no task details. Account erasure also removes this key. An ambiguous
+legacy association remains under review. Source snapshots used by several tasks
+follow the source's lifecycle. Independently authored reports follow the task's lifecycle.
+
+When the producer marks a source incarnation deleted, Hub rejects new and replayed
+source authority and name reads. The worker removes its encrypted display names,
+historical rename operations, persistent source publications, foreground preparation and
+run input ciphertexts. The source is removed from the vault's ten available slots.
+A cumulative count preserves the original monotonic version without recording the removed
+sources. An acknowledged source invalidation still fences the original incarnation until
+account erasure. Deploy the User migration reader that supports optional `retiredSourceCount`
+before enabling Hub source erasure or the new source writer. Old baselines omit this field
+and retain their original signed bytes. During an outstanding authority migration the worker
+defers deletion until the frozen baseline is released. Deploy this Hub terminal-fence receiver
+before enabling the Portfolio sender. For transferred accounts, Portfolio confirms the mutation
+at User, then delivers the same deletion to Hub. Missing intermediate local epochs are allowed
+only on a terminal notification for a confirmed transfer. Hub returns the terminal ACK after erasing the matching ciphertext and source slot. Each delivery advances at most eight pages. A partial delivery leaves Portfolio pending and resumes on the next delivery or maintenance run. An exact retry after completion returns the original Hub ACK.
+The current User source mutation API requires a transferred authority. A future User-only
+enrollment needs an independently verified authority path before enabling this dual delivery.
+
+For deletions recorded at User before dual delivery, supply one verified Firebase UID on
+standard input to `python -m app.repair_retired_sources --project PROJECT --database agent-hub`.
+Select the configured Hub project via `FIREBASE_PROJECT_ID` and `FIRESTORE_DATABASE=agent-hub`.
+The restricted operator needs read access to `user-data` and write access only to `agent-hub`
+for apply. It verifies the original Root-signed transfer, User's immutable receipt and the exact
+deleted incarnation's current fence. By default it counts matched receipts. Add `--apply` to
+retire verified copies and read their cleanup progress. Conflicting or unproven receipts require
+review, including a resource ID now serving another incarnation. An absent source alone cannot
+authorize deletion. Repeated execution is safe.
+
+### Account erasure
+
+Use the restricted operator `python -m app.erase_account --project PROJECT --database
+agent-hub`. Supply the verified Firebase UID on standard input. The default command
+counts matching documents. The operator emits aggregate counts and the time when an
+active write hold may be released. Begin live erasure with `--hold-writes`, which verifies the
+disabled identity and reads back the owner-scoped write hold. Stop and erase upstream writers
+and outboxes while it is in force. The lock survives the drain deadline until the final
+`--apply` verifies a clean inventory and releases it. `--apply` verifies the Firebase account is
+disabled, freezes writes from Owner and Agent credentials for that account, and
+checks every supported collection and document ownership before removal. Deploy
+the writer guard to every Hub revision and worker before enabling this operator.
+Sparse new documents have a separate ownership index. Known older keys are
+reconstructed from their original, owner-bound relationships. An unrecognized
+collection, nested descendant or row whose ownership cannot be established blocks
+completion and requires review. Requests already in flight have a 65-minute drain
+window. The operator removes its own temporary hold after that time and a fresh
+empty inventory. Other accounts' ordinary scoped writes can continue.
+
+The release process must also cover every other service database, controlled
+backup, staging export and applicable log sink. The Hub command reports its
+single database. A verified quarantined restoration can run the same scrub via
+the repository recovery operator before any workload can read or write it.
 
 ### Manual request pickup (client 1.2.0)
 
@@ -726,3 +790,11 @@ other-provider, revoked noncurrent and foreign-vault identities are not expanded
 The existing validators, blockers and retained selections still determine the
 response. Missing/duplicate responses and retry-time changes fail closed. This
 read-only snapshot view never enters cutover/disconnect command transactions.
+
+### Isolated connector subscription trial
+
+The optional interoperability check uses only `/mcp/v3?trial=resource-subscriptions` behind the signed brand ingress. It accepts a single short-lived random API key and exposes one synthetic signal. The key grants no OAuth, account, task, execution or report access. Configure its SHA-256 hex digest in `HUB_SUBSCRIPTION_TRIAL_SHA256` and UNIX timestamps in `HUB_SUBSCRIPTION_TRIAL_START`, `HUB_SUBSCRIPTION_TRIAL_SIGNAL`, and `HUB_SUBSCRIPTION_TRIAL_END`. The signal must fall inside a window of at most one hour. Configure the active window before starting a revision. Supply the raw key only in the test connector's native bearer/API-key field.
+
+A 2025 client can explicitly subscribe to `foliocrew-test://subscription/signal` and open the GET event stream. The trial uses the single authenticated fixture principal across stateless HTTP requests. A fixed row in `hub_subscription_trials` lets an event stream on a different replica observe the subscription at signal time. Unsubscribing or DELETE on the exact trial URL removes that trial's synthetic row. A 2026 client can use `subscriptions/listen` with the same resource. Each participating replica publishes the same predetermined update at the configured instant. Resource content changes from `waiting` to `signal-1`. Each individual stream closes cleanly within 45 seconds of opening, before the 60-second Hub proxy timeout; a client waiting longer can reopen it. The credential and any remaining stream expire at the end of the window. At completion remove the synthetic subscription and the trial configuration from the service.
+
+The trial log records fixed protocol method names, version choices, accepted subscriptions, sent signals and stream closures. Merely opening an event stream or discovering tools establishes no subscription. Setting `HUB_SUBSCRIPTION_TRIAL_OBSERVE_SHA256` to one test connection's digest also records that connection's authenticated ordinary MCP methods and handshake versions during the window. The observation does not alter its grants or capabilities. A host-originated read after delivery and a later signed task report are independently verifiable events.

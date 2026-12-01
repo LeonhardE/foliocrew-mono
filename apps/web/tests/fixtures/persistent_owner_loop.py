@@ -412,6 +412,14 @@ try:
         retry["operationId"] == packet["operationId"]
         and retry["fingerprint"] != packet["fingerprint"]
     )
+    dtos.append(
+        (
+            f"/api/v2/persistent-content/{f.vault}/connections/{sc.connection}/resource-publications",
+            "POST",
+            original,
+            packet["operationId"],
+        )
+    )
     owner("publicationReceipt", {"packet": retry, "receipt": original})
     assert owner("transferredPublicationReceipt", {"packet": retry, "receipt": original}) == {
         "operationId": packet["operationId"]

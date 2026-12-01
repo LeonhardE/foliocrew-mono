@@ -11,6 +11,7 @@ import type {
   TaskMetadata,
 } from "@/lib/encrypted-types";
 import type { readTaskDetail, TaskDetailRead } from "@/lib/task-detail-read";
+import { TASK_OVERVIEW_TIMEOUT_MS } from "@/lib/task-overview-request";
 import { TaskOverviewRead } from "@/lib/task-overview";
 import { DisplayLru, hasFreshWorkspaceDisplay, untilSignal } from "@/lib/workspace-cache";
 import { defaultTask, legacyTaskInputPolicy, reviewTask, type TaskPreview } from "@/lib/task-forms";
@@ -30,7 +31,6 @@ import {
 } from "@/lib/task-types";
 
 export type SelectedTaskDetail = {
-  id: symbol;
   metadata: TaskMetadata;
   scope: string;
   vaultVersion: number;
@@ -50,6 +50,7 @@ type PendingSummary = {
   expectedVersion: number;
 };
 type Context = { signal: AbortSignal; assert: () => void };
+const TASK_LIST_TIMEOUT_MS = 15_000;
 type ReadRegion = "tasks" | "catalogue";
 type Editor = {
   scope: string;
@@ -123,12 +124,14 @@ export function useTasks(
     catalogueOnDemand = false,
     catalogueRequested = false,
     overview: overviewEnabled = false,
+    preferredTaskId,
     readDetail,
   }: {
     active: boolean;
     catalogueOnDemand?: boolean;
     catalogueRequested?: boolean;
     overview?: boolean;
+    preferredTaskId?: string;
     readDetail?: typeof readTaskDetail;
   },
 ) {
@@ -179,7 +182,10 @@ export function useTasks(
   );
   const inlinePackets = useRef(new Map<string, any>());
   const selectedDetail = useRef<SelectedTaskDetail | null>(null);
+  const linkedFallback = useRef<AbortController | null>(null);
   const clearSelectedDetail = useCallback(() => {
+    linkedFallback.current?.abort();
+    linkedFallback.current = null;
     selectedDetail.current?.cancel();
     selectedDetail.current = null;
   }, []);
@@ -190,6 +196,7 @@ export function useTasks(
     vault: workspace.vault?.vaultId ?? null,
     active,
     visible,
+    preferredTaskId,
     known: () => {
       const seen = new Set<string>();
       const current = stateRef.current.items.flatMap((item) => {
@@ -259,12 +266,20 @@ export function useTasks(
     async <T>(
       privateRead: boolean,
       action: (context: Context) => Promise<T>,
-      region?: ReadRegion,
-      retainNavigation = false,
+      {
+        region,
+        retainNavigation = false,
+        timeoutMs = 60_000,
+        controller = new AbortController(),
+      }: {
+        region?: ReadRegion;
+        retainNavigation?: boolean;
+        timeoutMs?: number;
+        controller?: AbortController;
+      } = {},
     ): Promise<T> => {
       const start = live.current,
-        epoch = generation.current,
-        controller = new AbortController();
+        epoch = generation.current;
       if (region) {
         readJobs.current[region]?.abort();
         readJobs.current[region] = controller;
@@ -272,13 +287,10 @@ export function useTasks(
       jobs.current.add(controller);
       if (retainNavigation) navigationDrafts.current.add(controller);
       let timedOut = false;
-      const timeout = window.setTimeout(
-        () => {
-          timedOut = true;
-          controller.abort();
-        },
-        region ? 11_500 : 60_000,
-      );
+      const timeout = window.setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, timeoutMs);
       const assert = () => {
         const now = live.current;
         if (
@@ -504,6 +516,7 @@ export function useTasks(
       if (!force && fresh?.scope === readScope && freshRead(fresh.at)) return;
       // A new metadata read owns name backfill until its validated receipt commits.
       if (region === "tasks") delete freshReads.current.tasks;
+      const withOverview = region === "tasks" && !force && overviewEnabled;
       const serial = ++readSerial.current[region];
       const loading = region === "tasks" ? "loading" : "catalogueLoading";
       const failure = region === "tasks" ? "listError" : "catalogueError";
@@ -523,10 +536,9 @@ export function useTasks(
               overview.current!.invalidate(false);
               inlinePackets.current.clear();
             }
-            const snapshot =
-              region === "tasks" && !force && overviewEnabled
-                ? await overview.current!.acquireWithFallback(context.signal)
-                : null;
+            const snapshot = withOverview
+              ? await overview.current!.acquireWithFallback(context.signal)
+              : null;
             const body =
               snapshot?.data.tasks ??
               (await api(
@@ -563,7 +575,14 @@ export function useTasks(
               previous.owner === owner ? { ...previous, ...data } : previous,
             );
           },
-          region,
+          {
+            region,
+            // A real overview 503 can still be followed by the original list read.
+            timeoutMs:
+              region === "tasks"
+                ? TASK_LIST_TIMEOUT_MS + (withOverview ? TASK_OVERVIEW_TIMEOUT_MS : 0)
+                : 11_500,
+          },
         );
       } catch (error) {
         if (
@@ -636,8 +655,7 @@ export function useTasks(
               notice: "draft_saved",
             }));
           },
-          undefined,
-          true,
+          { retainNavigation: true },
         );
       }
     } catch (error) {
@@ -788,7 +806,7 @@ export function useTasks(
   }, [editable, updatePrivate]);
 
   const openTask = useCallback(
-    async (taskId: string, version?: number) => {
+    async (taskId: string, version?: number, fromLink = false) => {
       if (
         !owner ||
         live.current.owner !== owner ||
@@ -806,7 +824,10 @@ export function useTasks(
         return;
       }
       const serial = ++selection.current;
-      const listItem = stateRef.current.items.find((item) => item.taskId === taskId);
+      const listItem =
+        !fromLink || freshReads.current.tasks?.scope === `${owner}:${scope}`
+          ? stateRef.current.items.find((item) => item.taskId === taskId)
+          : undefined;
       const vaultVersion = live.current.workspace.vault?.version;
       const rootKeyId = live.current.workspace.vault?.rootKeyId;
       const key = JSON.stringify([scope, rootKeyId, vaultVersion, taskId]);
@@ -821,8 +842,17 @@ export function useTasks(
           : undefined;
       const cached = age < 30_000 ? matchingRead : undefined;
       clearSelectedDetail();
-      const listedHead = version === undefined ? listItem : undefined;
-      const knownPacket = !cached && listedHead && overview.current!.currentTaskPacket(listedHead);
+      const linkedOverview =
+        fromLink && version === undefined && overview.current!.prefersTask(taskId);
+      const listedHead = version === undefined && !linkedOverview ? listItem : undefined;
+      const packetHead =
+        listedHead ??
+        (fromLink && version === undefined
+          ? overview.current!.receipt?.data.tasks.items.find(
+              (item: TaskMetadata) => item.taskId === taskId,
+            )
+          : undefined);
+      const knownPacket = !cached && packetHead && overview.current!.currentTaskPacket(packetHead);
       const localPacket = knownPacket ? knownPacket.packet : matchingRead?.packet;
       let detail: SelectedTaskDetail | null = null;
       let verifiedReceiptAt: number | undefined;
@@ -840,7 +870,6 @@ export function useTasks(
           live.current.workspace.vault?.rootKeyId === rootKeyId &&
           live.current.workspace.vault?.version === vaultVersion;
         detail = {
-          id: Symbol(),
           metadata: listedHead,
           scope,
           vaultVersion,
@@ -859,7 +888,14 @@ export function useTasks(
                 timedOut = true;
                 controller.abort();
               }, 14000);
-              pending = readDetail(
+              // User vaults have their own signed authority endpoint. Start that independent
+              // display verification alongside the Hub read instead of after it.
+              const authorityStartedAt = Date.now();
+              const userVault =
+                !cached && auth.ownerCapabilities?.userVault
+                  ? live.current.workspace.refreshVault(controller.signal)
+                  : undefined;
+              const result = readDetail(
                 (path, options) => auth.requestPrivate("agent-hub", path, owner, options),
                 listedHead.vaultId,
                 taskId,
@@ -867,8 +903,9 @@ export function useTasks(
                 true,
                 controller.signal,
                 !cached,
-              )
-                .then(async (value) => {
+              );
+              pending = Promise.all([result, userVault])
+                .then(async ([value, userAuthority]) => {
                   const receivedAt = Date.now();
                   if (!current()) throw new TaskError("cancelled");
                   if (
@@ -883,13 +920,15 @@ export function useTasks(
                     if (!sameTaskMetadata(value.taskMetadata, listedHead))
                       throw new TaskError("version_conflict");
                     const bundledVault = value.vaultResponse;
-                    const verified = await live.current.workspace.refreshVault(
-                      controller.signal,
-                      false,
-                      bundledVault.status === "ready"
-                        ? async () => Response.json(bundledVault.data)
-                        : undefined,
-                    );
+                    const verified =
+                      userAuthority ??
+                      (await live.current.workspace.refreshVault(
+                        controller.signal,
+                        false,
+                        bundledVault.status === "ready"
+                          ? async () => Response.json(bundledVault.data)
+                          : undefined,
+                      ));
                     if (!current()) throw new TaskError("cancelled");
                     if (
                       verified.vaultId !== listedHead.vaultId ||
@@ -897,7 +936,8 @@ export function useTasks(
                       verified.rootKeyId !== rootKeyId
                     )
                       throw new TaskError("version_conflict");
-                    if (bundledVault.status === "ready") verifiedReceiptAt = receivedAt;
+                    if (bundledVault.status === "ready")
+                      verifiedReceiptAt = userAuthority ? authorityStartedAt : receivedAt;
                   }
                   return value;
                 })
@@ -929,9 +969,9 @@ export function useTasks(
             ({ packet, form } = structuredClone(cached));
             head = packet;
           } else {
-            const readHead = async () =>
+            const readHead = async (readContext = context) =>
               encryptedTask(
-                await api(`/api/v2/tasks/${taskId}`, context, { retryAdmission: true }),
+                await api(`/api/v2/tasks/${taskId}`, readContext, { retryAdmission: true }),
               );
             if (detail) {
               const combined = await detail.read();
@@ -955,16 +995,44 @@ export function useTasks(
               if (!sameTaskMetadata(head.metadata, detail.metadata))
                 throw new TaskError("version_conflict");
             } else {
-              const [verifiedVault, fetched] = await Promise.all([
-                live.current.workspace.refreshVault(context.signal),
-                knownPacket ? null : readHead(),
+              const readPacket = async () => {
+                if (knownPacket) return knownPacket;
+                if (!linkedOverview) return { packet: await readHead(), at: undefined };
+                return overview.current!.linkedTaskPacket(taskId, context.signal, async () => {
+                  context.assert();
+                  if (serial !== selection.current) throw new TaskError("cancelled");
+                  // Let a late fallback finish if the list wins, but revoke it on a real
+                  // navigation, owner, vault, or visibility change.
+                  const controller = new AbortController();
+                  linkedFallback.current = controller;
+                  try {
+                    return await operation(true, readHead, { controller, timeoutMs: 14_000 });
+                  } finally {
+                    if (linkedFallback.current === controller) linkedFallback.current = null;
+                  }
+                });
+              };
+              const [verifiedVault, carrier] = await Promise.all([
+                live.current.workspace.refreshVault(
+                  context.signal,
+                  false,
+                  undefined,
+                  fromLink && version === undefined,
+                ),
+                readPacket(),
               ]);
-              const included =
-                !fetched && listedHead && vaultVersion === verifiedVault.version
-                  ? overview.current!.currentTaskPacket(listedHead)
-                  : null;
-              inlineAt = included?.at;
-              head = fetched ?? included?.packet ?? (await readHead());
+              context.assert();
+              if (serial !== selection.current) throw new TaskError("cancelled");
+              if (carrier.at === undefined) {
+                head = carrier.packet;
+              } else {
+                const included =
+                  vaultVersion === verifiedVault.version && rootKeyId === verifiedVault.rootKeyId
+                    ? overview.current!.currentTaskPacket(carrier.packet.metadata)
+                    : null;
+                inlineAt = included?.at;
+                head = included?.packet ?? (await readHead());
+              }
             }
             context.assert();
             packet =
@@ -1030,6 +1098,7 @@ export function useTasks(
     },
     [
       api,
+      auth.ownerCapabilities?.userVault,
       auth.requestPrivate,
       clearSelectedDetail,
       fail,
@@ -1039,6 +1108,11 @@ export function useTasks(
       scope,
       updatePrivate,
     ],
+  );
+
+  const openLinkedTask = useCallback(
+    (taskId: string) => openTask(taskId, undefined, true),
+    [openTask],
   );
 
   const restoreDraft = useCallback(
@@ -2033,6 +2107,7 @@ export function useTasks(
     reloadCatalogue,
     startNew,
     openTask,
+    openLinkedTask,
     setForm,
     setBindings,
     review,
