@@ -92,8 +92,9 @@ run "hub_inputs_are_explicit_portable_and_bounded" {
       output.database_resource_name == "projects/example-project-1234/databases/agent-hub" &&
       output.service.name == "agent-hub-api" &&
       output.creation_configuration.min_instances == 0 &&
-      output.creation_configuration.max_instances == 1 &&
-      output.creation_configuration.concurrency == 8 &&
+      output.creation_configuration.max_instances == 2 &&
+      output.creation_configuration.concurrency == 20 &&
+      output.creation_configuration.memory == "512Mi" &&
       output.creation_configuration.timeout_seconds == 60 &&
       output.creation_configuration.environment.FIREBASE_PROJECT_ID == var.deployment.project_id &&
       output.creation_configuration.environment.AGENT_HUB_STORE_BACKEND == "firestore" &&
@@ -277,7 +278,7 @@ run "personal_mode_is_closed_and_scale_to_zero_by_default" {
       !contains(keys(output.creation_configuration.environment), "HUB_AGENT_OWNED_ADMITTED_USERS_ENABLED") &&
       output.creation_configuration.environment.HUB_AGENT_OWNER_URL == "" &&
       alltrue([for name, value in output.creation_configuration.environment : value == "0" if startswith(name, "HUB_PERSISTENT_")]) &&
-      output.creation_configuration.min_instances == 0 && output.creation_configuration.max_instances == 1 &&
+      output.creation_configuration.min_instances == 0 && output.creation_configuration.max_instances == 2 &&
       !contains(keys(output.creation_configuration.environment), "HUB_PERSISTENT_RUNTIME_ENABLED") &&
       !contains(keys(output.creation_configuration.environment), "HUB_PERSISTENT_IDENTITY_RECOVERY_ENABLED")
     )
@@ -311,7 +312,8 @@ run "explicit_personal_mode_uses_existing_hub_and_preregistered_providers" {
       alltrue([for name, value in output.creation_configuration.environment : value == "1" if startswith(name, "HUB_PERSISTENT_")]) &&
       jsondecode(output.creation_configuration.environment.HUB_OAUTH_CLIENTS_JSON)[1].provider == "chatgpt" &&
       output.creation_configuration.environment.HUB_ENCRYPTED_ADAPTER_ENABLED == "0" &&
-      output.creation_configuration.min_instances == 0 && output.creation_configuration.max_instances == 1
+      output.creation_configuration.min_instances == 0 && output.creation_configuration.max_instances == 2 &&
+      output.creation_configuration.concurrency == 20 && output.creation_configuration.memory == "512Mi"
     )
     error_message = "Both providers share only existing Hub resources, with no implicit old adapter, new service or minimum-instance increase."
   }
