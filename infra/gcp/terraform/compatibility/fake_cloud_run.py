@@ -95,6 +95,7 @@ class FakeCloudRun(AbstractContextManager):
                     "annotations",
                     "labels",
                     "ingress",
+                    "scaling",
                 ):
                     continue
                 if key in body:

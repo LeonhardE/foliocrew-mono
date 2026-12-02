@@ -38,7 +38,10 @@ class ConfigAPI:
             if self.updates and self.post_patch_reads:
                 return copy.deepcopy(self.post_patch_reads.pop(0))
             return copy.deepcopy(self.service)
-        if method != "PATCH" or resource != RESOURCE + "?updateMask=template,ingress,annotations":
+        if method != "PATCH" or resource not in (
+            RESOURCE + "?updateMask=template,ingress,annotations",
+            RESOURCE + "?updateMask=template,ingress,annotations,scaling",
+        ):
             raise AssertionError("Unexpected configuration request")
         self.updates.append(copy.deepcopy(body))
         if self.conflict:
@@ -47,9 +50,10 @@ class ConfigAPI:
             raise HTTPError(resource, 412, "etag conflict", {}, None)
         if body["etag"] != self.service["etag"]:
             raise AssertionError("Unconditional configuration write")
-        self.service.update(
-            {key: copy.deepcopy(body[key]) for key in ("template", "ingress", "annotations")}
-        )
+        updated_keys = ["template", "ingress", "annotations"]
+        if "updateMask=template,ingress,annotations,scaling" in resource:
+            updated_keys.append("scaling")
+        self.service.update({key: copy.deepcopy(body[key]) for key in updated_keys})
         self.service["generation"] = str(int(self.service["generation"]) + 1)
         self.service["etag"] += "-next"
         ready(self.service)
@@ -223,6 +227,39 @@ class ConfigurationTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Unexpected"):
             self.apply(api, {**config.configuration(api.service), "image": "unreviewed"})
         self.assertEqual(api.updates, [])
+
+    def test_optional_service_max_instances_and_startup_probe_are_reconciled(self):
+        api = ConfigAPI()
+        api.service["scaling"] = {"maxInstanceCount": 1}
+        api.service["template"]["containers"][0]["startupProbe"] = {"tcpSocket": {"port": 8080}}
+        desired = {
+            **config.configuration(api.service),
+            "service_max_instances": 2,
+            "startup_probe_path": "/health",
+        }
+        after = self.apply(api, desired)
+        self.assertEqual(len(api.updates), 1)
+        self.assertEqual(after["scaling"], {"maxInstanceCount": 2})
+        self.assertEqual(
+            after["template"]["containers"][0]["startupProbe"],
+            {
+                "initialDelaySeconds": 0,
+                "timeoutSeconds": 5,
+                "periodSeconds": 5,
+                "failureThreshold": 12,
+                "httpGet": {"path": "/health", "port": 8080},
+            },
+        )
+        self.assertTrue(config.matches(after, desired))
+
+        # No-op when optional fields already match live state.
+        self.apply(api, desired)
+        self.assertEqual(len(api.updates), 1)
+
+        # Drift in probe timing triggers clean re-reconciliation.
+        api.service["template"]["containers"][0]["startupProbe"]["timeoutSeconds"] = 10
+        self.apply(api, desired)
+        self.assertEqual(len(api.updates), 2)
 
 
 class ReleaseConfigurationRaceTests(unittest.TestCase):
