@@ -1,10 +1,14 @@
 """Optional, daily Yahoo valuation snapshots outside the chart loading path."""
 
+import io
 import json
 import math
+import os
 import re
+import select
 import subprocess
 import sys
+import time
 from threading import Lock
 from typing import Annotated
 
@@ -34,23 +38,30 @@ METRICS_LOCK = Lock()
 METRICS_TTL_SECONDS = 86400
 WORKER_TIMEOUT_SECONDS = 15
 # Ticker.get_info() has no timeout argument. Isolate its network requests and
-# pandas imports, then terminate and reap the process on timeout. Never mutate
-# yfinance's shared session or hold the candle downloader's process-wide lock.
+# pandas imports in a persistent worker subprocess, and terminate/reap on timeout.
+# Never mutate yfinance's shared session or hold the candle downloader's process lock.
 INFO_WORKER = """
 import contextlib
 import io
 import json
 import sys
 
-try:
-    with contextlib.redirect_stdout(io.StringIO()):
-        import yfinance as yf
-        info = yf.Ticker(sys.argv[1]).get_info()
-    keys = ("symbol", "quoteType", "currency", "trailingPE", "marketCap")
-    result = {key: info.get(key) for key in keys}
-except Exception as error:
-    result = {"error": True, "rateLimited": "ratelimit" in type(error).__name__.lower()}
-print(json.dumps(result))
+with contextlib.redirect_stdout(io.StringIO()):
+    import yfinance as yf
+
+keys = ("symbol", "quoteType", "currency", "trailingPE", "marketCap")
+for raw_symbol in sys.stdin:
+    symbol = raw_symbol.strip()
+    if not symbol:
+        continue
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            info = yf.Ticker(symbol).get_info()
+        result = {key: info.get(key) for key in keys}
+    except Exception as error:
+        result = {"error": True, "rateLimited": "ratelimit" in type(error).__name__.lower()}
+    sys.stdout.write(json.dumps(result) + "\\n")
+    sys.stdout.flush()
 """
 
 
@@ -63,31 +74,118 @@ def positive_number(value):
         return None
 
 
+def _read_worker_line(stdout, *, timeout_seconds: float) -> bytes:
+    try:
+        fd = stdout.fileno()
+    except (AttributeError, OSError, ValueError, io.UnsupportedOperation):
+        raw = stdout.readline()
+        return raw.encode("utf-8") if isinstance(raw, str) else raw
+    deadline = time.monotonic() + timeout_seconds
+    buffer = bytearray()
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(cmd="metrics-worker", timeout=timeout_seconds)
+        readable, _, _ = select.select([fd], [], [], remaining)
+        if not readable:
+            raise subprocess.TimeoutExpired(cmd="metrics-worker", timeout=timeout_seconds)
+        chunk = os.read(fd, 4096)
+        if not chunk:
+            raise UpstreamError
+        buffer.extend(chunk)
+        newline = buffer.find(b"\n")
+        if newline != -1:
+            if newline + 1 < len(buffer):
+                raise UpstreamError
+            return bytes(buffer[:newline])
+
+
 class YahooMetricsProvider:
-    def fetch(self, instrument: Instrument):
+    def __init__(self):
+        self._lock = Lock()
+        self._process: subprocess.Popen[bytes] | None = None
+
+    def _reap_locked(self) -> None:
+        process = self._process
+        self._process = None
+        if process is None:
+            return
+        for stream in (process.stdin, process.stdout):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+        if process.poll() is None:
+            try:
+                process.kill()
+            except OSError:
+                pass
         try:
-            worker = subprocess.run(
-                [sys.executable, "-c", INFO_WORKER, instrument.yahoo_symbol],
-                capture_output=True,
-                text=True,
-                check=True,
-                timeout=WORKER_TIMEOUT_SECONDS,
+            process.wait()
+        except OSError:
+            pass
+
+    def _ensure_worker_locked(self) -> subprocess.Popen[bytes]:
+        if self._process is not None and self._process.poll() is not None:
+            self._reap_locked()
+        if self._process is None:
+            self._process = subprocess.Popen(
+                [sys.executable, "-u", "-c", INFO_WORKER],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                bufsize=0,
             )
-            result = json.loads(worker.stdout)
-            if not isinstance(result, dict):
-                raise UpstreamError
-            if result.get("error"):
-                raise UpstreamError(rate_limited=result.get("rateLimited") is True)
-            if (
-                result.get("symbol") != instrument.yahoo_symbol
-                or result.get("quoteType") != "EQUITY"
-            ):
-                raise UpstreamError
-            return result
-        except UpstreamError:
-            raise
-        except (OSError, subprocess.SubprocessError, ValueError, TypeError) as error:
-            raise UpstreamError from error
+        return self._process
+
+    def warm(self) -> bool:
+        with self._lock:
+            try:
+                self._ensure_worker_locked()
+                return True
+            except OSError:
+                self._reap_locked()
+                return False
+
+    def close(self) -> None:
+        with self._lock:
+            self._reap_locked()
+
+    def fetch(self, instrument: Instrument):
+        with self._lock:
+            try:
+                process = self._ensure_worker_locked()
+                if process.stdin is None or process.stdout is None:
+                    raise UpstreamError
+                payload = (instrument.yahoo_symbol + "\n").encode("utf-8")
+                process.stdin.write(payload)
+                process.stdin.flush()
+                raw_line = _read_worker_line(
+                    process.stdout, timeout_seconds=float(WORKER_TIMEOUT_SECONDS)
+                )
+                result = json.loads(
+                    raw_line.decode("utf-8") if isinstance(raw_line, bytes) else raw_line
+                )
+                if not isinstance(result, dict):
+                    raise UpstreamError
+                if result.get("error"):
+                    raise UpstreamError(rate_limited=result.get("rateLimited") is True)
+                if (
+                    result.get("symbol") != instrument.yahoo_symbol
+                    or result.get("quoteType") != "EQUITY"
+                ):
+                    raise UpstreamError
+                return result
+            except UpstreamError as error:
+                if error.rate_limited:
+                    raise
+                # A malformed response or protocol error resets the worker before future reuse.
+                self._reap_locked()
+                raise
+            except (OSError, subprocess.SubprocessError, ValueError, TypeError) as error:
+                self._reap_locked()
+                raise UpstreamError from error
 
 
 class StockMetricsService:
@@ -205,10 +303,21 @@ class StockMetricsService:
                 METRICS_LOCK.release()
 
 
+_DEFAULT_METRICS_PROVIDER = YahooMetricsProvider()
+
+
+def warm_metrics_worker() -> bool:
+    return _DEFAULT_METRICS_PROVIDER.warm()
+
+
+def close_metrics_worker() -> None:
+    _DEFAULT_METRICS_PROVIDER.close()
+
+
 def get_stock_metrics_service(
     market: Annotated[MarketService, Depends(get_market_service)],
 ) -> StockMetricsService:
-    return StockMetricsService(market)
+    return StockMetricsService(market, _DEFAULT_METRICS_PROVIDER)
 
 
 @router.get("/api/stocks/{symbol}/metrics", response_model=None)

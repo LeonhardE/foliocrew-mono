@@ -1,28 +1,72 @@
 """Market snapshots and signed-in refreshes without user-configuration handlers."""
 
+import asyncio
 import os
+from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 
-from fastapi import Depends, Query, Request, Response
+from fastapi import Depends, FastAPI, Query, Request, Response
 from starlette.concurrency import run_in_threadpool
 
 from folioview_shared.http import PrivateResponseHeaders, create_app
+from folioview_shared.warmup import run_startup_warmup
 
 from .cost_controls import MarketCostRoute
 from .instrument_search import router as instrument_search_router
-from .manual_quote_access import require_manual_quote_user
+from .manual_quote_access import firebase_keys, require_manual_quote_user
 from .market_data import MarketService, get_market_service
 from .search_access import install_search_access
+from .stock_metrics import close_metrics_worker, warm_metrics_worker
 from .stock_metrics import router as stock_metrics_router
 from .valuation_fx import router as valuation_fx_router
 from .valuation_http import public_request
 from .valuation_quotes import router as valuation_quotes_router
 from .yahoo_provider import HISTORY_RANGES, SYMBOL_PATTERN, canonical_symbol
 
+
+def _warm_market_cache() -> bool:
+    if os.getenv("MARKET_DATA_SOURCE", "yfinance") == "mock":
+        return False
+    backend = os.getenv("MARKET_CACHE_BACKEND", "").strip().lower()
+    if "K_SERVICE" not in os.environ and backend != "firestore":
+        return False
+    return get_market_service().cache is not None
+
+
+def _warm_firebase_keys() -> bool:
+    if not os.getenv("FIREBASE_PROJECT_ID", "").strip():
+        return False
+    firebase_keys().warm()
+    return True
+
+
+def _warm_metrics_worker() -> bool:
+    if os.getenv("MARKET_DATA_SOURCE", "yfinance") == "mock":
+        return False
+    if "K_SERVICE" not in os.environ and os.getenv("MARKET_METRICS_WORKER_WARMUP", "") != "1":
+        return False
+    return warm_metrics_worker()
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    await asyncio.to_thread(
+        run_startup_warmup,
+        lambda: _warm_market_cache(),
+        lambda: _warm_firebase_keys(),
+        lambda: _warm_metrics_worker(),
+    )
+    try:
+        yield
+    finally:
+        close_metrics_worker()
+
+
 app = create_app(
     "FolioView Market API",
     description="Anonymous cached US market snapshots, instruments, and chart data.",
     methods=("GET", "POST"),
+    lifespan=_lifespan,
 )
 app.router.route_class = MarketCostRoute
 app.add_middleware(PrivateResponseHeaders, prefixes=("/api/valuation/", "/api/stocks/refresh"))
