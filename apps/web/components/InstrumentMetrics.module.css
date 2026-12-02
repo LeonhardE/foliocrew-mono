@@ -19,15 +19,19 @@
   font-weight: 500;
   line-height: 1.5;
   margin: 3px 0 0;
-  overflow-wrap: anywhere;
+  min-height: 21px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .meta {
-  align-items: baseline;
+  align-items: center;
   display: flex;
   flex-wrap: wrap;
   gap: 5px 14px;
   justify-content: space-between;
   margin-top: 8px;
+  min-height: 22px;
 }
 .details {
   color: var(--muted);
@@ -50,6 +54,8 @@
 .status button {
   font-size: inherit;
   margin-left: 8px;
+  min-height: 0;
+  padding: 0;
 }
 @media (min-width: 1500px) {
   .values {

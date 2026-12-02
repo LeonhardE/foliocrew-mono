@@ -376,6 +376,16 @@ a {
   width: 100%;
   height: 100%;
 }
+.chart-stage > .state-message.chart-overlay {
+  position: absolute;
+  inset: 14px 12px 0;
+  height: auto;
+  width: auto;
+  z-index: 2;
+  background: color-mix(in srgb, var(--bg, #0e1420) 74%, transparent);
+  backdrop-filter: blur(2px);
+  pointer-events: none;
+}
 .state-message {
   align-items: center;
   color: #9faac0;
@@ -438,6 +448,7 @@ a {
   gap: 8px;
   font-size: 10px;
   line-height: 1.6;
+  min-height: 44px;
   padding: 16px 24px 10px;
 }
 .status-dot {

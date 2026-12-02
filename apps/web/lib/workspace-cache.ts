@@ -170,6 +170,7 @@ export class DisplayReadPool {
       this.queued.delete(controller);
     });
   }
+  constructor(private readonly maxConcurrent = 2) {}
   private active = 0;
   private waiting: Array<() => void> = [];
   private schedule(send: () => Promise<Response>, signal: AbortSignal): Promise<Response> {
@@ -216,7 +217,7 @@ export class DisplayReadPool {
       };
       signal.addEventListener("abort", abort, { once: true });
       if (signal.aborted) abort();
-      else if (this.active < 2) start();
+      else if (this.active < this.maxConcurrent) start();
       else this.waiting.push(start);
     });
   }
