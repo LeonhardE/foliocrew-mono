@@ -260,6 +260,19 @@ class DelegatedKeyCacheTests(unittest.TestCase):
         self.assertTrue(all(value == self.first for value in values))
         self.assertEqual(len(self.transport.calls), 1)
 
+    def test_warm_populates_cache_and_failure_does_not_trigger_cooldown(self):
+        cache = self.cache(TimeoutError("transient startup timeout"), jwks(self.first))
+        self.assertFalse(cache.warm())
+        # Immediate real lookup must still be allowed without waiting for cooldown.
+        self.assertEqual(cache.get_key(self.first["kid"]), self.first)
+        self.assertTrue(cache.warm())
+        self.assertEqual(len(self.transport.calls), 2)
+
+        fresh_cache = self.cache(jwks(self.first))
+        self.assertTrue(fresh_cache.warm())
+        self.assertEqual(fresh_cache.get_key(self.first["kid"]), self.first)
+        self.assertEqual(len(self.transport.calls), 1)
+
 
 class BoundedJwksFetchTests(unittest.TestCase):
     def test_public_transport_cannot_bypass_size_or_socket_timeout_caps(self):

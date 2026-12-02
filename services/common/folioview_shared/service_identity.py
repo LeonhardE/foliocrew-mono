@@ -184,6 +184,10 @@ class GoogleCallerVerifier:
         self._clock = clock
         self._clock_skew_seconds = clock_skew_seconds
 
+    def warm(self) -> bool:
+        """Best-effort pre-warm of Google public JWKS keys without altering verify semantics."""
+        return self._keys.warm()
+
     def verify(self, token: str) -> ServiceCaller:
         claims = verify_signed_jwt(token, keys=self._keys, expected_typ="JWT", require_typ=False)
         try:

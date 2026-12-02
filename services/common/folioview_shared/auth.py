@@ -73,6 +73,19 @@ def _get_firebase_app() -> firebase_admin.App:
         raise _unavailable() from error
 
 
+def warm_firebase_app() -> bool:
+    """Eagerly initialize the Firebase Admin app when configured; never fatal."""
+    if not os.getenv("FIREBASE_PROJECT_ID", "").strip():
+        return False
+    if os.getenv("FIREBASE_AUTH_EMULATOR_HOST") and "K_SERVICE" in os.environ:
+        return False
+    try:
+        _get_firebase_app()
+    except Exception:
+        return False
+    return True
+
+
 def require_google_user(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],

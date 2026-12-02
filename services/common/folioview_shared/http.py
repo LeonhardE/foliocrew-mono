@@ -7,7 +7,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.routing import APIRoute
-from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from starlette.types import ASGIApp, Lifespan, Message, Receive, Scope, Send
 
 from .timing import ProcessingTimings
 
@@ -70,8 +70,9 @@ def create_app(
     methods: Sequence[str] = ("GET",),
     description: str = "",
     private_prefixes: Sequence[str] = ("/api/",),
+    lifespan: Lifespan | None = None,
 ) -> FastAPI:
-    app = _TimedFastAPI(title=title, version="0.1.0", description=description)
+    app = _TimedFastAPI(title=title, version="0.1.0", description=description, lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[
@@ -84,6 +85,7 @@ def create_app(
         allow_credentials=False,
         allow_methods=list(methods),
         allow_headers=["*"],
+        max_age=7200,
     )
     if private:
         app.router.route_class = PrivateRoute
