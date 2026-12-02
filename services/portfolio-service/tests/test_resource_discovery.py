@@ -4,6 +4,7 @@ import copy
 import json
 from unittest.mock import patch
 
+from fastapi.testclient import TestClient
 from fixtures import OTHER_UID, SOURCE, UID, HoldingsFixture
 from google.auth.credentials import AnonymousCredentials
 from google.cloud import firestore
@@ -11,6 +12,7 @@ from test_firestore_store import MemoryRpc
 from test_resource_api import SignedPortfolioMetadataFixture
 
 from app.holdings import PortfolioService
+from app.main import _warm_delegation, _warm_store, app
 from app.resource_api import _read
 from app.store import FirestorePortfolioStore, document_path
 from folioview_shared.encrypted.constants import CONTRACT_VERSION
@@ -79,9 +81,8 @@ class SignedPortfolioDiscoveryTests(SignedPortfolioMetadataFixture):
                 for field in ("states", "projections"):
                     self.assertEqual([item["ref"] for item in value[field]["items"]], selected)
                 self.assertEqual(sum(kind == "get" for kind, _ in rpc.calls), 1)
-                self.assertTrue(
-                    all(not kw["request"]["writes"] for kind, kw in rpc.calls if kind == "commit")
-                )
+                self.assertEqual(sum(kind == "begin" for kind, _ in rpc.calls), 0)
+                self.assertEqual(sum(kind == "commit" for kind, _ in rpc.calls), 0)
                 for item in value["projections"]["items"]:
                     self.assertEqual(
                         item["snapshotId"],
@@ -218,3 +219,65 @@ class SignedPortfolioDiscoveryTests(SignedPortfolioMetadataFixture):
         with patch.object(self.service, "metadata_many", side_effect=AssertionError("storage")):
             for request, status in zip(requests, (400, 415, 413, 401), strict=True):
                 self.assert_private(request(), status)
+
+
+class PortfolioStartupWarmupTests(SignedPortfolioMetadataFixture):
+    def test_startup_lifespan_warms_dependencies_and_survives_failures(self):
+        with (
+            patch("app.main.warm_firebase_app", side_effect=RuntimeError("boom")) as firebase_warm,
+            patch("app.main._warm_store", side_effect=RuntimeError("boom")) as store_warm,
+            patch("app.main._warm_delegation", side_effect=RuntimeError("boom")) as delegation_warm,
+            TestClient(app) as client,
+        ):
+            response = client.get("/health")
+        self.assertEqual(response.status_code, 200)
+        firebase_warm.assert_called_once_with()
+        store_warm.assert_called_once_with()
+        delegation_warm.assert_called_once_with()
+
+    def test_store_and_delegation_warmup_gates(self):
+        with (
+            patch.dict("os.environ", {"PORTFOLIO_STORE_BACKEND": "sqlite"}, clear=False),
+            patch("app.main.get_store") as get_store,
+        ):
+            self.assertFalse(_warm_store())
+        get_store.assert_not_called()
+
+        with (
+            patch.dict("os.environ", {"PORTFOLIO_STORE_BACKEND": "firestore"}, clear=False),
+            patch("app.main.get_store", return_value=object()) as get_store,
+        ):
+            self.assertTrue(_warm_store())
+        get_store.assert_called_once_with()
+
+        with (
+            patch.dict("os.environ", {}, clear=True),
+            patch("app.main.get_delegation_verifier") as get_verifier,
+        ):
+            self.assertFalse(_warm_delegation())
+        get_verifier.assert_not_called()
+
+        verifier = type(
+            "Verifier",
+            (),
+            {
+                "_caller": type("Caller", (), {"warm": lambda self: True})(),
+                "_keys": type("Keys", (), {"warm": lambda self: True})(),
+            },
+        )()
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    "PORTFOLIO_SERVICE_AUDIENCE": "https://portfolio.example.invalid",
+                    "PORTFOLIO_DELEGATION_AUDIENCE": "https://portfolio.example.invalid/internal/v2",
+                    "PORTFOLIO_DELEGATION_ISSUER": "https://hub.example.invalid",
+                    "PORTFOLIO_TRUSTED_HUB_CALLERS": (
+                        '{"1":"caller@example.iam.gserviceaccount.com"}'
+                    ),
+                },
+                clear=True,
+            ),
+            patch("app.main.get_delegation_verifier", return_value=verifier),
+        ):
+            self.assertTrue(_warm_delegation())

@@ -5,6 +5,8 @@ import hashlib
 import logging
 import re
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -439,11 +441,23 @@ def _receipt(value: dict, *, owner: str, source: str, snapshot: str) -> dict:
     return value
 
 
+_SNAPSHOT_READ_MODE: ContextVar[bool] = ContextVar("_SNAPSHOT_READ_MODE", default=False)
+
+
 class PortfolioService:
     def __init__(self, store, *, clock=time.time):
         self.store = store
         self.clock = clock
         self.__metadata_history_proofs = _metadata_history_proofs()
+
+    @contextmanager
+    def snapshot_reads(self):
+        """Route read-only discovery metadata calls through a single store snapshot."""
+        token = _SNAPSHOT_READ_MODE.set(True)
+        try:
+            yield
+        finally:
+            _SNAPSHOT_READ_MODE.reset(token)
 
     def now(self):
         value = self.clock()
@@ -654,7 +668,10 @@ class PortfolioService:
             return result
 
         try:
-            result = self.store.transact(read)
+            reader = (
+                getattr(self.store, "read_snapshot", None) if _SNAPSHOT_READ_MODE.get() else None
+            )
+            result = reader(read) if callable(reader) else self.store.transact(read)
             complete = True
             return result
         finally:
