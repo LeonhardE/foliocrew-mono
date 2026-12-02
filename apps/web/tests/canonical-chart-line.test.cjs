@@ -55,9 +55,18 @@ function mount() {
           TickMarkType: { Time: 1, TimeWithSeconds: 2 },
           CandlestickSeries: "candles",
           createChart() {
-            const chart = { bars: [], lines: [], removedLines: [], removed: false };
+            const chart = {
+              bars: [],
+              lines: [],
+              removedLines: [],
+              appliedOptions: [],
+              removed: false,
+            };
             charts.push(chart);
             return {
+              applyOptions(options) {
+                chart.appliedOptions.push(options);
+              },
               addSeries(_type, options) {
                 chart.options = options;
                 return {
@@ -141,7 +150,10 @@ test("daily reference line is localized and absent when a canonical price is una
   assert.equal(app.charts[0].lines.length, 1);
   assert.equal(app.charts[0].removedLines.length, 1);
   app.render({ ...props, data: [...candles], locale: "en", quote: null });
-  assert.equal(app.charts[0].removed, true);
-  assert.equal(app.charts[1].lines.length, 0);
-  assert.equal(app.charts[1].bars[0][0].close, 524.53);
+  assert.equal(app.charts.length, 1);
+  assert.equal(app.charts[0].removed, false);
+  assert.ok(app.charts[0].appliedOptions.some((o) => o.localization?.locale === "en"));
+  assert.equal(app.charts[0].removedLines.length, 1);
+  assert.equal(app.charts[0].bars.length, 2);
+  assert.equal(app.charts[0].bars[1][0].close, 524.53);
 });

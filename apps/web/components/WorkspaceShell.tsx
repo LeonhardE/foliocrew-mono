@@ -553,8 +553,8 @@ export default function WorkspaceShell() {
   const [pickerOpen, setPickerOpen] = useState(false);
   const rangeTouched = useRef(false);
   useEffect(() => {
-    if (!rangeTouched.current) setRange(preferences.defaultChartRange);
-  }, [preferences.defaultChartRange]);
+    if (activeView === "markets" && !rangeTouched.current) setRange(preferences.defaultChartRange);
+  }, [activeView, preferences.defaultChartRange]);
   const message = (value: string | null | undefined) => localizeMessage(value, t, locale);
   const pickerDialog = useRef<HTMLDialogElement>(null);
   const chartHeading = useRef<HTMLHeadingElement>(null);
@@ -632,6 +632,16 @@ export default function WorkspaceShell() {
   );
   const marketData =
     chart.data?.symbol === selected.symbol && chart.data.range === range ? chart.data : null;
+  const retainedChart = useRef<CandleResponse | null>(null);
+  if (marketData?.candles.length) retainedChart.current = marketData;
+  else if (retainedChart.current && retainedChart.current.symbol !== selected.symbol)
+    retainedChart.current = null;
+  const chartCanvasData =
+    marketData && marketData.candles.length
+      ? marketData
+      : chartLoading && retainedChart.current?.symbol === selected.symbol
+        ? retainedChart.current
+        : null;
   const watchlistQuotes = useWatchlistQuotes({
     items: watchlist.items,
     overview: overview.data,
@@ -1159,8 +1169,21 @@ export default function WorkspaceShell() {
                 </span>
               </div>
               <div className="chart-stage" aria-busy={chartLoading}>
+                {chartCanvasData && (
+                  <CandlestickChart
+                    data={chartCanvasData.candles}
+                    quote={marketData ? (selectedQuote ?? null) : null}
+                    range={chartCanvasData.range}
+                    interval={chartCanvasData.interval}
+                    theme={resolvedTheme}
+                    locale={locale}
+                  />
+                )}
                 {chartLoading && (
-                  <div className="state-message" role="status">
+                  <div
+                    className={chartCanvasData ? "state-message chart-overlay" : "state-message"}
+                    role="status"
+                  >
                     <span className="loading-bars" aria-hidden="true">
                       <i />
                       <i />
@@ -1194,23 +1217,11 @@ export default function WorkspaceShell() {
                     </button>
                   </div>
                 )}
-                {!chartLoading &&
-                  !chart.error &&
-                  marketData &&
-                  (marketData.candles.length ? (
-                    <CandlestickChart
-                      data={marketData.candles}
-                      quote={selectedQuote ?? null}
-                      range={range}
-                      interval={interval}
-                      theme={resolvedTheme}
-                      locale={locale}
-                    />
-                  ) : (
-                    <div className="state-message" role="status">
-                      {t("chart.empty")}
-                    </div>
-                  ))}
+                {!chartLoading && !chart.error && marketData && !marketData.candles.length && (
+                  <div className="state-message" role="status">
+                    {t("chart.empty")}
+                  </div>
+                )}
               </div>
               <InstrumentMetrics instrument={selected} candleData={marketData} />
               <div className="data-status" role="status">

@@ -242,3 +242,24 @@ test("abort-aware waits settle ignored SDK calls and consume their late rejectio
   await new Promise(setImmediate);
   await assert.rejects(untilSignal(Promise.resolve("ignored"), a.signal), /cancelled/);
 });
+
+test("DisplayReadPool supports configured higher concurrency while keeping bounded FIFO queuing", async () => {
+  const { DisplayReadPool } = compile("../lib/workspace-cache.ts");
+  const pool = new DisplayReadPool(4);
+  const gates = [gate(), gate(), gate(), gate(), gate()];
+  const started = [];
+  const runs = gates.map((g, i) =>
+    pool.queue(() => {
+      started.push(i);
+      return g.promise;
+    }),
+  );
+  await Promise.resolve();
+  assert.deepEqual(started, [0, 1, 2, 3]);
+  gates[0].resolve(new Response("0"));
+  await runs[0];
+  await new Promise(setImmediate);
+  assert.deepEqual(started, [0, 1, 2, 3, 4]);
+  for (let i = 1; i < gates.length; i++) gates[i].resolve(new Response(String(i)));
+  await Promise.all(runs);
+});

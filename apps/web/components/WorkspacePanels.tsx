@@ -112,6 +112,18 @@ export class WorkspaceModuleBoundary extends Component<
   }
 }
 
+// Reuse each lazy module wrapper across remounts so re-entering views never re-suspend.
+const lazyPanels = new Map<string, ComponentType<any>>();
+function panelComponent(name: Exclude<keyof typeof modules, "tasks">, attempt: number) {
+  const key = `${name}:${attempt}`;
+  let cached = lazyPanels.get(key);
+  if (!cached) {
+    cached = lazy(() => loadWorkspaceModule(modules[name]));
+    lazyPanels.set(key, cached);
+  }
+  return cached;
+}
+
 function Panel({
   name,
   panelProps,
@@ -122,7 +134,7 @@ function Panel({
   const t = useTranslations("workspaceFeedback");
   const [attempt, setAttempt] = useState(0);
   const Content = useMemo(
-    () => (name === "tasks" ? TaskLoader : lazy(() => loadWorkspaceModule(modules[name]))),
+    () => (name === "tasks" ? TaskLoader : panelComponent(name, attempt)),
     [name, attempt],
   );
   return (
@@ -148,9 +160,15 @@ function Panel({
     >
       <Suspense
         fallback={
-          <div style={{ minBlockSize: 180 }}>
-            <LoadingIndicator busy label={t("loading")} />
-          </div>
+          name === "chart" ? (
+            <div className="state-message" role="status">
+              <LoadingIndicator busy label={t("loading")} />
+            </div>
+          ) : (
+            <div style={{ minBlockSize: 180 }}>
+              <LoadingIndicator busy label={t("loading")} />
+            </div>
+          )
         }
       >
         <Content {...panelProps} />
