@@ -149,14 +149,16 @@ def _items(service, refs, values, *, states):
 
 
 def _read(service, owner_uid, refs, *, states):
-    values = service.metadata_many(owner_uid, [ref["resourceId"] for ref in refs])
+    with service.snapshot_reads():
+        values = service.metadata_many(owner_uid, [ref["resourceId"] for ref in refs])
     return _items(service, refs, values, states=states)
 
 
 def _discovery(service, owner_uid, refs):
-    # Both views come from the same owner transaction. Unavailable projections
+    # Both views come from one consistent snapshot read. Unavailable projections
     # are omitted, never promoted from an old epoch or a non-active state.
-    values = service.metadata_many(owner_uid, [ref["resourceId"] for ref in refs])
+    with service.snapshot_reads():
+        values = service.metadata_many(owner_uid, [ref["resourceId"] for ref in refs])
     eligible = [value for value in values if _projection_available(value)]
     result = {
         "contractVersion": CONTRACT_VERSION,

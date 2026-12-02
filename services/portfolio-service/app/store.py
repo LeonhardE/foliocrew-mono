@@ -286,6 +286,15 @@ class SQLitePortfolioStore:
         with closing(self.connect()) as connection:
             return SQLiteTransaction(connection, self).get(path)
 
+    def read_snapshot(self, callback):
+        with closing(self.connect()) as connection:
+            try:
+                connection.execute("BEGIN")
+                return callback(SQLiteTransaction(connection, self))
+            finally:
+                if connection.in_transaction:
+                    connection.rollback()
+
     def transact(self, callback):
         with closing(self.connect()) as connection:
             try:
@@ -413,6 +422,10 @@ class FirestorePortfolioStore:
     def get(self, path):
         # A strong single-document read needs no begin/commit round trips.
         return FirestoreTransaction(None, self).get(path)
+
+    def read_snapshot(self, callback):
+        # A read-only discovery snapshot executes as a single BatchGet without begin/commit RPCs.
+        return callback(FirestoreTransaction(None, self))
 
     def transact(self, callback):
         from google.cloud import firestore
