@@ -5,21 +5,39 @@ from unittest.mock import Mock, patch
 
 import test_registry_transition as fixture
 from fastapi.testclient import TestClient
+from google.auth.credentials import AnonymousCredentials
+from google.cloud import firestore
+from test_firestore_batch_reads import MemoryRpc
 
-from app.main import app
+from app.main import _warm_callers, _warm_store, app
+from app.private_resources import registry_pages
 from app.private_resources.api import (
     HUB_ARCHIVE_RETIREMENT_PATH,
     HUB_AUTHORITY_PATH,
     PORTFOLIO_AUTHORITY_PATH,
     live_authority_views,
 )
-from app.private_resources.authority_cutover import UserAuthorityCutover
+from app.private_resources.authority_cutover import (
+    HANDOVERS,
+    UserAuthorityCutover,
+    _index,
+)
 from app.private_resources.authority_views import OWNER_CURRENT_PROFILE, PrivateAuthorityViews
 from app.private_resources.directory import PrivateResourceDirectory
+from app.private_resources.legacy_baselines import COLLECTION as BASELINES
 from app.private_resources.recovery import COLLECTION as HEADS
+from app.private_resources.registry_pages import COLLECTION as HISTORY
+from app.private_resources.registry_updates import (
+    REGISTRY_UPDATE_PROFILE,
+    RegistryUpdate,
+    RegistryUpdates,
+)
 from app.private_resources.report_sources import HOLDINGS_FENCES, holdings_fence_key
 from app.private_resources.source_invalidations import SOURCE_INDEX, SourceInvalidations
+from app.resources import FirestoreUserResourceStore
+from folioview_shared.encrypted.authority import verify_registry
 from folioview_shared.encrypted.constants import CONTRACT_VERSION
+from folioview_shared.encrypted.crypto import verify_jws
 from folioview_shared.encrypted.errors import ContractError
 from folioview_shared.encrypted.jsonutil import canonical_json
 from folioview_shared.encrypted.private_resources import (
@@ -227,3 +245,179 @@ class AuthorityViewTests(unittest.TestCase):
                     verifier.verify_private_authority_read.call_args.kwargs["consumer"], "portfolio"
                 )
                 self.assertEqual(config.call_args.args[1], PORTFOLIO_AUTHORITY_PATH)
+
+    def test_firestore_authority_reads_use_transaction_free_batches_and_single_head_read(self):
+        client = firestore.Client(
+            project="synthetic-user", database="user-data", credentials=AnonymousCredentials()
+        )
+        self.addCleanup(client.close)
+        rpc = MemoryRpc(client)
+        client._firestore_api_internal = rpc
+        with patch("app.resources.firestore.Client", return_value=client):
+            store = FirestoreUserResourceStore("synthetic-user", "user-data")
+
+        owner = fixture.OWNER
+        head_data = self.sample.heads.read(owner)
+        start = head_data["registryStart"]
+        history_key = _index(
+            owner, fixture.VAULT, start["registryEpoch"], start["registrySequence"]
+        )
+        baseline_digest = head_data["handover"]["baselineDigest"]
+        baseline_key = self.cutover.verifier.baselines._key(owner, fixture.VAULT, baseline_digest)
+        with self.store.connection() as db:
+            handover_row = db.execute(
+                f"SELECT value FROM {HANDOVERS} WHERE owner=?", (owner,)
+            ).fetchone()[0]
+            head_row = db.execute(f"SELECT value FROM {HEADS} WHERE owner=?", (owner,)).fetchone()[
+                0
+            ]
+            source_index_row = {
+                "ownerSubject": owner,
+                "vaultId": fixture.VAULT,
+                "entries": [],
+            }
+            history_row = db.execute(
+                f"SELECT value FROM {HISTORY} WHERE entry=?", (history_key,)
+            ).fetchone()[0]
+            baseline_row = db.execute(
+                f"SELECT body FROM {BASELINES} WHERE key=?", (baseline_key,)
+            ).fetchone()[0]
+
+        def doc_path(collection, key):
+            return client.collection(collection).document(key)._document_path
+
+        rpc.documents[doc_path(HANDOVERS, owner)] = {"record": handover_row.encode()}
+        rpc.documents[doc_path(HEADS, owner)] = {"view": head_row.encode()}
+        rpc.documents[doc_path(SOURCE_INDEX, owner)] = source_index_row
+        rpc.documents[doc_path(HISTORY, history_key)] = {"entry": history_row.encode()}
+        rpc.documents[doc_path(BASELINES, baseline_key)] = {
+            "body": baseline_row.encode() if isinstance(baseline_row, str) else baseline_row
+        }
+
+        viewer = PrivateAuthorityViews(store)
+        rpc.calls.clear()
+        looked_up = viewer.lookup(fixture.UID, self.request, now=1000)
+        self.assertEqual(looked_up["authority"]["vaultId"], fixture.VAULT)
+        self.assertEqual(sum(kind == "begin" for kind, _ in rpc.calls), 0)
+        self.assertEqual(sum(kind == "commit" for kind, _ in rpc.calls), 0)
+        lookup_docs = [
+            doc for kind, kw in rpc.calls if kind == "get" for doc in kw["request"]["documents"]
+        ]
+        self.assertEqual(lookup_docs.count(doc_path(HEADS, owner)), 1)
+        self.assertEqual(sum(kind == "get" for kind, _ in rpc.calls), 2)
+
+        rpc.calls.clear()
+        current = viewer.owner_current(fixture.UID, self.request["nonce"], now=1000)
+        self.assertEqual(current["vault"]["vaultId"], fixture.VAULT)
+        self.assertEqual(sum(kind == "begin" for kind, _ in rpc.calls), 0)
+        self.assertEqual(sum(kind == "commit" for kind, _ in rpc.calls), 0)
+        current_docs = [
+            doc for kind, kw in rpc.calls if kind == "get" for doc in kw["request"]["documents"]
+        ]
+        self.assertEqual(current_docs.count(doc_path(HEADS, owner)), 1)
+
+    def test_immutable_successor_cache_reuses_static_verification_but_never_masks_mutations(self):
+        root = self.sample.vault["rootJwk"]
+        head_data = self.sample.heads.read(fixture.OWNER)
+        first_bundle = self.sample.packet["firstBundle"]
+        first_checkpoint = verify_jws(first_bundle["checkpoint"], root, typ="fv-control+jws")
+        next_bundle = {
+            **first_bundle,
+            "checkpoint": self.sample.sign(
+                {
+                    **first_checkpoint,
+                    "registrySequence": first_checkpoint["registrySequence"] + 1,
+                    "previousDigest": head_data["registryStart"]["checkpointDigest"],
+                    "issuedAt": 1001,
+                }
+            ),
+        }
+        writer = RegistryUpdates(self.store, clock=lambda: 1001)
+        writer.update(
+            fixture.UID,
+            RegistryUpdate(
+                contractVersion=CONTRACT_VERSION,
+                profile=REGISTRY_UPDATE_PROFILE,
+                ownerSubject=fixture.OWNER,
+                vaultId=fixture.VAULT,
+                operationId="synthetic_cache_advance_0001",
+                expectedVaultVersion=head_data["vaultVersion"],
+                registryBundle=next_bundle,
+            ),
+        )
+        with patch.object(registry_pages, "verify_registry", wraps=verify_registry) as verify:
+            first = self.viewer.lookup(fixture.UID, self.request, now=1001)
+            second = self.viewer.lookup(fixture.UID, self.request, now=1001)
+        self.assertEqual(first, second)
+        # First call verifies the newly staged successor; repeat read hits immutable LRU cache.
+        self.assertEqual(verify.call_count, 1)
+
+        # Request clock before the checkpoint issuedAt is still rejected on cache hit.
+        with self.assertRaisesRegex(ContractError, "registry_conflict"):
+            self.viewer.lookup(fixture.UID, self.request, now=1000)
+
+        # Mutated sourceDigest / head mismatch fails closed immediately.
+        head = self.sample.heads.read(fixture.OWNER)
+        with self.store.connection() as db:
+            db.execute(
+                f"UPDATE {HEADS} SET value=? WHERE owner=?",
+                (canonical_json({**head, "sourcesDigest": "0" * 64}).decode(), fixture.OWNER),
+            )
+        with self.assertRaisesRegex(ContractError, "version_conflict"):
+            self.viewer.lookup(fixture.UID, self.request, now=1001)
+
+
+class UserStartupWarmupTests(unittest.TestCase):
+    def test_startup_lifespan_warms_dependencies_and_survives_failures(self):
+        with (
+            patch("app.main.warm_firebase_app", side_effect=RuntimeError("boom")) as firebase_warm,
+            patch("app.main._warm_store", side_effect=RuntimeError("boom")) as store_warm,
+            patch("app.main._warm_callers", side_effect=RuntimeError("boom")) as callers_warm,
+            TestClient(app) as client,
+        ):
+            response = client.get("/health")
+        self.assertEqual(response.status_code, 200)
+        firebase_warm.assert_called_once_with()
+        store_warm.assert_called_once_with()
+        callers_warm.assert_called_once_with()
+
+    def test_warmup_gates(self):
+        with (
+            patch.dict("os.environ", {"USER_STORE_BACKEND": "sqlite"}, clear=True),
+            patch("app.main.get_resource_store") as get_store,
+        ):
+            self.assertFalse(_warm_store())
+            self.assertFalse(_warm_callers())
+        get_store.assert_not_called()
+
+        proxy = Mock()
+        verifier = type(
+            "Verifier",
+            (),
+            {"_caller": Mock(), "_keys": Mock()},
+        )()
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    "USER_STORE_BACKEND": "firestore",
+                    "USER_PRIVATE_OWNER_AUDIENCE": "https://user-api-12345.us-central1.run.app",
+                    "USER_PRIVATE_OWNER_WEB_CALLER": '{"1":"web@example.iam.gserviceaccount.com"}',
+                    "USER_SERVICE_AUDIENCE": "https://user.example.invalid",
+                    "USER_DELEGATION_AUDIENCE": "https://user.example.invalid/internal/v2",
+                    "USER_DELEGATION_ISSUER": "https://hub.example.invalid",
+                    "USER_TRUSTED_HUB_CALLERS": '{"1":"hub@example.iam.gserviceaccount.com"}',
+                    "USER_PRIVATE_AUTHORITY_READS": "true",
+                },
+                clear=True,
+            ),
+            patch("app.main.get_resource_store", return_value=object()) as get_store,
+            patch("app.main.configured_owner_proxy", return_value=proxy),
+            patch("app.main.configured_verifier", return_value=verifier),
+        ):
+            self.assertTrue(_warm_store())
+            self.assertTrue(_warm_callers())
+        get_store.assert_called_once_with()
+        proxy.warm.assert_called_once_with()
+        self.assertEqual(verifier._caller.warm.call_count, 2)
+        self.assertEqual(verifier._keys.warm.call_count, 2)

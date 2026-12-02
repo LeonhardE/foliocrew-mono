@@ -34,10 +34,17 @@ SOURCE_REGISTRATIONS = "user_private_source_registration_receipts"
 _MAX_REGISTRY_EXTENSION = 128
 
 
-def current_registry(cutover, uid, vault, now, *, allow_deleted=False):
+def current_registry(
+    cutover, uid, vault, now, *, allow_deleted=False, prefetched=None, use_cache=False
+):
     """Build authority only to the fixed current head returned by User."""
     evidence, start = cutover.verified_start(
-        uid, vault, secrets.token_urlsafe(24), now=now, allow_deleted=allow_deleted
+        uid,
+        vault,
+        secrets.token_urlsafe(24),
+        now=now,
+        allow_deleted=allow_deleted,
+        prefetched=prefetched,
     )
     scope = {key: evidence[key] for key in ("ownerSubject", "vaultId", "rootKeyId")}
     root = evidence["rootJwk"]
@@ -48,7 +55,7 @@ def current_registry(cutover, uid, vault, now, *, allow_deleted=False):
     ):
         raise ContractError("registry_conflict")
     registry, later = cutover.verifier.history.successors(
-        scope, start, target["registrySequence"], root, now
+        scope, start, target["registrySequence"], root, now, use_cache=use_cache
     )
     if PrivateRegistryCursor(registry, start.registry_epoch).head() != target:
         raise ContractError("registry_conflict")

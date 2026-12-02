@@ -2,6 +2,8 @@
 
 import hashlib
 import time
+from collections import OrderedDict
+from threading import Lock
 from typing import Literal
 
 from google.cloud import firestore
@@ -29,6 +31,9 @@ COLLECTION = "user_private_registry_history"
 MAX_ENTRY_BYTES = MAX_REGISTRY_BYTES + 1024
 MAX_PAGE_ENTRIES = 4
 HISTORY_READ_BATCH_SIZE = 12
+_MAX_VERIFIED_SUCCESSOR_CACHE = 256
+_VERIFIED_SUCCESSOR_CACHE: OrderedDict[tuple, object] = OrderedDict()
+_VERIFIED_SUCCESSOR_LOCK = Lock()
 
 
 class RegistryPageRequest(ClosedModel):
@@ -187,7 +192,7 @@ class RegistryHistory:
             raise ContractError("authorization_unavailable") from None
         return entries
 
-    def successors(self, scope, start, target_sequence, root, now):
+    def successors(self, scope, start, target_sequence, root, now, *, use_cache=False):
         """Read every signed successor against its predecessor and exact stored head."""
         registry = start.registry
         epoch = start.registry_epoch
@@ -202,9 +207,20 @@ class RegistryHistory:
                 if entry["rootJwk"] != root:
                     raise ContractError("authorization_unavailable")
                 try:
-                    registry = self._verify_entry(
-                        entry, scope, epoch, memo, previous=registry, now=min(now, wall_time)
-                    )
+                    if use_cache:
+                        registry = self._verify_successor_cached(
+                            entry,
+                            scope,
+                            epoch,
+                            memo,
+                            root=root,
+                            previous=registry,
+                            now=min(now, wall_time),
+                        )
+                    else:
+                        registry = self._verify_entry(
+                            entry, scope, epoch, memo, previous=registry, now=min(now, wall_time)
+                        )
                 except ContractError:
                     # Preserve the distinction between a corrupt storage row and a valid
                     # checkpoint that conflicts with its predecessor or the request time.
@@ -215,6 +231,41 @@ class RegistryHistory:
                     raise
                 bundles.append(entry["bundle"])
         return registry, bundles
+
+    @classmethod
+    def _verify_successor_cached(cls, entry, scope, epoch, memo, *, root, previous, now):
+        if isinstance(now, bool) or type(now) is not int or now < 0:
+            raise ContractError("malformed_request")
+        entry_digest = hashlib.sha256(canonical_json(entry)).hexdigest()
+        root_digest = hashlib.sha256(canonical_json(root)).hexdigest()
+        cache_key = (
+            scope["ownerSubject"],
+            scope["vaultId"],
+            scope["rootKeyId"],
+            epoch,
+            entry["head"]["registrySequence"],
+            entry_digest,
+            root_digest,
+            previous.root_epoch,
+            previous.registry_sequence,
+            previous.checkpoint_digest,
+            previous.issued_at,
+        )
+        with _VERIFIED_SUCCESSOR_LOCK:
+            cached = _VERIFIED_SUCCESSOR_CACHE.get(cache_key)
+            if cached is not None:
+                _VERIFIED_SUCCESSOR_CACHE.move_to_end(cache_key)
+        if cached is not None:
+            if cached.issued_at > now:
+                raise ContractError("registry_conflict")
+            return cached
+        verified = cls._verify_entry(entry, scope, epoch, memo, previous=previous, now=now)
+        with _VERIFIED_SUCCESSOR_LOCK:
+            _VERIFIED_SUCCESSOR_CACHE[cache_key] = verified
+            _VERIFIED_SUCCESSOR_CACHE.move_to_end(cache_key)
+            while len(_VERIFIED_SUCCESSOR_CACHE) > _MAX_VERIFIED_SUCCESSOR_CACHE:
+                _VERIFIED_SUCCESSOR_CACHE.popitem(last=False)
+        return verified
 
     def _require_original_target(self, uid, vault, head, target):
         if (
