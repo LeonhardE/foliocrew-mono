@@ -54,6 +54,7 @@ import {
   createVaultPasskey,
   replaceVaultPasskey,
   unlockVaultPasskey,
+  type PasskeyMaterial,
   type PasskeyMethod,
   type PasskeyOptions,
 } from "@/lib/encrypted-passkey";
@@ -1746,254 +1747,310 @@ export function useHoldingsWorkspace(
         async ({ assertActive, signal }) => {
           if (stateRef.current.phase === "renewal-only")
             throw new WorkspaceError("key_renewal_only");
-          const fresh = await readCurrent(signal);
-          assertActive();
-          const vault = stateRef.current.owner === owner ? fresh.vault : null;
-          if (!vault || !uid || !owner) throw new WorkspaceError("unlock_required");
-          if (vault.archive === null || (await EncryptedVaultSession.hasArchiveDeletion(uid))) {
-            assertActive();
-            terminate();
-            await reconcileArchiveDeletion(fresh, signal, assertActive);
-            return;
-          }
-          let retained =
-            stateRef.current.phase === "unlocked" &&
-            session.current?.owner === owner &&
-            stateRef.current.vault?.vaultId === vault.vaultId
-              ? session.current.instance
+          const cachedVault =
+            stateRef.current.owner === owner &&
+            stateRef.current.phase === "locked" &&
+            !stateRef.current.archiveChange &&
+            sharedUnlockOwner !== owner &&
+            stateRef.current.vault?.archive
+              ? stateRef.current.vault
               : null;
-          if (!retained) terminate();
-          const instance = retained ?? ownerSession(uid);
-          session.current = { owner, instance };
-          if (!retained && instance.sharedUnlock) {
-            if (await instance.resumeUnlock(vault)) retained = instance;
-            assertActive();
+          const cachedArchive = cachedVault ? requireArchive(cachedVault.archive) : null;
+          const earlyAbort = cachedArchive ? new AbortController() : null;
+          const onParentAbort = () => earlyAbort?.abort();
+          if (earlyAbort) {
+            if (signal.aborted) earlyAbort.abort();
+            else signal.addEventListener("abort", onParentAbort, { once: true });
           }
-          if (!retained)
-            setState((previous) => ({
-              ...previous,
-              phase: "locked",
-              archiveDeletionReview: null,
-              content: null,
-              preview: null,
-              importPreview: null,
-              keyManagement: null,
-              deviceReview: null,
-              deviceChange: null,
-              recoveryCheck: null,
-              needsDeviceApproval: false,
-              canWriteState: false,
-            }));
-          const material = retained
-            ? null
-            : await unlockVaultPasskey(requireArchive(vault.archive), {
-                method: options?.method,
-                signal,
-              });
+          const earlyMaterialPromise =
+            cachedArchive && earlyAbort
+              ? unlockVaultPasskey(cachedArchive, {
+                  method: options?.method,
+                  signal: earlyAbort.signal,
+                })
+              : null;
+          earlyMaterialPromise?.catch(() => {});
+          let earlyConsumed = false;
+          const discardEarly = () => {
+            if (earlyConsumed || !earlyMaterialPromise) return;
+            earlyConsumed = true;
+            earlyAbort?.abort();
+            void earlyMaterialPromise.then(
+              (stale) => {
+                if (stale?.secret) new Uint8Array(stale.secret).fill(0);
+              },
+              () => {},
+            );
+          };
+          const freshPromise = readCurrent(signal);
           try {
+            const fresh = await freshPromise;
             assertActive();
-            const readOnly = Boolean(options?.forResults);
-            // Ordinary read/write views share the already unlocked owner Worker.
-            // Recheck current authority; a missing device still needs explicit review.
-            const historicalAccess = retained
-              ? await instance.acceptResultVault(vault)
-              : readOnly
-                ? await instance.unlockForResults(vault, material!)
-                : null;
-            const result =
-              retained || readOnly
-                ? {
-                    needsDeviceRegistration: Boolean(
-                      (!readOnly || options?.enableState) && !historicalAccess?.canWriteState,
-                    ),
-                  }
-                : await instance.unlock(vault, material!);
-            assertActive();
-            const lifecycle =
-              !vault.userAuthority ||
-              vault.userAuthority.archiveLifecycle ||
-              (await instance.hasPendingArchiveWork())
-                ? await readLifecycle(vault, signal)
-                : null;
-            if (lifecycle) await instance.verifyLifecycle(vault, lifecycle);
-            else await instance.acceptResultVault(vault);
-            assertActive();
-            const archiveChange = lifecycle
-              ? await instance.getArchiveChange(vault, lifecycle)
-              : null;
-            assertActive();
-            if (archiveChange && lifecycle) {
-              if (archiveChange.state === "applied") {
-                await instance.finishArchiveChange(
-                  vault,
-                  lifecycle,
-                  archiveChange.packet.operationId,
-                );
-                assertActive();
-                terminate();
-                setState((previous) => ({
-                  ...previous,
-                  vault,
-                  sources: fresh.sources,
-                  phase: "locked",
-                  archiveChange: null,
-                  keyNotice: "archive_change_saved",
-                }));
-              } else {
-                setState((previous) => ({
-                  ...previous,
-                  vault,
-                  sources: fresh.sources,
-                  phase: "locked",
-                  archiveChange: {
-                    operationId: archiveChange.packet.operationId,
-                    mode: archiveChange.packet.mode,
-                    state: archiveChange.state,
-                  },
-                }));
-              }
+            const vault = stateRef.current.owner === owner ? fresh.vault : null;
+            if (!vault || !uid || !owner) throw new WorkspaceError("unlock_required");
+            if (vault.archive === null || (await EncryptedVaultSession.hasArchiveDeletion(uid))) {
+              discardEarly();
+              assertActive();
+              terminate();
+              await reconcileArchiveDeletion(fresh, signal, assertActive);
               return;
             }
-            if (result.needsDeviceRegistration) {
-              const refreshed = await readCurrent(signal);
+            let retained =
+              stateRef.current.phase === "unlocked" &&
+              session.current?.owner === owner &&
+              stateRef.current.vault?.vaultId === vault.vaultId
+                ? session.current.instance
+                : null;
+            if (!retained) terminate();
+            const instance = retained ?? ownerSession(uid);
+            session.current = { owner, instance };
+            if (!retained && instance.sharedUnlock) {
+              if (await instance.resumeUnlock(vault)) retained = instance;
               assertActive();
-              if (!refreshed.vault) throw new WorkspaceError("invalid_response");
-              await instance.acceptResultVault(refreshed.vault);
-              const deviceChange = await instance.loadDeviceChange(refreshed.vault);
-              const keyManagement = await instance.deviceManagement(refreshed.vault);
-              assertActive();
+            }
+            if (retained) discardEarly();
+            if (!retained)
               setState((previous) => ({
                 ...previous,
-                phase: deviceChange ? "unlocked" : "needs-device",
-                needsDeviceApproval: !deviceChange,
-                registrationForResults: Boolean(options?.forResults),
-                canWriteState: false,
-                vault: refreshed.vault,
-                sources: refreshed.sources,
-                keyManagement,
+                phase: "locked",
+                archiveDeletionReview: null,
+                content: null,
+                preview: null,
+                importPreview: null,
+                keyManagement: null,
                 deviceReview: null,
-                deviceChange,
+                deviceChange: null,
                 recoveryCheck: null,
+                needsDeviceApproval: false,
+                canWriteState: false,
               }));
-              return;
+            let material: PasskeyMaterial | null = null;
+            if (!retained) {
+              const freshArchive = requireArchive(vault.archive);
+              if (
+                earlyMaterialPromise &&
+                cachedArchive &&
+                freshArchive.credentialId === cachedArchive.credentialId &&
+                freshArchive.prfSalt === cachedArchive.prfSalt
+              ) {
+                earlyConsumed = true;
+                material = await earlyMaterialPromise;
+              } else {
+                discardEarly();
+                material = await unlockVaultPasskey(freshArchive, {
+                  method: options?.method,
+                  signal,
+                });
+              }
             }
-            const refreshed = await readCurrent(signal);
-            const checkedAt = Date.now();
-            assertActive();
-            if (!refreshed.vault) throw new WorkspaceError("invalid_response");
-            const privateDisplayVault = resourceDisplaySnapshot(refreshed.vault);
-            const displayVault = privateDisplayVault?.vault ?? refreshed.vault;
-            const resultAccess = readOnly ? await instance.acceptResultVault(displayVault) : null;
-            if (!readOnly) await instance.acceptVault(displayVault);
-            const keyManagement = await instance.deviceManagement(displayVault);
-            const deviceChange = await instance.loadDeviceChange(displayVault);
-            const sourceCreation = await instance.loadSourceCreation();
-            assertActive();
-            let selectedAfterRemoval: Source | undefined;
-            let selectedWasRemoved = false;
-            if (!readOnly && !options?.forResults && capabilitiesRef.current.portfolio) {
-              const deletes = await instance.pendingRemovedSources(refreshed.sources);
+            try {
               assertActive();
-              for (const packet of deletes) {
-                const removed = await reconcileRemovedSource(
-                  instance,
-                  refreshed,
-                  packet,
-                  signal,
-                  assertActive,
-                );
-                if (
-                  removed &&
-                  stateRef.current.selectedSourceId === packet.source.resourceRef.resourceId
-                )
-                  selectedWasRemoved = true;
+              const readOnly = Boolean(options?.forResults);
+              // Ordinary read/write views share the already unlocked owner Worker.
+              // Recheck current authority; a missing device still needs explicit review.
+              const historicalAccess = retained
+                ? await instance.acceptResultVault(vault)
+                : readOnly
+                  ? await instance.unlockForResults(vault, material!)
+                  : null;
+              const result =
+                retained || readOnly
+                  ? {
+                      needsDeviceRegistration: Boolean(
+                        (!readOnly || options?.enableState) && !historicalAccess?.canWriteState,
+                      ),
+                    }
+                  : await instance.unlock(vault, material!);
+              assertActive();
+              const lifecycle =
+                !vault.userAuthority ||
+                vault.userAuthority.archiveLifecycle ||
+                (await instance.hasPendingArchiveWork())
+                  ? await readLifecycle(vault, signal)
+                  : null;
+              if (lifecycle) await instance.verifyLifecycle(vault, lifecycle);
+              else await instance.acceptResultVault(vault);
+              assertActive();
+              const archiveChange = lifecycle
+                ? await instance.getArchiveChange(vault, lifecycle)
+                : null;
+              assertActive();
+              if (archiveChange && lifecycle) {
+                if (archiveChange.state === "applied") {
+                  await instance.finishArchiveChange(
+                    vault,
+                    lifecycle,
+                    archiveChange.packet.operationId,
+                  );
+                  assertActive();
+                  terminate();
+                  setState((previous) => ({
+                    ...previous,
+                    vault,
+                    sources: fresh.sources,
+                    phase: "locked",
+                    archiveChange: null,
+                    keyNotice: "archive_change_saved",
+                  }));
+                } else {
+                  setState((previous) => ({
+                    ...previous,
+                    vault,
+                    sources: fresh.sources,
+                    phase: "locked",
+                    archiveChange: {
+                      operationId: archiveChange.packet.operationId,
+                      mode: archiveChange.packet.mode,
+                      state: archiveChange.state,
+                    },
+                  }));
+                }
+                return;
               }
-              if (selectedWasRemoved) {
-                displayCache.current.holdings.clear();
-                pausedDisplay.current = null;
-                verifiedSnapshot.current = null;
-                pending.current = null;
-                selectedAfterRemoval = refreshed.sources.at(-1);
-              }
-            }
-            const verifiedDisplay = privateDisplayVault
-              ? await proveResourceDisplay(
-                  privateDisplayVault,
-                  refreshed.sources,
-                  instance,
-                  assertActive,
-                )
-              : null;
-            vaultCheckedAt.current = checkedAt;
-            if (options?.forResults && displayVault.userAuthority)
-              resumedDisplayVault.current = {
-                vault: displayVault,
-                serial: serial.current,
-                checkedAt,
-              };
-            setState((previous) => ({
-              ...previous,
-              phase: "unlocked",
-              sourceCreationId: sourceCreation?.sourceId ?? null,
-              vault: displayVault,
-              verifiedDisplay,
-              sources: refreshed.sources,
-              ...(selectedWasRemoved
-                ? {
-                    selectedSourceId: selectedAfterRemoval?.resourceRef.resourceId ?? null,
-                    content: null,
-                    sourceMetadata: null,
-                    sourceMutation: null,
-                    sourceReview: null,
-                    preview: null,
-                    importPreview: null,
-                    hasPending: false,
-                    newSource: false,
-                  }
-                : {}),
-              canWriteState: readOnly ? Boolean(resultAccess?.canWriteState) : true,
-              keyManagement,
-              deviceChange,
-              deviceReview: null,
-              needsDeviceApproval: false,
-              recoveryCheck: null,
-            }));
-            const nextSource = selectedWasRemoved
-              ? selectedAfterRemoval
-              : selectedSource(refreshed.sources, stateRef.current.selectedSourceId);
-            if (!options?.forResults && capabilitiesRef.current.portfolio && nextSource) {
-              try {
-                const canWriteOnUnlock = readOnly ? Boolean(resultAccess?.canWriteState) : true;
-                const cleanForView =
-                  canWriteOnUnlock &&
-                  (selectedWasRemoved ||
-                    (!stateRef.current.sourceMutation &&
-                      !stateRef.current.staleSourceMutation &&
-                      !stateRef.current.hasPending));
-                await readSaved(
-                  nextSource,
-                  signal,
-                  assertActive,
-                  false,
-                  displayVault,
-                  false,
-                  undefined,
-                  cleanForView,
-                );
-              } catch (error) {
+              if (result.needsDeviceRegistration) {
+                const refreshed = await readCurrent(signal);
                 assertActive();
-                if (!(error instanceof WorkspaceError) || error.code !== "service_unavailable")
-                  throw error;
+                if (!refreshed.vault) throw new WorkspaceError("invalid_response");
+                await instance.acceptResultVault(refreshed.vault);
+                const deviceChange = await instance.loadDeviceChange(refreshed.vault);
+                const keyManagement = await instance.deviceManagement(refreshed.vault);
+                assertActive();
                 setState((previous) => ({
                   ...previous,
-                  sourceMetadata: null,
-                  content: null,
-                  error: "service_unavailable",
+                  phase: deviceChange ? "unlocked" : "needs-device",
+                  needsDeviceApproval: !deviceChange,
+                  registrationForResults: Boolean(options?.forResults),
+                  canWriteState: false,
+                  vault: refreshed.vault,
+                  sources: refreshed.sources,
+                  keyManagement,
+                  deviceReview: null,
+                  deviceChange,
+                  recoveryCheck: null,
                 }));
+                return;
               }
+              const refreshed = await readCurrent(signal);
+              const checkedAt = Date.now();
+              assertActive();
+              if (!refreshed.vault) throw new WorkspaceError("invalid_response");
+              const privateDisplayVault = resourceDisplaySnapshot(refreshed.vault);
+              const displayVault = privateDisplayVault?.vault ?? refreshed.vault;
+              const resultAccess = readOnly ? await instance.acceptResultVault(displayVault) : null;
+              if (!readOnly) await instance.acceptVault(displayVault);
+              const keyManagement = await instance.deviceManagement(displayVault);
+              const deviceChange = await instance.loadDeviceChange(displayVault);
+              const sourceCreation = await instance.loadSourceCreation();
+              assertActive();
+              let selectedAfterRemoval: Source | undefined;
+              let selectedWasRemoved = false;
+              if (!readOnly && !options?.forResults && capabilitiesRef.current.portfolio) {
+                const deletes = await instance.pendingRemovedSources(refreshed.sources);
+                assertActive();
+                for (const packet of deletes) {
+                  const removed = await reconcileRemovedSource(
+                    instance,
+                    refreshed,
+                    packet,
+                    signal,
+                    assertActive,
+                  );
+                  if (
+                    removed &&
+                    stateRef.current.selectedSourceId === packet.source.resourceRef.resourceId
+                  )
+                    selectedWasRemoved = true;
+                }
+                if (selectedWasRemoved) {
+                  displayCache.current.holdings.clear();
+                  pausedDisplay.current = null;
+                  verifiedSnapshot.current = null;
+                  pending.current = null;
+                  selectedAfterRemoval = refreshed.sources.at(-1);
+                }
+              }
+              const verifiedDisplay = privateDisplayVault
+                ? await proveResourceDisplay(
+                    privateDisplayVault,
+                    refreshed.sources,
+                    instance,
+                    assertActive,
+                  )
+                : null;
+              vaultCheckedAt.current = checkedAt;
+              if (options?.forResults && displayVault.userAuthority)
+                resumedDisplayVault.current = {
+                  vault: displayVault,
+                  serial: serial.current,
+                  checkedAt,
+                };
+              setState((previous) => ({
+                ...previous,
+                phase: "unlocked",
+                sourceCreationId: sourceCreation?.sourceId ?? null,
+                vault: displayVault,
+                verifiedDisplay,
+                sources: refreshed.sources,
+                ...(selectedWasRemoved
+                  ? {
+                      selectedSourceId: selectedAfterRemoval?.resourceRef.resourceId ?? null,
+                      content: null,
+                      sourceMetadata: null,
+                      sourceMutation: null,
+                      sourceReview: null,
+                      preview: null,
+                      importPreview: null,
+                      hasPending: false,
+                      newSource: false,
+                    }
+                  : {}),
+                canWriteState: readOnly ? Boolean(resultAccess?.canWriteState) : true,
+                keyManagement,
+                deviceChange,
+                deviceReview: null,
+                needsDeviceApproval: false,
+                recoveryCheck: null,
+              }));
+              const nextSource = selectedWasRemoved
+                ? selectedAfterRemoval
+                : selectedSource(refreshed.sources, stateRef.current.selectedSourceId);
+              if (!options?.forResults && capabilitiesRef.current.portfolio && nextSource) {
+                try {
+                  const canWriteOnUnlock = readOnly ? Boolean(resultAccess?.canWriteState) : true;
+                  const cleanForView =
+                    canWriteOnUnlock &&
+                    (selectedWasRemoved ||
+                      (!stateRef.current.sourceMutation &&
+                        !stateRef.current.staleSourceMutation &&
+                        !stateRef.current.hasPending));
+                  await readSaved(
+                    nextSource,
+                    signal,
+                    assertActive,
+                    false,
+                    displayVault,
+                    false,
+                    undefined,
+                    cleanForView,
+                  );
+                } catch (error) {
+                  assertActive();
+                  if (!(error instanceof WorkspaceError) || error.code !== "service_unavailable")
+                    throw error;
+                  setState((previous) => ({
+                    ...previous,
+                    sourceMetadata: null,
+                    content: null,
+                    error: "service_unavailable",
+                  }));
+                }
+              }
+            } finally {
+              if (material?.secret.byteLength) new Uint8Array(material.secret).fill(0);
             }
           } finally {
-            if (material?.secret.byteLength) new Uint8Array(material.secret).fill(0);
+            discardEarly();
+            if (earlyAbort) signal.removeEventListener("abort", onParentAbort);
           }
         },
       ),
@@ -2004,6 +2061,7 @@ export function useHoldingsWorkspace(
       readCurrent,
       readLifecycle,
       readSaved,
+      sharedUnlockOwner,
       terminate,
       uid,
       reconcileArchiveDeletion,

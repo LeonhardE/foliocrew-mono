@@ -124,10 +124,12 @@ async function request(
 ): Promise<PublicKeyCredential | null> {
   active(signal);
   let onAbort: (() => void) | undefined;
-  const native = Promise.resolve().then(() => {
-    active(signal);
-    return start();
-  });
+  let native: Promise<Credential | null>;
+  try {
+    native = Promise.resolve(start());
+  } catch (error) {
+    native = Promise.reject(error);
+  }
   const guarded = native.then((credential) => {
     if (signal?.aborted) {
       eraseCredential(credential);
@@ -157,12 +159,12 @@ async function read(
   const selected = method(options);
   let prf: PrfOutput | undefined;
   try {
-    const publicKey: PublicKeyCredentialRequestOptions & { hints: string[] } = {
+    const publicKey: PublicKeyCredentialRequestOptions & { hints?: string[] } = {
       challenge: crypto.getRandomValues(new Uint8Array(32)),
       allowCredentials: [{ id: bytes(id), type: "public-key" }],
       userVerification: "required",
       timeout: 60000,
-      hints: hints(selected),
+      ...(options.method !== undefined ? { hints: hints(selected) } : {}),
       extensions: {
         prf: { eval: { first: input(bytes(prfSalt)) } },
       } as AuthenticationExtensionsClientInputs,
@@ -243,7 +245,7 @@ async function createPasskey(
     erasePrf(prf);
     // Some authenticators advertise PRF at creation but require an assertion to
     // evaluate it. This uses the same new credential, never another device/key.
-    return await read(id, prfSalt, options);
+    return await read(id, prfSalt, { ...options, method: selected });
   } catch (e) {
     cancelled(e);
   } finally {
@@ -269,7 +271,10 @@ export async function replaceVaultPasskey(
     active(options.signal);
     if (archive && (made.credentialId === archive.credentialId || made.prfSalt === archive.prfSalt))
       throw new VaultError("invalid_operation");
-    checked = await read(made.credentialId, made.prfSalt, options);
+    checked = await read(made.credentialId, made.prfSalt, {
+      ...options,
+      method: options.method ?? "local",
+    });
     active(options.signal);
     const left = new Uint8Array(made.secret),
       right = new Uint8Array(checked.secret);
