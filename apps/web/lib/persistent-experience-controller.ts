@@ -72,6 +72,23 @@ export class PersistentExperienceError extends Error {
 const fail = (code: string): never => {
   throw new PersistentExperienceError(code);
 };
+async function mapBounded<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (!items.length) return [];
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await fn(items[index], index);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
 // JSON object property order is not authority. Hub history snapshots sort their
 // keys, while current descriptors may retain construction order. Arrays, field
 // sets and every nested value must still match exactly before restoring scope.
@@ -151,9 +168,9 @@ export class PersistentExperienceController {
       this.request(base),
       this.request(base + "/resource-consent"),
     ]);
-    const receipts = [];
-    for (const op of resourceState.operations)
-      receipts.push(await this.request(base + "/resource-operations/" + op));
+    const receipts = await mapBounded(resourceState.operations, 5, (op: string) =>
+      this.request(base + "/resource-operations/" + op),
+    );
     const policy = await this.workspace().verifyPersistentPolicy({
       actor,
       identityState,
@@ -325,13 +342,11 @@ export class PersistentExperienceController {
         `${base}/restoration/${ref.connectionId}/${ref.bindingFingerprint}`,
       );
       if (!same(state.source, ref)) fail("invalid_response");
-      const receipts = [];
-      for (const operation of state.resourceState.operations)
-        receipts.push(
-          await this.request(
-            `/api/v2/persistent-agents/${connection.vaultId}/${ref.connectionId}/resource-operations/${operation}`,
-          ),
-        );
+      const receipts = await mapBounded(state.resourceState.operations, 5, (operation: string) =>
+        this.request(
+          `/api/v2/persistent-agents/${connection.vaultId}/${ref.connectionId}/resource-operations/${operation}`,
+        ),
+      );
       result.push({ state, receipts });
       ref = state.predecessor;
     }
@@ -875,8 +890,28 @@ export class PersistentExperienceController {
       await this.synchronize(connection);
       return;
     }
-    for (const item of selectedItems.values())
-      await this.publishResource(connection, current, item, catalogue, true);
+    for (const item of selectedItems.values()) {
+      const permission = current.policy?.permissions?.find(
+        (p: Json) =>
+          p.status === "active" && same(p.ref, item.ref) && p.sourceEpoch === item.sourceEpoch,
+      );
+      const id = current.identityState.identity;
+      const confirmed =
+        permission &&
+        this.workspace().hasConfirmedResourcePublication?.({
+          vaultId: id.vaultId,
+          rootKeyId: id.rootKeyId,
+          connectionId: id.connectionId,
+          bindingFingerprint: id.bindingFingerprint,
+          permissionId: permission.permissionId,
+          permissionEpoch: permission.permissionEpoch,
+          ref: item.ref,
+          sourceEpoch: item.sourceEpoch,
+          revision: item.revision,
+          snapshotId: item.ref.kind === "holdings" ? (item.snapshotId ?? null) : null,
+        });
+      if (!confirmed) await this.publishResource(connection, current, item, catalogue, true);
+    }
   }
   private async publishResource(
     connection: PersistentConnection,

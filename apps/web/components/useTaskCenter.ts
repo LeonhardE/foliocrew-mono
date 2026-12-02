@@ -156,6 +156,7 @@ export function useTaskCenter(
     runObserver.current.reschedule?.();
   }, []);
   const legacyCache = useRef(new WeakMap<J, string[]>());
+  const confirmedRulesMap = useRef(new WeakMap<object, { definition: J; control: J }>());
   const [legacy, setLegacy] = useState<{
     key: string;
     record: J;
@@ -423,6 +424,18 @@ export function useTaskCenter(
       });
       await start.workspace.finishTaskCenterPending(packet.taskId, receipt);
       if (live.current.scope !== start.scope) throw Error("cancelled");
+      if (
+        packet.action === "set_rules" &&
+        receipt &&
+        typeof receipt === "object" &&
+        "definition" in receipt &&
+        receipt.definition
+      ) {
+        confirmedRulesMap.current.set(receipt, {
+          definition: receipt.definition,
+          control: packet.body.command,
+        });
+      }
       invalidateDetail(packet.taskId);
       if (packet.action === "manual_intent" && live.current.scope === start.scope) {
         const encoded = packet.body.command.payload.replaceAll("-", "+").replaceAll("_", "/");
@@ -806,6 +819,7 @@ export function useTaskCenter(
     runReceipts.current = new WeakMap();
     setRunRead(null);
     legacyCache.current = new WeakMap();
+    confirmedRulesMap.current = new WeakMap();
     combinedEvidence.current = new WeakMap();
     queuedHistory.current = null;
     failedControls.current = null;
@@ -1155,6 +1169,10 @@ export function useTaskCenter(
     trashCursor: current?.trashCursor ?? null,
     load,
     command,
+    confirmedRules: (receipt: unknown) =>
+      receipt && typeof receipt === "object"
+        ? (confirmedRulesMap.current.get(receipt) ?? null)
+        : null,
     recover,
     cancel,
     trashList,

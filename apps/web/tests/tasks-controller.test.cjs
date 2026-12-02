@@ -2086,3 +2086,43 @@ test("listReady requires a current successful metadata read and resets before ef
     h.unmount();
   }
 });
+
+test("editing a saved task and reverting to its baseline clears dirty", async () => {
+  const h = harness();
+  try {
+    let model = await h.ready();
+    await model.openTask("task_A");
+    model = h.render();
+    const originalForm = JSON.parse(JSON.stringify(model.form));
+    const originalBindings = JSON.parse(JSON.stringify(model.bindings));
+    assert.equal(model.dirty, false);
+
+    model.setForm(content({ goal: "EDITED_GOAL" }));
+    model = h.render();
+    assert.equal(model.dirty, true);
+
+    model.setForm(originalForm);
+    model = h.render();
+    assert.equal(model.dirty, false);
+
+    model.setBindings([
+      {
+        ref: {
+          kind: "watchlist",
+          sourceService: "user",
+          resourceId: "watchlist",
+          incarnation: "inc_w",
+        },
+        sourceEpoch: 1,
+      },
+    ]);
+    model = h.render();
+    assert.equal(model.dirty, true);
+
+    model.setBindings(originalBindings);
+    model = h.render();
+    assert.equal(model.dirty, false);
+  } finally {
+    h.unmount();
+  }
+});

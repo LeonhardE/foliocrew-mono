@@ -1307,3 +1307,109 @@ test("an interrupted YouTube write stays unconfirmed until a cold read sees the 
   assert.equal(await f.c.syncSavedChannelFollows(attempt), 1);
   assert.equal(f.sources[0].response.revision, 6);
 });
+
+test("controller reads resource operation receipts with bounded concurrency and skips confirmed publications", async () => {
+  const ops = Array.from({ length: 12 }, (_, i) => `op_${i}`);
+  let active = 0;
+  let maxActive = 0;
+  const gates = [];
+  const h = harness(async (_service, path) => {
+    if (path.endsWith("/vault_A/connection_A"))
+      return {
+        identity: {
+          vaultId: "vault_A",
+          rootKeyId: "r".repeat(43),
+          connectionId: "connection_A",
+          bindingFingerprint: "b".repeat(64),
+        },
+      };
+    if (path.endsWith("/resource-consent")) return { operations: ops };
+    if (path.includes("/resource-operations/")) {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      return new Promise((resolve) => {
+        gates.push(() => {
+          active--;
+          resolve({ operationId: path.split("/").at(-1) });
+        });
+      });
+    }
+    throw Error("unexpected:" + path);
+  });
+  h.w.verifyPersistentPolicy = async ({ receipts }) => {
+    assert.deepEqual([...receipts.map((r) => r.operationId)], ops);
+    return {
+      permissions: [
+        {
+          status: "active",
+          permissionId: "perm_1",
+          permissionEpoch: 1,
+          sourceEpoch: 1,
+          ref: {
+            kind: "holdings",
+            sourceService: "portfolio",
+            resourceId: "holdings_A",
+            incarnation: "inc_A",
+          },
+        },
+      ],
+    };
+  };
+  const reading = h.c.context(connection);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(maxActive, 5);
+  while (gates.length) {
+    while (gates.length) gates.shift()();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  const context = await reading;
+  assert.equal(context.receipts.length, 12);
+
+  // Confirmed publication skip in approveReviewed
+  const item = {
+    ref: {
+      kind: "holdings",
+      sourceService: "portfolio",
+      resourceId: "holdings_A",
+      incarnation: "inc_A",
+    },
+    sourceEpoch: 1,
+    revision: 3,
+    state: "active",
+    snapshotId: "snap_3",
+  };
+  const taskPacket = {
+    metadata: {
+      taskId: "task_A",
+      taskVersion: 1,
+      executionEpoch: 1,
+      resourceBindings: [{ ref: item.ref, sourceEpoch: 1 }],
+    },
+  };
+  const published = [];
+  let confirmedSet = new Set(["snap_3:3"]);
+  h.c.context = async () => context;
+  h.c.catalogue = async () => ({
+    groups: [{ kind: "holdings", items: [item] }],
+  });
+  h.c.taskAuthority = async () => ({ authority: null });
+  h.c.publishResource = async (_conn, _ctx, target) => {
+    published.push(target.snapshotId);
+  };
+  h.c.send = async () => {};
+  h.w.preparePersistentConsent = async () => ({ kind: "no_change" });
+  h.w.preparePersistentTask = async () => ({ kind: "no_change", authority: { fingerprint: "fp" } });
+  h.w.hasConfirmedResourcePublication = (q) => confirmedSet.has(`${q.snapshotId}:${q.revision}`);
+
+  await h.c.approveReviewed(connection, [{ taskId: "task_A", packet: taskPacket }], null, false, {
+    beforePublish: async () => {},
+  });
+  assert.deepEqual(published, []);
+
+  item.revision = 4;
+  item.snapshotId = "snap_4";
+  await h.c.approveReviewed(connection, [{ taskId: "task_A", packet: taskPacket }], null, false, {
+    beforePublish: async () => {},
+  });
+  assert.deepEqual(published, ["snap_4"]);
+});

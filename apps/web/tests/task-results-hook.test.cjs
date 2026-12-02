@@ -1044,3 +1044,14 @@ test("late provider replies cannot label another Owner or unlock generation and 
   assert.equal(m.providerFor(m.rows[0]), "muse");
   h.close();
 });
+
+test("opening a result does not invalidate overview or refetch task metadata", async () => {
+  const h = harness();
+  let m = await h.ready();
+  const beforeTaskGets = h.calls.filter((c) => c.path.startsWith("/api/v2/tasks/")).length;
+  await m.open(m.rows[0]);
+  m = h.render();
+  assert.ok(m.detail);
+  assert.equal(h.calls.filter((c) => c.path.startsWith("/api/v2/tasks/")).length, beforeTaskGets);
+  h.close();
+});

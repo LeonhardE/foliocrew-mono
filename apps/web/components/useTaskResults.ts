@@ -416,7 +416,6 @@ export function useTaskResults(
   loadAgain.current = load;
   const read = useCallback(
     async (row: ResultRow, freshRead = true) => {
-      if (freshRead) overview?.invalidate(false);
       const start = live.current,
         epoch = generation.current;
       if (!start.scope) throw Error("cancelled");
@@ -490,8 +489,6 @@ export function useTaskResults(
       attemptedRead.current.delete(`${start.scope}:${resultKey(row)}:${row.metadata.stateVersion}`);
       update({ busy: true, error: "", detail: null }, start.scope);
       try {
-        // Ordinary task read applies current deletion visibility before a cached report can be shown.
-        await api(`/api/v2/tasks/${row.metadata.taskId}`, { fresh: true }, start.scope);
         const detail = await read(row, true);
         if (serial !== selectedSerial.current || live.current.scope !== start.scope) return;
         merge([detail.row], start.scope);
@@ -1006,7 +1003,6 @@ export function useTaskResults(
         if (value.revision !== undefined && value.revision !== 1) throw Error("not_found");
         const raw = await api(resultRecordPath(workspace.vault!.vaultId, value.resultId));
         const meta = persistentResultMetadata(raw.metadata);
-        await api(`/api/v2/tasks/${meta.taskId}`, { fresh: true });
         if (!stopped && link.current === value) {
           resolvedLink.current = { scope, hash, at: Date.now() };
           setLinkedRow({ kind: "persistent", metadata: meta, triggerKind: "legacy_unknown" });
