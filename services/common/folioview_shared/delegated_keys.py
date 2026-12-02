@@ -253,3 +253,24 @@ class KeyCache:
             if kid not in self._keys:
                 raise UnknownKey()
             return copy.deepcopy(self._keys[kid])
+
+    def warm(self) -> bool:
+        """Best-effort JWKS pre-warm during startup; failures never trigger cooldown."""
+        try:
+            with self._lock:
+                now = self._now()
+                if bool(self._keys) and now < self._expires:
+                    return True
+                keys = _parse_keys(
+                    self._transport(
+                        self._url, timeout_seconds=self._timeout, max_bytes=MAX_JWKS_BYTES
+                    )
+                )
+                fetched_at = self._now()
+                self._last_attempt = now
+                self._keys = keys
+                self._expires = fetched_at + self._ttl
+                self._last_refresh_failed = False
+                return True
+        except Exception:
+            return False

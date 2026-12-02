@@ -1,6 +1,7 @@
 """Shared infrastructure behavior, independent from service business modules."""
 
 import unittest
+from contextlib import asynccontextmanager
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
@@ -54,6 +55,39 @@ class PrivateHTTPTests(unittest.TestCase):
             self.assertEqual(response.status_code, status)
             self.assertEqual(response.headers["cache-control"], "no-store")
             self.assertNotIn("access-control-allow-credentials", response.headers)
+            if status == 200:
+                self.assertEqual(response.headers["access-control-max-age"], "7200")
+
+    def test_create_app_supports_lifespan_while_keeping_timing_and_private_guards(self):
+        events = []
+
+        @asynccontextmanager
+        async def lifespan(_app):
+            events.append("startup")
+            yield
+            events.append("shutdown")
+
+        app = create_app("Lifespan Service", private=True, lifespan=lifespan)
+
+        @app.get("/api/v1/ping")
+        def ping():
+            return {"ok": True}
+
+        @app.get("/api/v1/fail")
+        def fail():
+            raise RuntimeError("private implementation detail")
+
+        with TestClient(app) as client:
+            ok_response = client.get("/api/v1/ping")
+            err_response = client.get("/api/v1/fail")
+
+        self.assertEqual(events, ["startup", "shutdown"])
+        self.assertEqual(ok_response.status_code, 200)
+        self.assertEqual(ok_response.headers["cache-control"], "no-store")
+        self.assertIn("fv_app;dur=", ok_response.headers["server-timing"])
+        self.assertEqual(err_response.status_code, 503)
+        self.assertEqual(err_response.headers["cache-control"], "no-store")
+        self.assertNotIn("private implementation detail", err_response.text)
 
     def test_private_app_default_routes_sanitize_unexpected_failures(self):
         app = create_app("Default private route", private=True)
