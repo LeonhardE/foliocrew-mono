@@ -747,3 +747,173 @@ test("Work subscription reuses prefetched summary workEvents without extra HTTP 
   assert.equal(calls.length, 1);
   h.close();
 });
+
+test("TaskCenterPanel reuses matching rules and confirmed set_rules definitions without extra GETs", async () => {
+  const initialSchedule = {
+    frequency: "daily",
+    days: [],
+    localTime: "15:37",
+    timeZone: "America/Toronto",
+  };
+  let reads = 0;
+  let rulesControl;
+  const p = picker({
+    mode: "available",
+    schedule: initialSchedule,
+    setup({ model, center, persistent }) {
+      const def = {
+        taskVersion: 1,
+        executionEpoch: 1,
+        ruleVersion: 1,
+        definitionVersion: 1,
+        lifecycleEpoch: 1,
+        status: "active",
+        schedule: initialSchedule,
+      };
+      Object.assign(model.selected, { executionEpoch: 1, vaultId: "vault_A" });
+      const row = {
+        assignment: {
+          assignmentId: "assignment_A",
+          assignmentVersion: 1,
+          provider: "muse",
+          status: "active",
+          taskVersion: 1,
+          executionEpoch: 1,
+          ruleVersion: 1,
+          lifecycleEpoch: 1,
+          credential: { connectionId: "connection_A", clientId: "client_A", vaultId: "vault_A" },
+          authorityFingerprint: "same_publication",
+        },
+        authority: { fingerprint: "same_publication" },
+        plan: { currentAssignment: true },
+      };
+      const state = {
+        taskId: "task_A",
+        taskVersion: 1,
+        executionEpoch: 1,
+        rules: { definition: def, control: { signed: true } },
+        assignments: [row],
+      };
+      Object.assign(center.selectedRecord, state);
+      center.currentAssignments = [row];
+      center.executors.providers = ["muse"];
+      center.base = (id) => id;
+      center.api = async () => {
+        reads++;
+        return state;
+      };
+      center.load = async () => {};
+      center.confirmedRules = (receipt) => rulesControl?.get(receipt) ?? null;
+      center.command = async (_id, action, value) => {
+        if (action === "set_rules") {
+          const updated = { ...def, schedule: value, ruleVersion: 2, definitionVersion: 2 };
+          const receipt = { operationId: "op_set_rules", definition: updated };
+          rulesControl = new Map([[receipt, { definition: updated, control: { signed: "new" } }]]);
+          return receipt;
+        }
+        return {};
+      };
+      persistent.views = [
+        {
+          connection: {
+            provider: "muse",
+            status: "active",
+            connectionId: "connection_A",
+            clientId: "client_A",
+            vaultId: "vault_A",
+          },
+          credential: {
+            status: "active",
+            reference: { connectionId: "connection_A", clientId: "client_A", vaultId: "vault_A" },
+          },
+        },
+      ];
+    },
+  });
+  try {
+    // 1. Removing an executor without changing schedule reuses record without a pre-command GET
+    const muse = all(p.draw(), (n) => n.type === "label" && text(n) === "Muse")[0];
+    all(muse, (n) => n.type === "input")[0].props.onChange({ target: { checked: false } });
+    p.button(p.draw(), p.messages.next).props.onClick();
+    p.button(p.draw(), p.messages.confirm).props.onClick();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(reads, 0);
+  } finally {
+    p.close();
+  }
+
+  let postReads = 0;
+  let postRulesControl;
+  const p2 = picker({
+    mode: "available",
+    schedule: initialSchedule,
+    setup({ model, center, persistent }) {
+      const def = {
+        taskVersion: 1,
+        executionEpoch: 1,
+        ruleVersion: 1,
+        definitionVersion: 1,
+        lifecycleEpoch: 1,
+        status: "active",
+        schedule: initialSchedule,
+      };
+      Object.assign(model.selected, { executionEpoch: 1, vaultId: "vault_A" });
+      const row = {
+        assignment: {
+          assignmentId: "assignment_A",
+          assignmentVersion: 1,
+          provider: "muse",
+          status: "active",
+          taskVersion: 1,
+          executionEpoch: 1,
+          ruleVersion: 1,
+          lifecycleEpoch: 1,
+          credential: { connectionId: "connection_A", clientId: "client_A", vaultId: "vault_A" },
+          authorityFingerprint: "same_publication",
+        },
+        authority: { fingerprint: "same_publication" },
+        plan: { currentAssignment: true },
+      };
+      const state = {
+        taskId: "task_A",
+        taskVersion: 1,
+        executionEpoch: 1,
+        rules: { definition: def, control: { signed: true } },
+        assignments: [row],
+      };
+      Object.assign(center.selectedRecord, state);
+      center.currentAssignments = [row];
+      center.executors.providers = [];
+      center.base = (id) => id;
+      center.api = async () => {
+        postReads++;
+        return state;
+      };
+      center.load = async () => {};
+      center.confirmedRules = (receipt) => postRulesControl?.get(receipt) ?? null;
+      center.command = async (_id, action, value) => {
+        if (action === "set_rules") {
+          const updated = { ...def, schedule: value, ruleVersion: 2, definitionVersion: 2 };
+          const receipt = { operationId: "op_set_rules", definition: updated };
+          postRulesControl = new Map([
+            [receipt, { definition: updated, control: { signed: "new" } }],
+          ]);
+          return receipt;
+        }
+        return {};
+      };
+      persistent.views = [];
+    },
+  });
+  try {
+    // 2. Modifying schedule uses confirmed set_rules receipt with zero post-command GET
+    const time = all(p2.draw(), (n) => n.type === "input" && n.props.type === "time")[0];
+    time.props.onChange({ target: { value: "14:37" } });
+    p2.button(p2.draw(), p2.messages.next).props.onClick();
+    p2.button(p2.draw(), p2.messages.confirm).props.onClick();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(postReads, 0);
+  } finally {
+    p2.close();
+  }
+});

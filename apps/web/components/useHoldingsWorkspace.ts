@@ -3762,6 +3762,13 @@ export function useHoldingsWorkspace(
       taskCall((instance) => instance.finishPersistentPending(actor, receipt)),
     [taskCall],
   );
+  const hasConfirmedResourcePublication = useCallback(
+    (query: Parameters<EncryptedVaultSession["hasConfirmedResourcePublication"]>[0]) =>
+      stateRef.current.phase === "unlocked" && session.current?.owner === owner
+        ? session.current.instance.hasConfirmedResourcePublication(query)
+        : false,
+    [owner],
+  );
   const openTask = useCallback(
     (task: EncryptedTask) => taskCall((instance) => instance.openTask(task)),
     [taskCall],
@@ -6006,6 +6013,7 @@ export function useHoldingsWorkspace(
     signPersistentResultState,
     loadPersistentPending,
     finishPersistentPending,
+    hasConfirmedResourcePublication,
     openTask,
     listAgentOutbox,
     publicAgentAnchor,

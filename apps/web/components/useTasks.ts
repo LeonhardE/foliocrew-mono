@@ -59,7 +59,15 @@ type Editor = {
   baseVersion: number;
   taskId: string;
   packet: EncryptedTask | null;
+  savedForm?: TaskContent;
 };
+function isEditorDirty(current: Editor, form: TaskContent, bindings: ResourceBindingMetadata[]) {
+  if (!current.packet || !current.savedForm) return true;
+  return (
+    JSON.stringify(form) !== JSON.stringify(current.savedForm) ||
+    bindingsKey(bindings) !== bindingsKey(current.packet.metadata.resourceBindings)
+  );
+}
 type State = {
   owner: string | null;
   privateScope: string | null;
@@ -753,11 +761,12 @@ export function useTasks(
         fail(new TaskError("unsaved_draft"));
         return;
       }
+      const nextForm = clone(form);
       reviewed.current = null;
       updatePrivate((previous) => ({
         ...previous,
-        form: clone(form),
-        dirty: true,
+        form: nextForm,
+        dirty: isEditorDirty(editor.current!, nextForm, previous.bindings),
         preview: null,
         confirmation: null,
         confirmationReasons: [],
@@ -781,11 +790,12 @@ export function useTasks(
         fail(new TaskError("unsaved_draft"));
         return;
       }
+      const nextBindings = clone(bindings);
       reviewed.current = null;
       updatePrivate((previous) => ({
         ...previous,
-        bindings: clone(bindings),
-        dirty: true,
+        bindings: nextBindings,
+        dirty: previous.form ? isEditorDirty(editor.current!, previous.form, nextBindings) : true,
         preview: null,
         confirmation: null,
         confirmationReasons: [],
@@ -936,7 +946,7 @@ export function useTasks(
                       verified.rootKeyId !== rootKeyId
                     )
                       throw new TaskError("version_conflict");
-                    if (bundledVault.status === "ready")
+                    if (userAuthority || bundledVault.status === "ready")
                       verifiedReceiptAt = userAuthority ? authorityStartedAt : receivedAt;
                   }
                   return value;
@@ -1068,6 +1078,7 @@ export function useTasks(
             revision: draft?.revision ?? 0,
             baseVersion: packet.metadata.taskVersion,
             packet,
+            savedForm: clone(form),
           };
           reviewed.current = null;
           updatePrivate((previous) => ({
@@ -1136,7 +1147,8 @@ export function useTasks(
           context.assert();
           if (!restored) throw new TaskError("not_found");
           let packet: EncryptedTask | null = null,
-            head: EncryptedTask | null = null;
+            head: EncryptedTask | null = null,
+            savedForm: TaskContent | undefined;
           if (restored.baseVersion > 0) {
             await live.current.workspace.refreshVault(context.signal);
             context.assert();
@@ -1156,7 +1168,7 @@ export function useTasks(
               packet.metadata.taskVersion !== restored.baseVersion
             )
               throw new TaskError("invalid_response");
-            await live.current.workspace.openTask(packet);
+            savedForm = clone(await live.current.workspace.openTask(packet));
             context.assert();
           }
           context.assert();
@@ -1168,6 +1180,7 @@ export function useTasks(
             baseVersion: restored.baseVersion,
             taskId: restored.taskId,
             packet,
+            savedForm,
           };
           reviewed.current = null;
           updatePrivate((previous) => ({
@@ -1329,6 +1342,7 @@ export function useTasks(
         taskId: packet.taskId,
         baseVersion: head.metadata.taskVersion,
         packet: head,
+        savedForm: clone(form),
       };
       reviewed.current = null;
       updatePrivate((previous) => ({

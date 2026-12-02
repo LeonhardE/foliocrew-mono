@@ -333,8 +333,7 @@ export function TaskCenterView({
           record?.taskId === selected.taskId &&
           record.taskVersion === selected.taskVersion &&
           record.executionEpoch === selected.executionEpoch &&
-          record.rules &&
-          !matchesSchedule(record.rules.definition)
+          record.rules
             ? record
             : await center.api(center.base(selected.taskId));
         assertScope();
@@ -351,8 +350,11 @@ export function TaskCenterView({
           !matchesSchedule(d)
         ) {
           assertScope();
-          await center.command(selected.taskId, "set_rules", desired, state, false);
-          state = await center.api(center.base(selected.taskId));
+          const receipt = await center.command(selected.taskId, "set_rules", desired, state, false);
+          const confirmed = center.confirmedRules?.(receipt);
+          state = confirmed
+            ? { ...state, rules: confirmed }
+            : await center.api(center.base(selected.taskId));
           assertScope();
         }
         for (const row of state.assignments) {

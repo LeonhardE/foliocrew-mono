@@ -307,6 +307,7 @@ export class EncryptedVaultSession {
   private renewalOnly = false;
   private deletionOnly = false;
   private saving: Promise<void> = Promise.resolve();
+  private confirmedResourcePublications = new Set<string>();
   private pending = new Map<
     number,
     { generation: number; resolve: (v: any) => void; reject: (e: Error) => void }
@@ -2128,8 +2129,29 @@ export class EncryptedVaultSession {
       )
         throw new VaultError("operation_conflict");
       this.assert(g);
+      if (packet.kind === "publication" && packet.context?.ref) {
+        const key = resourcePublicationCacheKey({
+          vaultId: packet.context.vaultId,
+          rootKeyId: packet.context.rootKeyId,
+          connectionId: packet.context.connectionId,
+          bindingFingerprint: packet.context.bindingFingerprint,
+          permissionId: packet.context.permissionId,
+          permissionEpoch: packet.context.permissionEpoch,
+          ref: packet.context.ref,
+          sourceEpoch: packet.context.sourceEpoch,
+          revision: packet.context.sourceRevision,
+          snapshotId:
+            packet.context.ref.kind === "holdings" ? (packet.context.objectId ?? null) : null,
+        });
+        if (key) this.confirmedResourcePublications.add(key);
+      }
       return result;
     });
+  }
+  hasConfirmedResourcePublication(query: ResourcePublicationCacheQuery) {
+    if (this.closed) return false;
+    const key = resourcePublicationCacheKey(query);
+    return key ? this.confirmedResourcePublications.has(key) : false;
   }
   async verifyPersistentPlan(args: Json) {
     const g = this.generation,
@@ -3205,5 +3227,54 @@ export class EncryptedVaultSession {
     else this.worker.terminate();
     for (const request of this.pending.values()) request.reject(new VaultError("locked"));
     this.pending.clear();
+    this.confirmedResourcePublications.clear();
   }
+}
+
+export type ResourcePublicationCacheQuery = {
+  vaultId: string;
+  rootKeyId: string;
+  connectionId: string;
+  bindingFingerprint: string;
+  permissionId: string;
+  permissionEpoch: number;
+  ref: { kind: string; sourceService: string; resourceId: string; incarnation: string };
+  sourceEpoch: number;
+  revision: number;
+  snapshotId: string | null;
+};
+
+function resourcePublicationCacheKey(q: Partial<ResourcePublicationCacheQuery>) {
+  if (
+    typeof q.vaultId !== "string" ||
+    typeof q.rootKeyId !== "string" ||
+    typeof q.connectionId !== "string" ||
+    typeof q.bindingFingerprint !== "string" ||
+    typeof q.permissionId !== "string" ||
+    !Number.isSafeInteger(q.permissionEpoch) ||
+    !q.ref ||
+    typeof q.ref.kind !== "string" ||
+    typeof q.ref.sourceService !== "string" ||
+    typeof q.ref.resourceId !== "string" ||
+    typeof q.ref.incarnation !== "string" ||
+    !Number.isSafeInteger(q.sourceEpoch) ||
+    !Number.isSafeInteger(q.revision) ||
+    (q.snapshotId !== null && typeof q.snapshotId !== "string")
+  )
+    return null;
+  return JSON.stringify([
+    q.vaultId,
+    q.rootKeyId,
+    q.connectionId,
+    q.bindingFingerprint,
+    q.permissionId,
+    q.permissionEpoch,
+    q.ref.kind,
+    q.ref.sourceService,
+    q.ref.resourceId,
+    q.ref.incarnation,
+    q.sourceEpoch,
+    q.revision,
+    q.snapshotId,
+  ]);
 }
