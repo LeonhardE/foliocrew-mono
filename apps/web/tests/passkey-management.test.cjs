@@ -483,3 +483,26 @@ test("noncanonical stored credential identifiers and salts are rejected before a
     assert.equal(h.calls.length, 0);
   }
 });
+
+test("default unlock invokes navigator.credentials.get synchronously without restricting hints", async () => {
+  const h = harness(),
+    first = secret(51);
+  h.native.get = async () => credential({ first });
+  const pending = h.unlockVaultPasskey(archive());
+  assert.equal(h.calls.length, 1);
+  const options = h.calls[0].options.publicKey;
+  assert.equal(options.hints, undefined);
+  assert.equal(options.userVerification, "required");
+  assert.equal(options.allowCredentials.length, 1);
+  assert.deepEqual(options.allowCredentials[0].id, new Uint8Array(rawId));
+  assert.equal(options.allowCredentials[0].transports, undefined);
+  const opened = await pending;
+  assert.ok(new Uint8Array(opened.secret).every((n) => n === 51));
+  zero(first);
+  const explicitLocal = harness(),
+    localSecret = secret(52);
+  explicitLocal.native.get = async () => credential({ first: localSecret });
+  await explicitLocal.unlockVaultPasskey(archive(), { method: "local" });
+  assert.equal(explicitLocal.calls[0].options.publicKey.hints.join(","), "client-device");
+  zero(localSecret);
+});

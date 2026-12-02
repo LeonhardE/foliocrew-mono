@@ -5085,3 +5085,75 @@ test("source creation journal recovery keeps an unaccepted current Vault in lega
     await x.close();
   }
 });
+
+test("unlock overlaps synchronous Passkey prompt with readCurrent and completes with one prompt when archive matches", async () => {
+  const h = harness();
+  const model = await ready(h);
+  const gate = deferred();
+  h.holdCurrent(gate);
+  const job = model.unlock();
+  assert.equal(h.counts().passkeyCalls, 1);
+  h.holdCurrent(null);
+  gate.resolve(
+    new Response(
+      JSON.stringify({ contractVersion: CONTRACT, vault: model.vault, sources: [source] }),
+    ),
+  );
+  h.resolvePasskey();
+  await job;
+  assert.equal(h.render().phase, "unlocked");
+  assert.equal(h.counts().passkeyCalls, 1);
+  h.unmount();
+});
+
+test("unlock invokes Passkey before waiting on readCurrent and aborts/zeros stale secret if archive rotated", async () => {
+  const gate = deferred();
+  const staleSecret = new Uint8Array(32).fill(42).buffer;
+  const freshSecret = new Uint8Array(32).fill(9).buffer;
+  let calls = 0;
+  const h = harness({
+    passkeyMaterial: () => {
+      calls += 1;
+      return {
+        credentialId: calls === 1 ? "credential" : "rotated_credential",
+        prfSalt: calls === 1 ? "salt" : "rotated_salt",
+        secret: calls === 1 ? staleSecret : freshSecret,
+      };
+    },
+  });
+  const model = await ready(h);
+  assert.equal(model.phase, "locked");
+  const rotatedVault = {
+    ...model.vault,
+    archive: {
+      ...model.vault.archive,
+      credentialId: "rotated_credential",
+      prfSalt: "rotated_salt",
+    },
+  };
+  h.setRemoteVault(rotatedVault);
+  h.holdCurrent(gate);
+  const job = model.unlock();
+  assert.equal(h.counts().passkeyCalls, 1);
+  assert.equal(h.passkeyArchives[0].credentialId, model.vault.archive.credentialId);
+  const earlySignal = h.passkeyOptions[0].signal;
+  assert.equal(earlySignal.aborted, false);
+  h.resolvePasskey();
+  h.waitForPasskey();
+  h.holdCurrent(null);
+  gate.resolve(
+    new Response(
+      JSON.stringify({ contractVersion: CONTRACT, vault: rotatedVault, sources: [source] }),
+    ),
+  );
+  await settle();
+  assert.equal(earlySignal.aborted, true);
+  assert.ok(new Uint8Array(staleSecret).every((b) => b === 0));
+  assert.equal(h.counts().passkeyCalls, 2);
+  assert.equal(h.passkeyArchives[1].credentialId, "rotated_credential");
+  h.resolvePasskey();
+  await job;
+  assert.equal(h.render().phase, "unlocked");
+  assert.equal(h.counts().passkeyCalls, 2);
+  h.unmount();
+});
