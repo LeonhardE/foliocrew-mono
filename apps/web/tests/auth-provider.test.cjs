@@ -750,6 +750,21 @@ test("manual quote refresh sends the workspace token only to the admitted Market
     assert.deepEqual(JSON.parse(options.body), json);
     assert.equal(options.credentials, "omit");
     assert.equal(options.redirect, "error");
+    const twelve = {
+      instruments: Array.from({ length: 12 }, (_, idx) => ({
+        symbol: `SYM${idx}`,
+        market: "XNAS",
+        currency: "USD",
+      })),
+    };
+    await load(route, twelve);
+    assert.equal(JSON.parse(harness.requests.at(-1)[1].body).instruments.length, 12);
+    await assert.rejects(
+      load(route, {
+        instruments: [...twelve.instruments, { symbol: "SYM12", market: "XNAS", currency: "USD" }],
+      }),
+      /Invalid private API request/,
+    );
   }
 });
 
