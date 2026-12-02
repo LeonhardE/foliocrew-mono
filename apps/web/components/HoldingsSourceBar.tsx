@@ -116,6 +116,9 @@ export function HoldingsSourceBar({
     const direct = sameIncarnation(metadata?.source?.resourceRef, source.resourceRef)
       ? metadata
       : null;
+    const authority = model.vault?.userAuthority?.sources?.find((entry) =>
+      sameIncarnation(entry.binding.ref, source.resourceRef),
+    );
     if (
       receipt?.state === "deleted" ||
       direct?.state === "deleted" ||
@@ -128,6 +131,8 @@ export function HoldingsSourceBar({
       return { source, state: item.state };
     if (direct && direct.source.sourceEpoch >= source.sourceEpoch)
       return { source, state: direct.state };
+    if (authority && authority.binding.sourceEpoch >= source.sourceEpoch)
+      return { source, state: authority.state };
     return { source, state: null };
   });
   const rows = states

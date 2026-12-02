@@ -3824,6 +3824,7 @@ function sharedResourceView(h) {
       "@/components/useHoldingsWorkspace": {},
       "@/lib/holdings-facts": component("../lib/holdings-facts.ts"),
       "./HoldingsEditor": { __esModule: true, default: () => null },
+      "./HoldingsValuation": { __esModule: true, default: () => null },
       "./ResourceLibrary": { __esModule: true, default: () => null },
       "./PasskeyHelp": {},
       "./HoldingsSourceBar": {},

@@ -11,6 +11,7 @@ const {
   deferred,
   contracts,
   ref,
+  at,
 } = require("./resource-library-helpers.cjs");
 function harness({ legacy = false, externalWatchlist = true } = {}) {
   const ui = hooks(),
@@ -62,6 +63,58 @@ function harness({ legacy = false, externalWatchlist = true } = {}) {
       }
       return response(catalogue());
     }
+    if (path.endsWith("/directory/read")) {
+      const body = options.json;
+      return response({
+        contractVersion: contracts.RESOURCE_CONTRACT,
+        profile: contracts.PRIVATE_DIRECTORY_PROFILE,
+        ownerSubject: body.ownerSubject,
+        vaultId: body.vaultId,
+        nonce: body.nonce,
+        registry: {
+          registryEpoch: 1,
+          registrySequence: 1,
+          keyEpoch: 1,
+          checkpointDigest: "a".repeat(64),
+        },
+        sourcesDigest: "b".repeat(64),
+        holdings: [
+          {
+            ref: ref("holdings"),
+            sourceEpoch: 1,
+            state: "active",
+            revision: 1,
+          },
+          {
+            ref: { ...ref("holdings"), resourceId: "holdings_b", incarnation: "inc_b" },
+            sourceEpoch: 1,
+            state: "active",
+            revision: 1,
+          },
+        ],
+        lists: [
+          {
+            kind: "watchlist",
+            sourceService: "user",
+            state: "ready",
+            ref: ref("watchlist"),
+            revision: 1,
+            sourceEpoch: 1,
+            updatedAt: at,
+          },
+          {
+            kind: "channel_follows",
+            sourceService: "user",
+            state: "empty",
+            ref: ref("channel_follows"),
+            revision: 0,
+            sourceEpoch: 1,
+            updatedAt: at,
+          },
+        ],
+        readAt: at,
+      });
+    }
     if (path.endsWith("/private-display-names/capabilities"))
       return holdNames ? namesGate.promise : response({}, 404);
     if (path.endsWith("/watchlist")) return watchGate.promise;
@@ -75,10 +128,12 @@ function harness({ legacy = false, externalWatchlist = true } = {}) {
       profile: {},
       sessionKey: owner,
       agentHubConfigured: true,
+      ownerCapabilities: { userVault: true },
       requestPrivate,
     }),
   };
   const globals = {
+    crypto: globalThis.crypto,
     document: {
       get visibilityState() {
         return visible ? "visible" : "hidden";
@@ -131,6 +186,7 @@ function harness({ legacy = false, externalWatchlist = true } = {}) {
       "@/components/useHoldingsWorkspace": {},
       "@/lib/holdings-facts": compile("../lib/holdings-facts.ts"),
       "./HoldingsEditor": { __esModule: true, default: () => null },
+      "./HoldingsValuation": { __esModule: true, default: () => null },
       "./ResourceLibrary": lib,
       "./PasskeyHelp": {},
       "./HoldingsSourceBar": {},
@@ -636,6 +692,35 @@ test("a completed matching publication survives a same-scope initialization gap 
     await h.settle();
     assert.equal(h.cats().length, 2);
     await h.reply(1);
+  } finally {
+    h.close();
+  }
+});
+test("multi-source transferred vault reads User directory first and upgrades to Hub catalogue only on demand", async () => {
+  const h = harness();
+  try {
+    h.render();
+    h.modelPatch({
+      canWriteState: true,
+      readStored: async () => {},
+      sources: [
+        { resourceRef: ref("holdings"), sourceEpoch: 1 },
+        {
+          resourceRef: { ...ref("holdings"), resourceId: "holdings_b", incarnation: "inc_b" },
+          sourceEpoch: 1,
+        },
+      ],
+    });
+    h.unlock({ archive: { ownerSubject: "a".repeat(64) }, userAuthority: {} });
+    await h.settle();
+    assert.equal(h.cats().length, 0);
+    assert.equal(h.calls.filter((c) => c.path.endsWith("/directory/read")).length, 1);
+    assert.equal(h.model.catalogue.data.groups[0].items.length, 2);
+    const workspace = all(h.tree, (n) => typeof n.props?.onRequestCatalogue === "function")[0];
+    assert.ok(workspace);
+    workspace.props.onRequestCatalogue();
+    await h.settle();
+    assert.equal(h.cats().length, 1);
   } finally {
     h.close();
   }

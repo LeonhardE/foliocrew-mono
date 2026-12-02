@@ -430,6 +430,7 @@ test("the actual ResourcesPanel binds only the selected current source metadata 
     "@/components/useHoldingsWorkspace": {},
     "@/lib/holdings-facts": compile("../lib/holdings-facts.ts"),
     "./HoldingsEditor": { __esModule: true, default: () => null },
+    "./HoldingsValuation": { __esModule: true, default: () => null },
     "./ResourceLibrary": { __esModule: true, default: Library },
     "./PasskeyHelp": {},
     "./HoldingsSourceBar": {},

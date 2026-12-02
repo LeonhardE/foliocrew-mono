@@ -403,7 +403,7 @@ export default function HoldingsValuation({
       <LoadingIndicator
         busy={view.busy}
         hasContent
-        label={t(view.progress?.phase === "cache" ? "loadingPrices" : "updating")}
+        label={t(!view.prices || view.progress?.phase === "cache" ? "loadingPrices" : "updating")}
       />
       {view.busy && view.progress && view.progress.total > 0 && (
         <progress

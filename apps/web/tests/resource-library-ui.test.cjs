@@ -146,3 +146,54 @@ test("an unrequested or first-loading channel list is unknown rather than an inv
   );
   assert.doesNotMatch(holdings, /No creators yet|Could not load|aria-busy="true"/);
 });
+
+test("visited library tabs remain mounted with hidden attribute instead of unmounting", () => {
+  const { hooks, jsx, all } = require("./resource-ui-harness.cjs");
+  const h = hooks();
+  const locale = "en";
+  const messages = require(`../messages/${locale}.json`);
+  const { ResourceLibraryView } = compile("../components/ResourceLibrary.tsx", {
+    react: h.react,
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
+    "next-intl": {
+      useTranslations: (namespace) => createTranslator({ locale, messages, namespace }),
+    },
+    "./useResourceLibrary": {},
+    "./AuthProvider": {
+      useAuth: () => ({ status: "authenticated", sessionKey: "owner_A:1", profile: {} }),
+    },
+    "./ResourceLibrary.module.css": {
+      __esModule: true,
+      default: new Proxy({}, { get: (_object, name) => name }),
+    },
+  });
+  const renderInteractive = () =>
+    h.render(() =>
+      ResourceLibraryView({
+        model: model(),
+        onOpenWatchlist() {},
+        children: jsx("p", { children: "EXISTING_ENCRYPTED_HOLDINGS" }),
+      }),
+    );
+  let tree = renderInteractive();
+  const findButtons = (node) => all(node, (n) => n.type === "button");
+  const findSections = (node) => all(node, (n) => n.type === "section");
+  assert.equal(findSections(tree).length, 1);
+  findButtons(tree)
+    .find((b) => String(b.props.children).includes("YouTube follows"))
+    .props.onClick();
+  tree = renderInteractive();
+  let sections = findSections(tree);
+  assert.equal(sections.length, 2);
+  assert.equal(sections[0].props.hidden, true);
+  assert.equal(sections[1].props.hidden, false);
+  findButtons(tree)
+    .find((b) => String(b.props.children).includes("Holdings"))
+    .props.onClick();
+  tree = renderInteractive();
+  sections = findSections(tree);
+  assert.equal(sections.length, 2);
+  assert.equal(sections[0].props.hidden, false);
+  assert.equal(sections[1].props.hidden, true);
+  h.close();
+});

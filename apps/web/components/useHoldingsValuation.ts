@@ -4,6 +4,7 @@ import type { HoldingsWorkspace } from "./useHoldingsWorkspace";
 import { asFacts } from "@/lib/holdings-facts";
 import {
   displayCurrencies,
+  fxLegs,
   valuePortfolio,
   type Currency,
   type PriceSet,
@@ -91,18 +92,27 @@ export function useHoldingsValuation(
   }, [key, defaultCurrency, model.displayCache]);
   useEffect(() => {
     if (!active || !key || !facts || !defaultCurrency) return;
-    const controller = new AbortController(),
-      cache = model.displayCache;
-    running.current = controller;
+    const cache = model.displayCache;
     const previous = cache.valuations.get(key) as PriceSet | undefined;
+    const forced = force.current === key;
+    force.current = null;
+    const fxReady =
+      previous &&
+      fxLegs(facts, defaultCurrency).every((pair) =>
+        previous.fx.items.some((item) => item.base === pair.base && item.quote === pair.quote),
+      );
+    if (!forced && previous && !quoteCheckDue(previous) && fxReady) {
+      setState({ key, prices: previous, busy: false, error: false, progress: null });
+      return;
+    }
+    const controller = new AbortController();
+    running.current = controller;
     const owns = () =>
       !controller.signal.aborted &&
       live.current === key &&
       cache.scope === scope &&
       cache.revision === cacheRevision;
     setState({ key, prices: previous ?? null, busy: true, error: false, progress: null });
-    const forced = force.current === key;
-    force.current = null;
     const keepSelection = (next: PriceSet) => {
       const selection = (cache.valuations.get(key) as PriceSet | undefined)?.displaySelection;
       return selection ? { ...next, displaySelection: selection } : next;

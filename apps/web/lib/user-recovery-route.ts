@@ -10,6 +10,7 @@ export const OWNER_CURRENT_PROFILE = "folioview.owner-current-user-vault.v1";
 export const PRIVATE_DISPLAY_NAME_PROFILE = "folioview.private-display-name.v1";
 export const USER_KEY_RENEWAL_PROFILE = "folioview.owner-user-key-renewal.v1";
 export const USER_ARCHIVE_LIFECYCLE_PROFILE = "folioview.owner-user-archive-lifecycle.v1";
+export const PRIVATE_DIRECTORY_PROFILE = "folioview.owner-private-resource-directory.v1";
 export const OWNER_CURRENT_PATH = "/api/v3/private-resources/vaults/current/read";
 
 const SCOPE = ["contractVersion", "profile", "ownerSubject", "vaultId"];
@@ -70,10 +71,14 @@ const RULES = {
     profile: PRIVATE_DISPLAY_NAME_PROFILE,
     keys: [...SCOPE, "sourceId", "operationId", "command"],
   },
+  "directory/read": {
+    profile: PRIVATE_DIRECTORY_PROFILE,
+    keys: [...SCOPE, "nonce"],
+  },
 } as const;
 
 const ROUTE =
-  /^\/api\/v3\/private-resources\/vaults\/([A-Za-z0-9][A-Za-z0-9_-]{0,127})\/(recovery-evidence|registry-pages\/read|original-registry-head\/read|registry-start\/read|registry\/advance|display-names\/(?:read|write)|archive-lifecycle\/(?:read|advance|removal)|key-renewals\/(?:read|apply))$/;
+  /^\/api\/v3\/private-resources\/vaults\/([A-Za-z0-9][A-Za-z0-9_-]{0,127})\/(recovery-evidence|registry-pages\/read|original-registry-head\/read|registry-start\/read|registry\/advance|display-names\/(?:read|write)|directory\/read|archive-lifecycle\/(?:read|advance|removal)|key-renewals\/(?:read|apply))$/;
 const HOLDINGS_ROUTE =
   /^\/api\/v3\/private-resources\/vaults\/([A-Za-z0-9][A-Za-z0-9_-]{0,127})\/holdings-sources\/([A-Za-z0-9][A-Za-z0-9_-]{0,127})$/;
 

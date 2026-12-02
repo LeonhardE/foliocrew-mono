@@ -84,6 +84,9 @@
   margin: 24px 0;
   min-width: 0;
 }
+.section[hidden] {
+  display: none;
+}
 .section:has(> .heading) {
   background: var(--panel);
   border: 1px solid var(--border);

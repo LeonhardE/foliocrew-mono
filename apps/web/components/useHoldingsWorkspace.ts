@@ -1280,6 +1280,7 @@ export function useHoldingsWorkspace(
       freshVault?: Vault,
       skipView = false,
       reloadAuthority?: () => Promise<SavedHoldings | null>,
+      allowViewDuringUnlock = false,
     ): Promise<SavedHoldings | null> => {
       const instance = liveSession();
       const vault = freshVault ?? stateRef.current.vault;
@@ -1297,12 +1298,13 @@ export function useHoldingsWorkspace(
       if (
         freshVault &&
         !skipView &&
-        stateRef.current.phase === "unlocked" &&
-        stateRef.current.canWriteState &&
-        !stateRef.current.needsDeviceApproval &&
-        !stateRef.current.sourceMutation &&
-        !stateRef.current.staleSourceMutation &&
-        !stateRef.current.hasPending
+        (allowViewDuringUnlock ||
+          (stateRef.current.phase === "unlocked" &&
+            stateRef.current.canWriteState &&
+            !stateRef.current.needsDeviceApproval &&
+            !stateRef.current.sourceMutation &&
+            !stateRef.current.staleSourceMutation &&
+            !stateRef.current.hasPending))
       ) {
         const [mutation, outbox] = await Promise.all([
           instance.loadSourceMutation(source.resourceRef.resourceId),
@@ -1961,7 +1963,23 @@ export function useHoldingsWorkspace(
               : selectedSource(refreshed.sources, stateRef.current.selectedSourceId);
             if (!options?.forResults && capabilitiesRef.current.portfolio && nextSource) {
               try {
-                await readSaved(nextSource, signal, assertActive);
+                const canWriteOnUnlock = readOnly ? Boolean(resultAccess?.canWriteState) : true;
+                const cleanForView =
+                  canWriteOnUnlock &&
+                  (selectedWasRemoved ||
+                    (!stateRef.current.sourceMutation &&
+                      !stateRef.current.staleSourceMutation &&
+                      !stateRef.current.hasPending));
+                await readSaved(
+                  nextSource,
+                  signal,
+                  assertActive,
+                  false,
+                  displayVault,
+                  false,
+                  undefined,
+                  cleanForView,
+                );
               } catch (error) {
                 assertActive();
                 if (!(error instanceof WorkspaceError) || error.code !== "service_unavailable")
