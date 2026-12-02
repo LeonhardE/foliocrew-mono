@@ -1537,6 +1537,9 @@ function harness({
 async function ready(h) {
   h.render();
   await settle();
+  for (let i = 0; i < 50 && h.render().phase === "checking"; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
   return h.render();
 }
 async function unlocked(h) {
