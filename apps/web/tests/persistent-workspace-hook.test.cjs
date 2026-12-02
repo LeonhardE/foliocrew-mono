@@ -16,10 +16,16 @@ async function waitUntil(check, label) {
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
 }
-function harness(authOverride, ownerRequest, readRequest, otherRequest) {
+function harness(authOverride, ownerRequest, readRequest, otherRequest, originConfig = {}) {
   let owner = authOverride?.sessionKey ?? "owner_A:login1",
     visible = true,
     active = true,
+    hubOrigin =
+      originConfig && "hubOrigin" in originConfig
+        ? originConfig.hubOrigin
+        : "https://agent-hub-api-123456789.northamerica-northeast2.run.app",
+    brandOrigin = originConfig?.brandOrigin ?? null,
+    originPending = originConfig?.originPending ?? false,
     index = 0,
     dirty = false;
   const cells = [],
@@ -177,11 +183,7 @@ function harness(authOverride, ownerRequest, readRequest, otherRequest) {
     do {
       dirty = false;
       index = 0;
-      model = hook.usePersistentWorkspace(
-        workspace,
-        "https://agent-hub-api-123456789.northamerica-northeast2.run.app",
-        active,
-      );
+      model = hook.usePersistentWorkspace(workspace, hubOrigin, active, brandOrigin, originPending);
       if (flush)
         for (const e of effects.splice(0)) {
           cells[e.n]?.cleanup?.();
@@ -233,6 +235,12 @@ function harness(authOverride, ownerRequest, readRequest, otherRequest) {
       visible = true;
       events.get("visibilitychange")?.();
       return render();
+    },
+    setOrigin(next, flush = true) {
+      if ("hubOrigin" in next) hubOrigin = next.hubOrigin;
+      if ("brandOrigin" in next) brandOrigin = next.brandOrigin;
+      if ("originPending" in next) originPending = next.originPending;
+      return render(flush);
     },
     close() {
       for (const c of cells) c?.cleanup?.();
@@ -1585,5 +1593,176 @@ test("transferred user-vault reload runs vault refresh and summary in parallel, 
     assert.equal(h.render().loaded, true);
   } finally {
     h.close();
+  }
+});
+
+test("transferred reload launched while originPending=true verifies active credentials using resolved hubOrigin/brandOrigin", async () => {
+  const resolvedHubOrigin = "https://agent-hub-api-123456789.northamerica-northeast2.run.app";
+  const resolvedBrandOrigin = "https://hub.foliocrew.app";
+  const summaryWithCaps = {
+    ...summaryBody([connection(1)]),
+    capabilities: {
+      agents: {
+        contractVersion: C,
+        profile: "folioview.persistent-agent-capabilities.v1",
+        enrollmentEnabled: false,
+        resourceConsentEnabled: true,
+        executionEnabled: true,
+      },
+      account: {
+        contractVersion: C,
+        profile: "folioview.persistent-account.v1",
+        accountLinkEnabled: true,
+        scope: "runtime:connect",
+        runtimeReady: false,
+      },
+      credentials: {
+        contractVersion: C,
+        profile: "folioview.agent-credential.v1",
+        enabled: true,
+        defaultValiditySeconds: 7776000,
+        noticeSeconds: 604800,
+      },
+      providerSlots: { enabled: true },
+    },
+  };
+  summaryWithCaps.credentials[0].state.lease.audience = resolvedBrandOrigin;
+
+  let releaseVault;
+  const vaultGate = new Promise((resolve) => (releaseVault = resolve));
+  const h = harness(
+    null,
+    null,
+    (path) => {
+      assert.ok(path.endsWith("/summary"));
+      return Promise.resolve(Response.json(summaryWithCaps));
+    },
+    undefined,
+    { hubOrigin: null, brandOrigin: null, originPending: true },
+  );
+  h.workspace.vault = { ...h.workspace.vault, userAuthority: {} };
+  installVerifier(h);
+  h.workspace.refreshVault = async () => {
+    await vaultGate;
+    return h.workspace.vault;
+  };
+  const verifiedOrigins = [];
+  h.workspace.inspectAgentCredential = async ({ hubOrigin: passedOrigin }) => {
+    verifiedOrigins.push(passedOrigin);
+    return { status: "active", expiresAt: 2000000000 };
+  };
+  try {
+    h.render();
+    await tick();
+    assert.equal(
+      h.calls.filter((c) => c.path.endsWith("/summary")).length,
+      1,
+      "/summary should launch while originPending=true",
+    );
+    // Exact mobile race: /agent-link/config resolves before refreshVault finishes.
+    h.setOrigin({
+      hubOrigin: resolvedHubOrigin,
+      brandOrigin: resolvedBrandOrigin,
+      originPending: false,
+    });
+    await tick();
+    releaseVault();
+    const model = await h.settle();
+    assert.equal(model.loaded, true);
+    assert.equal(model.loadError, false);
+    assert.equal(model.displayState, "ready");
+    assert.deepEqual(verifiedOrigins, [resolvedBrandOrigin]);
+    assert.equal(model.views[0].credential.status, "active");
+  } finally {
+    h.close();
+  }
+});
+
+test("reload waits when originPending outlasts summary/refreshVault and fails closed if origin resolution fails", async () => {
+  const resolvedHubOrigin = "https://agent-hub-api-123456789.northamerica-northeast2.run.app";
+  const summaryWithCaps = {
+    ...summaryBody([connection(1)]),
+    capabilities: {
+      agents: {
+        contractVersion: C,
+        profile: "folioview.persistent-agent-capabilities.v1",
+        enrollmentEnabled: false,
+        resourceConsentEnabled: true,
+        executionEnabled: true,
+      },
+      account: {
+        contractVersion: C,
+        profile: "folioview.persistent-account.v1",
+        accountLinkEnabled: true,
+        scope: "runtime:connect",
+        runtimeReady: false,
+      },
+      credentials: {
+        contractVersion: C,
+        profile: "folioview.agent-credential.v1",
+        enabled: true,
+        defaultValiditySeconds: 7776000,
+        noticeSeconds: 604800,
+      },
+      providerSlots: { enabled: true },
+    },
+  };
+  summaryWithCaps.credentials[0].state.lease.audience = resolvedHubOrigin;
+
+  const slowOrigin = harness(
+    null,
+    null,
+    () => Promise.resolve(Response.json(summaryWithCaps)),
+    undefined,
+    { hubOrigin: null, brandOrigin: null, originPending: true },
+  );
+  slowOrigin.workspace.vault = { ...slowOrigin.workspace.vault, userAuthority: {} };
+  installVerifier(slowOrigin);
+  let inspected = 0;
+  slowOrigin.workspace.inspectAgentCredential = async ({ hubOrigin: passedOrigin }) => {
+    inspected++;
+    assert.equal(passedOrigin, resolvedHubOrigin);
+    return { status: "active", expiresAt: 2000000000 };
+  };
+  try {
+    slowOrigin.render();
+    await slowOrigin.settle();
+    assert.equal(inspected, 0, "must not inspect credential before hubOrigin arrives");
+    assert.equal(slowOrigin.render().loading, true);
+    assert.equal(slowOrigin.render().loadError, false);
+
+    slowOrigin.setOrigin({ hubOrigin: resolvedHubOrigin, originPending: false });
+    const model = await slowOrigin.settle();
+    assert.equal(inspected, 1);
+    assert.equal(model.loaded, true);
+    assert.equal(model.loadError, false);
+  } finally {
+    slowOrigin.close();
+  }
+
+  const failedOrigin = harness(
+    null,
+    null,
+    () => Promise.resolve(Response.json(summaryWithCaps)),
+    undefined,
+    { hubOrigin: null, brandOrigin: null, originPending: true },
+  );
+  failedOrigin.workspace.vault = { ...failedOrigin.workspace.vault, userAuthority: {} };
+  installVerifier(failedOrigin);
+  let failedInspected = 0;
+  failedOrigin.workspace.inspectAgentCredential = async () => {
+    failedInspected++;
+    return { status: "active", expiresAt: 2000000000 };
+  };
+  try {
+    failedOrigin.render();
+    await failedOrigin.settle();
+    failedOrigin.setOrigin({ hubOrigin: null, originPending: false });
+    const failedModel = await failedOrigin.settle();
+    assert.equal(failedInspected, 0);
+    assert.equal(failedModel.loaded, false);
+    assert.equal(failedModel.loadError, true);
+  } finally {
+    failedOrigin.close();
   }
 });

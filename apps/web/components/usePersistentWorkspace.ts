@@ -132,6 +132,47 @@ export function usePersistentWorkspace(
     if (live.current.scope && live.current.active) providerReturn.current = true;
   }, []);
   const read = useRef<symbol | null>(null);
+  const originWaiters = useRef<Set<() => void>>(new Set());
+  useEffect(() => {
+    if (hubOrigin !== null || !originPending) {
+      for (const notify of originWaiters.current) notify();
+      originWaiters.current.clear();
+    }
+  }, [hubOrigin, originPending]);
+  const waitForHubOrigin = useCallback((signal: AbortSignal, check: () => void) => {
+    check();
+    if (live.current.hubOrigin !== null) return Promise.resolve();
+    if (!live.current.originPending)
+      return Promise.reject(new PersistentExperienceError("verification_failed"));
+    return new Promise<void>((resolve, reject) => {
+      const cleanup = () => {
+        originWaiters.current.delete(onOrigin);
+        signal.removeEventListener("abort", onAbort);
+      };
+      const onAbort = () => {
+        cleanup();
+        reject(new PersistentExperienceError("cancelled"));
+      };
+      const onOrigin = () => {
+        try {
+          check();
+        } catch (error) {
+          cleanup();
+          reject(error);
+          return;
+        }
+        if (live.current.hubOrigin !== null) {
+          cleanup();
+          resolve();
+        } else if (!live.current.originPending) {
+          cleanup();
+          reject(new PersistentExperienceError("verification_failed"));
+        }
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      originWaiters.current.add(onOrigin);
+    });
+  }, []);
   const execute = useCallback(
     async <T>(
       action: (
@@ -139,6 +180,7 @@ export function usePersistentWorkspace(
         api: (path: string, options?: any) => Promise<any>,
         assert: () => void,
         refresh?: () => Promise<any>,
+        waitForOrigin?: () => Promise<void>,
       ) => Promise<T>,
       privateRead: boolean | "authorization" | "parallel" = true,
       display = false,
@@ -340,12 +382,13 @@ export function usePersistentWorkspace(
                 () => ({ ...live.current.workspace, refreshVault }),
                 assert,
                 abort.signal,
-                live.current.hubOrigin ?? "",
-                live.current.brandOrigin,
+                () => live.current.hubOrigin ?? "",
+                () => live.current.brandOrigin,
               ),
               hub,
               assert,
               () => refreshVault(abort.signal, false, undefined, reuseOwnerResume),
+              () => waitForHubOrigin(abort.signal, assert),
             );
           })(),
           cancelled,
@@ -428,7 +471,7 @@ export function usePersistentWorkspace(
       }));
       let prepared: ConnectionDisplay | null = null;
       const result = await execute(
-        async (c, api, assert, refreshParallel) => {
+        async (c, api, assert, refreshParallel, waitForOrigin) => {
           // One snapshot pairs verified credentials and provider slots. No task,
           // resource policy or native-plan scan is needed to show a connection.
           const vaultId = start.workspace.vault!.vaultId;
@@ -466,6 +509,8 @@ export function usePersistentWorkspace(
           }
           if (!connectionSummary(summary, vaultId))
             throw new PersistentExperienceError("invalid_response");
+          await waitForOrigin?.();
+          assert();
           const { muse, chatgpt } = summary.providers;
           const states = new Map(
             summary.credentials.map((item) => [item.connectionId, item.state]),
