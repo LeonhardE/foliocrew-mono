@@ -620,6 +620,7 @@ test("visible writable resource recovery reads one missing selected source per O
     "@/components/useHoldingsWorkspace": {},
     "@/lib/holdings-facts": compile("../lib/holdings-facts.ts"),
     "./HoldingsEditor": { __esModule: true, default: () => null },
+    "./HoldingsValuation": { __esModule: true, default: () => null },
     "./ResourceLibrary": { __esModule: true, default: () => null },
     "./PasskeyHelp": {},
     "./HoldingsSourceBar": {},

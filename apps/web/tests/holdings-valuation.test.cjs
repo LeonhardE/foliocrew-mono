@@ -1471,3 +1471,64 @@ test("one default-percentage control switches every position and the overall ret
   assert.ok(JSON.stringify(render()).includes("+51.52%"));
   h.close();
 });
+
+test("fresh cached prices reuse cache on mount without flashing busy or fetching", async () => {
+  const h = hooks(),
+    cache = compile("../lib/workspace-cache.ts"),
+    c = new cache.WorkspaceDisplayCache();
+  c.bind("owner:1");
+  const f = facts(),
+    cachedPrices = { ...prices(f), readAt: Date.now() };
+  const model = {
+    owner: "owner",
+    authenticated: true,
+    phase: "unlocked",
+    selectedSourceId: "source",
+    displayCache: c,
+    content: f,
+    sourceMetadata: {
+      state: "active",
+      source: { resourceRef: { incarnation: "inc" }, sourceEpoch: 1 },
+      authorityVersion: 1,
+    },
+  };
+  const key = JSON.stringify([
+    "owner:1",
+    c.revision,
+    "owner",
+    "source",
+    "inc",
+    1,
+    1,
+    f.data.snapshotId,
+  ]);
+  c.valuations.set(key, cachedPrices);
+  let fetchCalls = 0;
+  const busyStates = [];
+  const hook = compile(
+    "../components/useHoldingsValuation.ts",
+    {
+      react: { ...h.react, useMemo: (fn) => fn() },
+      "@/lib/holdings-facts": factsApi,
+      "@/lib/holdings-valuation": api,
+      "@/lib/holdings-price-loader": loader,
+    },
+    {
+      process: { env: {} },
+      fetch: async () => {
+        fetchCalls++;
+        return reply(batch([]));
+      },
+    },
+  );
+  const view = h.render(() => {
+    const v = hook.useHoldingsValuation(model, "CAD", true);
+    busyStates.push(v.busy);
+    return v;
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(view.prices.quotes[0].snapshotId, cachedPrices.quotes[0].snapshotId);
+  assert.equal(fetchCalls, 0);
+  assert.deepEqual(busyStates, [false, false]);
+  h.close();
+});

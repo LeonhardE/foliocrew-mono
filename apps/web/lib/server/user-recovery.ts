@@ -8,6 +8,7 @@ import {
   ORIGINAL_REGISTRY_HEAD_PROFILE,
   OWNER_CURRENT_PROFILE,
   PRIVATE_DISPLAY_NAME_PROFILE,
+  PRIVATE_DIRECTORY_PROFILE,
   RECOVERY_PROFILE,
   REGISTRY_START_PROFILE,
   REGISTRY_UPDATE_PROFILE,
@@ -96,6 +97,7 @@ function validRequest(
   if (rule.profile === ORIGINAL_REGISTRY_HEAD_PROFILE)
     return head(value.target) && value.target.registryEpoch === 1;
   if (rule.profile === OWNER_CURRENT_PROFILE) return matches(value.nonce, NONCE);
+  if (rule.profile === PRIVATE_DIRECTORY_PROFILE) return matches(value.nonce, NONCE);
   if (rule.profile === USER_KEY_RENEWAL_PROFILE) {
     if (!matches(value.nonce, NONCE)) return false;
     if (rule.keys.includes("command"))
@@ -369,8 +371,111 @@ function renewalReply(body: unknown, input: Json) {
   );
 }
 
+const ISO_DATE = /^(?!0000)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/;
+
+function isoDate(value: unknown) {
+  return (
+    typeof value === "string" &&
+    ISO_DATE.test(value) &&
+    Number.isFinite(Date.parse(value)) &&
+    new Date(value).toISOString().slice(0, 19) === value.slice(0, 19) &&
+    value.endsWith("Z")
+  );
+}
+
+function directoryReply(body: unknown, input: Json) {
+  if (
+    !fields(body, [
+      "contractVersion",
+      "profile",
+      "ownerSubject",
+      "vaultId",
+      "nonce",
+      "registry",
+      "sourcesDigest",
+      "holdings",
+      "lists",
+      "readAt",
+    ]) ||
+    body.contractVersion !== CONTRACT ||
+    body.profile !== PRIVATE_DIRECTORY_PROFILE ||
+    body.ownerSubject !== input.ownerSubject ||
+    body.vaultId !== input.vaultId ||
+    body.nonce !== input.nonce ||
+    !head(body.registry) ||
+    !matches(body.sourcesDigest, DIGEST) ||
+    !isoDate(body.readAt) ||
+    !Array.isArray(body.holdings) ||
+    body.holdings.length > 10 ||
+    !Array.isArray(body.lists) ||
+    body.lists.length !== 2
+  )
+    return false;
+  const holdingsRefs = new Set<string>();
+  for (const entry of body.holdings) {
+    if (
+      !fields(entry, ["ref", "sourceEpoch", "state", "revision"]) ||
+      !fields(entry.ref, ["kind", "sourceService", "resourceId", "incarnation"]) ||
+      entry.ref.kind !== "holdings" ||
+      entry.ref.sourceService !== "portfolio" ||
+      !matches(entry.ref.resourceId, ID) ||
+      !matches(entry.ref.incarnation, ID) ||
+      !integer(entry.sourceEpoch, 1) ||
+      !["active", "revoking", "disconnected"].includes(String(entry.state)) ||
+      !integer(entry.revision, 0)
+    )
+      return false;
+    const key = `${entry.ref.resourceId}\0${entry.ref.incarnation}`;
+    if (holdingsRefs.has(key)) return false;
+    holdingsRefs.add(key);
+  }
+  const seenKinds = new Set<string>();
+  for (const list of body.lists) {
+    if (
+      !fields(list, [
+        "kind",
+        "sourceService",
+        "state",
+        "ref",
+        "revision",
+        "sourceEpoch",
+        "updatedAt",
+      ]) ||
+      (list.kind !== "watchlist" && list.kind !== "channel_follows") ||
+      list.sourceService !== "user" ||
+      seenKinds.has(list.kind)
+    )
+      return false;
+    seenKinds.add(list.kind);
+    if (list.state === "uninitialized") {
+      if (
+        list.ref !== null ||
+        list.revision !== null ||
+        list.sourceEpoch !== null ||
+        list.updatedAt !== null
+      )
+        return false;
+      continue;
+    }
+    if (
+      (list.state !== "ready" && list.state !== "empty") ||
+      !fields(list.ref, ["kind", "sourceService", "resourceId", "incarnation"]) ||
+      list.ref.kind !== list.kind ||
+      list.ref.sourceService !== "user" ||
+      !matches(list.ref.resourceId, ID) ||
+      !matches(list.ref.incarnation, ID) ||
+      !integer(list.revision, list.state === "ready" ? 1 : 0) ||
+      !integer(list.sourceEpoch, 1) ||
+      !isoDate(list.updatedAt)
+    )
+      return false;
+  }
+  return seenKinds.size === 2;
+}
+
 function validReply(body: unknown, input: Json, expectedDigest: string) {
   if (input.profile === USER_KEY_RENEWAL_PROFILE) return renewalReply(body, input);
+  if (input.profile === PRIVATE_DIRECTORY_PROFILE) return directoryReply(body, input);
 
   if (input.profile === OWNER_CURRENT_PROFILE) {
     if (
@@ -628,6 +733,7 @@ export function createUserRecoveryProxy(options: Options = {}) {
         rule.profile === OWNER_CURRENT_PROFILE ||
         rule.profile === ORIGINAL_REGISTRY_HEAD_PROFILE ||
         rule.profile === PRIVATE_DISPLAY_NAME_PROFILE ||
+        rule.profile === PRIVATE_DIRECTORY_PROFILE ||
         rule.profile === USER_ARCHIVE_LIFECYCLE_PROFILE ||
         rule.profile === USER_KEY_RENEWAL_PROFILE
       ) {

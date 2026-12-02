@@ -3528,6 +3528,7 @@ function mountCompoundResources(auth, f) {
       "@/components/useHoldingsWorkspace": {},
       "@/lib/holdings-facts": compile("../lib/holdings-facts.ts"),
       "./HoldingsEditor": { __esModule: true, default: () => null },
+      "./HoldingsValuation": { __esModule: true, default: () => null },
       "./ResourceLibrary": lib,
       "./PasskeyHelp": {},
       "./HoldingsSourceBar": {},

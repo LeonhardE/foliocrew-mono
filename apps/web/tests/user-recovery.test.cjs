@@ -30,6 +30,7 @@ const CURRENT = routes.OWNER_CURRENT_PATH;
 const ALIASES = VAULT + "/display-names/read";
 const RENEWAL = VAULT + "/key-renewals/apply";
 const RENEWAL_RECEIPT = VAULT + "/key-renewals/read";
+const DIRECTORY = VAULT + "/directory/read";
 const PATHS = [
   EVIDENCE,
   PAGE,
@@ -39,6 +40,7 @@ const PATHS = [
   REGISTER,
   CURRENT,
   ALIASES,
+  DIRECTORY,
   RENEWAL,
   RENEWAL_RECEIPT,
 ];
@@ -594,4 +596,87 @@ test("retired handover paths are not forwarded, including with an old deployment
     assert.equal((await proxy(request(path, SCOPE))).status, 400);
   }
   assert.equal(calls.length, 0);
+});
+
+test("private resource directory read binds selected owner, nonce and schema", async () => {
+  const path = DIRECTORY;
+  const nonce = "n".repeat(32);
+  const input = {
+    contractVersion: CONTRACT,
+    profile: routes.PRIVATE_DIRECTORY_PROFILE,
+    ownerSubject: OWNER,
+    vaultId: "vault_A",
+    nonce,
+  };
+  const validBody = {
+    contractVersion: CONTRACT,
+    profile: routes.PRIVATE_DIRECTORY_PROFILE,
+    ownerSubject: OWNER,
+    vaultId: "vault_A",
+    nonce,
+    registry: HEAD,
+    sourcesDigest: "b".repeat(64),
+    holdings: [
+      {
+        ref: {
+          kind: "holdings",
+          sourceService: "portfolio",
+          resourceId: "holdings_a",
+          incarnation: "inc_a",
+        },
+        sourceEpoch: 1,
+        state: "active",
+        revision: 3,
+      },
+    ],
+    lists: [
+      {
+        kind: "watchlist",
+        sourceService: "user",
+        state: "ready",
+        ref: {
+          kind: "watchlist",
+          sourceService: "user",
+          resourceId: "watchlist",
+          incarnation: "inc_w",
+        },
+        revision: 2,
+        sourceEpoch: 1,
+        updatedAt: "2026-12-02T10:00:00Z",
+      },
+      {
+        kind: "channel_follows",
+        sourceService: "user",
+        state: "uninitialized",
+        ref: null,
+        revision: null,
+        sourceEpoch: null,
+        updatedAt: null,
+      },
+    ],
+    readAt: "2026-12-02T10:00:00Z",
+  };
+  const env = { ...ENV, FOLIOVIEW_USER_CURRENT_OWNER: OWNER };
+  const ok = fixture({
+    env,
+    reply: () => Response.json(validBody, { headers: { "X-FolioView-Contract": CONTRACT } }),
+  });
+  const res = await ok.proxy(request(path, input));
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("Cache-Control"), "no-store");
+
+  const badNonce = fixture({
+    env,
+    reply: () =>
+      Response.json(
+        { ...validBody, nonce: "m".repeat(32) },
+        { headers: { "X-FolioView-Contract": CONTRACT } },
+      ),
+  });
+  assert.equal((await badNonce.proxy(request(path, input))).status, 503);
+
+  const foreign = fixture({
+    env: { ...ENV, FOLIOVIEW_USER_CURRENT_OWNER: "f".repeat(64) },
+  });
+  assert.equal((await foreign.proxy(request(path, input))).status, 404);
 });

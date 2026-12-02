@@ -1537,6 +1537,9 @@ function harness({
 async function ready(h) {
   h.render();
   await settle();
+  for (let i = 0; i < 50 && h.render().phase === "checking"; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
   return h.render();
 }
 async function unlocked(h) {
@@ -3824,6 +3827,7 @@ function sharedResourceView(h) {
       "@/components/useHoldingsWorkspace": {},
       "@/lib/holdings-facts": component("../lib/holdings-facts.ts"),
       "./HoldingsEditor": { __esModule: true, default: () => null },
+      "./HoldingsValuation": { __esModule: true, default: () => null },
       "./ResourceLibrary": { __esModule: true, default: () => null },
       "./PasskeyHelp": {},
       "./HoldingsSourceBar": {},

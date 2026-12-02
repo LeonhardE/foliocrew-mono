@@ -397,6 +397,7 @@ function interactiveWorkspace(model, locale = "en") {
     "@/components/useHoldingsWorkspace": {},
     "@/lib/holdings-facts": resourceTest.compile("../lib/holdings-facts.ts"),
     "./HoldingsEditor": { __esModule: true, default: Editor },
+    "./HoldingsValuation": { __esModule: true, default: () => null },
     "./ResourceLibrary": { __esModule: true, default: () => null },
     "./PasskeyHelp": {},
     "./HoldingsSourceBar": {},

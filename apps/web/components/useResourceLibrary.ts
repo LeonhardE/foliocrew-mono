@@ -10,7 +10,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "@/components/AuthProvider";
 import {
   channelInputs,
+  directoryAsCatalogue,
+  PRIVATE_DIRECTORY_PROFILE,
   readChannelFollows,
+  readPrivateDirectory,
   readResourceCatalogue,
   readResourceWatchlist,
   ResourceError,
@@ -75,12 +78,17 @@ const selectionKey = (item: ResourceItem) => {
     : null;
 };
 
+type PrivateDirectoryTarget = { vaultId: string; ownerSubject: string };
+type CatalogueMode = "hub" | "directory";
+
 /** Source lists use their existing User owner API; discovery never grants agent access. */
 export function useResourceLibrary({
   active = true,
   externalWatchlist = false,
   followsNeeded = true,
   catalogueNeeded = true,
+  directoryNeeded = false,
+  privateDirectory = null,
   resumeCatalogueOnNavigation = false,
   resourceDisplay,
   workspaceScope = null,
@@ -92,6 +100,8 @@ export function useResourceLibrary({
   externalWatchlist?: boolean;
   followsNeeded?: boolean;
   catalogueNeeded?: boolean;
+  directoryNeeded?: boolean;
+  privateDirectory?: PrivateDirectoryTarget | null;
   resumeCatalogueOnNavigation?: boolean;
   resourceDisplay?: ResourceDisplayAccess;
   workspaceScope?: string | null;
@@ -102,6 +112,13 @@ export function useResourceLibrary({
   const auth = useAuth();
   const owner = auth.status === "authenticated" && auth.profile ? auth.sessionKey : null;
   const configured = auth.agentHubConfigured;
+  const directoryTarget =
+    !catalogueNeeded && directoryNeeded && auth.ownerCapabilities?.userVault
+      ? privateDirectory
+      : null;
+  const targetMode: CatalogueMode = directoryTarget ? "directory" : "hub";
+  const wantCatalogue = catalogueNeeded || Boolean(directoryTarget);
+  const catalogueAvailable = targetMode === "directory" || configured;
   const scope = owner ? JSON.stringify([owner, workspaceScope]) : null;
   const [documentVisible, setDocumentVisible] = useState(
     () => typeof document === "undefined" || document.visibilityState !== "hidden",
@@ -118,6 +135,10 @@ export function useResourceLibrary({
     active,
     foreground,
     catalogueNeeded,
+    wantCatalogue,
+    targetMode,
+    directoryTarget,
+    catalogueAvailable,
     resumeCatalogueOnNavigation,
     resourceDisplay,
   });
@@ -128,9 +149,14 @@ export function useResourceLibrary({
     active,
     foreground,
     catalogueNeeded,
+    wantCatalogue,
+    targetMode,
+    directoryTarget,
+    catalogueAvailable,
     resumeCatalogueOnNavigation,
     resourceDisplay,
   };
+  const catalogueOrigin = useRef<CatalogueMode | null>(null);
   const tabReturn = useRef(false);
   const jobs = useRef(new Map<string, AbortController>());
   const serials = useRef({ catalogue: 0, watchlist: 0, follows: 0 });
@@ -191,6 +217,9 @@ export function useResourceLibrary({
       finishAfterNavigation = false,
     ): Promise<T> => {
       const start = live.current;
+      const directoryKey = start.directoryTarget
+        ? `${start.directoryTarget.vaultId}\0${start.directoryTarget.ownerSubject}`
+        : "";
       if (
         !owner ||
         start.owner !== owner ||
@@ -198,7 +227,7 @@ export function useResourceLibrary({
         !start.active ||
         !start.foreground ||
         (hub && !start.configured) ||
-        (key === "catalogue" && !start.catalogueNeeded)
+        (key === "catalogue" && !start.wantCatalogue)
       )
         throw new ResourceError("cancelled");
       jobs.current.get(key)?.abort();
@@ -211,6 +240,9 @@ export function useResourceLibrary({
       }, 20_000);
       const assert = () => {
         const now = live.current;
+        const nowDirectoryKey = now.directoryTarget
+          ? `${now.directoryTarget.vaultId}\0${now.directoryTarget.ownerSubject}`
+          : "";
         if (timeout) throw new ResourceError("timeout");
         if (
           controller.signal.aborted ||
@@ -223,8 +255,11 @@ export function useResourceLibrary({
           !now.foreground ||
           (hub && !now.configured) ||
           (key === "catalogue" &&
-            (!now.catalogueNeeded ||
-              now.resourceDisplay?.readKey !== start.resourceDisplay?.readKey))
+            (!now.wantCatalogue ||
+              now.targetMode !== start.targetMode ||
+              nowDirectoryKey !== directoryKey ||
+              (start.targetMode === "hub" &&
+                now.resourceDisplay?.readKey !== start.resourceDisplay?.readKey)))
         )
           throw new ResourceError("cancelled");
       };
@@ -255,6 +290,7 @@ export function useResourceLibrary({
       assertScope: () => void,
       json?: unknown,
       display?: ResourceDisplayContext,
+      directory?: PrivateDirectoryTarget,
     ) => {
       const assert = () => {
         assertScope();
@@ -265,23 +301,38 @@ export function useResourceLibrary({
         }
       };
       assert();
+      const nonce = directory ? crypto.randomUUID().replace(/-/g, "") : "";
       const response = await auth.requestPrivate(
-        source === "catalogue" ? "agent-hub" : "user",
-        display
-          ? RESOURCE_DISPLAY_PATH
-          : source === "catalogue"
-            ? "/api/v2/resources/catalogue"
-            : source === "watchlist"
-              ? "/api/v1/watchlist"
-              : "/api/v1/channel-follows",
+        source === "catalogue" && !directory ? "agent-hub" : "user",
+        directory
+          ? `/api/v3/private-resources/vaults/${directory.vaultId}/directory/read`
+          : display
+            ? RESOURCE_DISPLAY_PATH
+            : source === "catalogue"
+              ? "/api/v2/resources/catalogue"
+              : source === "watchlist"
+                ? "/api/v1/watchlist"
+                : "/api/v1/channel-follows",
         owner!,
         {
-          method: json === undefined ? "GET" : "PUT",
+          method: directory ? "POST" : json === undefined ? "GET" : "PUT",
           signal,
-          coalesceDisplay: json === undefined,
+          coalesceDisplay: json === undefined && !directory,
           ...(display ? { coalesceDisplayScope: display.coalesceScope } : {}),
-          ...(json === undefined ? {} : { json }),
-          ...(source === "catalogue"
+          ...(directory
+            ? {
+                json: {
+                  contractVersion: RESOURCE_CONTRACT,
+                  profile: PRIVATE_DIRECTORY_PROFILE,
+                  ownerSubject: directory.ownerSubject,
+                  vaultId: directory.vaultId,
+                  nonce,
+                },
+              }
+            : json === undefined
+              ? {}
+              : { json }),
+          ...(source === "catalogue" && !directory
             ? { headers: { "X-FolioView-Contract": RESOURCE_CONTRACT } }
             : {}),
         },
@@ -329,6 +380,14 @@ export function useResourceLibrary({
         text += decoder.decode();
         assert();
         const value: unknown = JSON.parse(text);
+        if (directory)
+          return directoryAsCatalogue(
+            readPrivateDirectory(value, {
+              ownerSubject: directory.ownerSubject,
+              vaultId: directory.vaultId,
+              nonce,
+            }),
+          );
         if (display) {
           const data = display.read(value);
           if (data.mode === "full") return data.catalogue;
@@ -357,6 +416,11 @@ export function useResourceLibrary({
 
   const reload = useCallback(
     async (source: Source, force = true) => {
+      const activeDirectory = live.current.catalogueNeeded ? null : live.current.directoryTarget;
+      const readMode: CatalogueMode = activeDirectory ? "directory" : "hub";
+      const readDirectoryKey = activeDirectory
+        ? `${activeDirectory.vaultId}\0${activeDirectory.ownerSubject}`
+        : "";
       if (
         !owner ||
         live.current.scope !== scope ||
@@ -364,12 +428,15 @@ export function useResourceLibrary({
         !live.current.foreground ||
         (!force &&
           !stateRef.current[source].stale &&
+          (source !== "catalogue" ||
+            !catalogueOrigin.current ||
+            catalogueOrigin.current === readMode) &&
           (isFresh(source) ||
             (tabReturn.current && hasFreshWorkspaceDisplay(verifiedAt(source), Date.now())))) ||
         (source === "follows" && writing.current) ||
         (source === "catalogue" &&
-          (!configured ||
-            !live.current.catalogueNeeded ||
+          (!live.current.wantCatalogue ||
+            (readMode === "hub" && !configured) ||
             (!force &&
               catalogueRead.current?.pending &&
               catalogueRead.current.scope === scope &&
@@ -377,7 +444,9 @@ export function useResourceLibrary({
       )
         return;
       const display =
-        source === "catalogue" && !force ? live.current.resourceDisplay?.prepare() : null;
+        source === "catalogue" && !force && readMode === "hub"
+          ? live.current.resourceDisplay?.prepare()
+          : null;
       const canResume =
         source === "catalogue" && !force && !display && live.current.resumeCatalogueOnNavigation;
       const readKey = live.current.resourceDisplay?.readKey;
@@ -390,14 +459,22 @@ export function useResourceLibrary({
         });
         catalogueRead.current = { scope, serial, canResume, pending: true, promise };
       }
-      const current = () =>
-        live.current.owner === owner &&
-        live.current.scope === scope &&
-        serials.current[source] === serial &&
-        (source !== "catalogue" ||
-          (live.current.configured &&
-            live.current.catalogueNeeded &&
-            live.current.resourceDisplay?.readKey === readKey));
+      const current = () => {
+        const nowDirectoryKey = live.current.directoryTarget
+          ? `${live.current.directoryTarget.vaultId}\0${live.current.directoryTarget.ownerSubject}`
+          : "";
+        return (
+          live.current.owner === owner &&
+          live.current.scope === scope &&
+          serials.current[source] === serial &&
+          (source !== "catalogue" ||
+            (live.current.wantCatalogue &&
+              live.current.targetMode === readMode &&
+              nowDirectoryKey === readDirectoryKey &&
+              (readMode === "directory" ||
+                (live.current.configured && live.current.resourceDisplay?.readKey === readKey))))
+        );
+      };
       setState((previous) => ({
         ...(previous.scope === scope ? previous : initial(owner, scope)),
         [source]: {
@@ -410,8 +487,16 @@ export function useResourceLibrary({
       try {
         const data = await operation(
           source,
-          source === "catalogue",
-          (signal, assert) => api(source, signal, assert, undefined, display ?? undefined),
+          source === "catalogue" && readMode === "hub",
+          (signal, assert) =>
+            api(
+              source,
+              signal,
+              assert,
+              undefined,
+              display ?? undefined,
+              activeDirectory ?? undefined,
+            ),
           canResume,
         );
         if (current()) {
@@ -429,6 +514,7 @@ export function useResourceLibrary({
             if (required?.scope === scope) required.confirmed = true;
           } else delete freshness.current.at.catalogue;
           if (source === "catalogue") {
+            catalogueOrigin.current = readMode;
             // Keep the verified DTO receipt private from mutable view-model consumers.
             outcome = {
               scope,
@@ -607,8 +693,14 @@ export function useResourceLibrary({
       freshness.current = { scope, at: {} };
       catalogueRead.current = null;
       catalogueSnapshot.current = null;
+      catalogueOrigin.current = null;
     }
-    if (!configured) delete freshness.current.at.catalogue;
+    if (catalogueNeeded && catalogueOrigin.current === "directory") {
+      delete freshness.current.at.catalogue;
+      catalogueSnapshot.current = null;
+      catalogueOrigin.current = null;
+    }
+    if (!catalogueAvailable) delete freshness.current.at.catalogue;
     if (uncertainWrite) {
       delete freshness.current.at.follows;
       delete freshness.current.at.catalogue;
@@ -668,13 +760,19 @@ export function useResourceLibrary({
   }, [scope]);
   // An automatic request already sent may finish across same-document navigation.
   // Changes to its authority, demand or document visibility still cancel it.
+  const directoryDepsKey = directoryTarget
+    ? `${directoryTarget.vaultId}:${directoryTarget.ownerSubject}`
+    : "";
   useEffect(
     () => cancelCatalogue,
     [
       cancelCatalogue,
       foreground,
-      configured,
+      catalogueAvailable,
       catalogueNeeded,
+      wantCatalogue,
+      targetMode,
+      directoryDepsKey,
       resourceDisplay?.readKey,
       resumeCatalogueOnNavigation,
       reload,
@@ -689,14 +787,17 @@ export function useResourceLibrary({
       cancelCatalogue();
   }, [active, currentPublication, cancelCatalogue]);
   useEffect(() => {
-    if (owner && active && foreground && configured && catalogueNeeded && !writing.current)
+    if (owner && active && foreground && catalogueAvailable && wantCatalogue && !writing.current)
       void reload("catalogue", false);
   }, [
     owner,
     active,
     foreground,
-    configured,
+    catalogueAvailable,
     catalogueNeeded,
+    wantCatalogue,
+    targetMode,
+    directoryDepsKey,
     resourceDisplay?.readKey,
     resumeCatalogueOnNavigation,
     reload,
@@ -839,7 +940,7 @@ export function useResourceLibrary({
     configured,
     publicationBound: Boolean(currentPublication),
     catalogue:
-      configured && catalogueNeeded
+      catalogueAvailable && wantCatalogue
         ? {
             ...display("catalogue", masked.catalogue),
             stale:

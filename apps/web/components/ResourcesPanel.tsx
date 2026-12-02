@@ -1,12 +1,12 @@
 "use client";
 
-import dynamic from "next/dynamic";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { LoadingIndicator, InlineError } from "./WorkspaceFeedback";
 import { useHoldingsWorkspace, type HoldingsWorkspace } from "@/components/useHoldingsWorkspace";
 import { asFacts, factsContent, type SavedHoldings } from "@/lib/holdings-facts";
 import HoldingsEditor from "./HoldingsEditor";
+import HoldingsValuation from "./HoldingsValuation";
 import styles from "./ResourcesPanel.module.css";
 import ResourceLibrary, { type UserListSync } from "./ResourceLibrary";
 import type { ResourceSelection } from "@/lib/resource-library";
@@ -27,13 +27,6 @@ function storedContentMissing(model: HoldingsWorkspace) {
     (!model.sourceMetadata || model.sourceMetadata.snapshotId !== null)
   );
 }
-function ValuationLoading() {
-  const t = useTranslations("holdingsValuation");
-  return <LoadingIndicator busy label={t("loadingPrices")} />;
-}
-const HoldingsValuation = dynamic(() => import("./HoldingsValuation"), {
-  loading: ValuationLoading,
-});
 function amount(value: string) {
   const [whole, decimal] = value.split(".");
   return `${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}${decimal ? `.${decimal}` : ""}`;
@@ -928,23 +921,6 @@ function ResourcesView({
   const t = useTranslations("resources"),
     names = useDisplayNames(model, active);
   const [catalogueRequestedFor, setCatalogueRequestedFor] = useState<string | null>(null);
-  // A single transferred source can be shown from its verified Portfolio view.
-  // Other sources, recovery states and task selection still use the catalogue.
-  const deferCatalogue =
-    Boolean(names.scope && model.vault?.userAuthority && model.configured && model.canWriteState) &&
-    model.sources.length === 1 &&
-    !model.newSource &&
-    !model.error &&
-    !model.preview &&
-    !model.importPreview &&
-    !model.hasPending &&
-    !model.sourceReview &&
-    !model.sourceMutation &&
-    !model.staleSourceMutation &&
-    !model.sourceCreationId &&
-    !model.uploadCancellation &&
-    !model.uploadCancellationReview &&
-    catalogueRequestedFor !== names.scope;
   const recoveryScope = JSON.stringify([
     model.owner,
     model.vault?.vaultId,
@@ -1009,6 +985,34 @@ function ResourcesView({
     model.sources.map((source) => [source.resourceRef, source.sourceEpoch]),
   ]);
   const publication = workspaceHoldingsPublication(model, workspaceScope);
+  const privateDirectory =
+    model.vault?.userAuthority && model.vault.archive?.ownerSubject
+      ? {
+          vaultId: model.vault.vaultId,
+          ownerSubject: model.vault.archive.ownerSubject,
+        }
+      : null;
+  const deferBase =
+    Boolean(names.scope && model.vault?.userAuthority && model.configured && model.canWriteState) &&
+    !model.newSource &&
+    !model.error &&
+    !model.preview &&
+    !model.importPreview &&
+    !model.hasPending &&
+    !model.sourceReview &&
+    !model.sourceMutation &&
+    !model.staleSourceMutation &&
+    !model.sourceCreationId &&
+    !model.uploadCancellation &&
+    !model.uploadCancellationReview &&
+    catalogueRequestedFor !== names.scope;
+  // A single transferred source can be shown from its verified Portfolio view.
+  // Multi-source and zero-source transferred vaults read the User directory first,
+  // reserving Hub /catalogue for task selection, pending publication, or recovery states.
+  const directoryNeeded = Boolean(
+    deferBase && privateDirectory && model.sources.length !== 1 && !publication,
+  );
+  const deferCatalogue = deferBase && (model.sources.length === 1 || directoryNeeded);
   return (
     <section className={styles.panel} aria-labelledby="resources-title">
       <header className={styles.heading}>
@@ -1019,6 +1023,8 @@ function ResourcesView({
         workspaceScope={workspaceScope}
         holdingsPublication={publication}
         holdingsCatalogueNeeded={Boolean(names.scope) && !deferCatalogue}
+        holdingsDirectoryNeeded={directoryNeeded}
+        privateDirectory={privateDirectory}
         resumeCatalogueOnNavigation={Boolean(model.vault?.userAuthority)}
         resourceDisplay={model.resourceDisplay}
         active={active}
@@ -1032,7 +1038,7 @@ function ResourcesView({
         {(library) => (
           <div className={styles.workspace}>
             <Workspace
-              key={`${names.scope}:${model.selectedSourceId}:${model.newSource}`}
+              key={`${names.scope}:${model.selectedSourceId ?? selected?.resourceRef.resourceId ?? ""}:${model.newSource}`}
               model={model}
               names={names}
               library={library}

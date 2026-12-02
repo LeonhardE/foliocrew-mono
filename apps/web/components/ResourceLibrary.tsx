@@ -271,7 +271,10 @@ export function ResourceLibraryView({
   const watchlistSyncText = useTranslations("resourceLibrary.watchlistSync");
   const [localFilter, setLocalFilter] = useState<ResourceKind>("holdings");
   const filter = selectedFilter ?? localFilter;
+  const [visited, setVisited] = useState<ResourceKind[]>(() => ["holdings"]);
+  const mounted = (kind: ResourceKind) => filter === kind || visited.includes(kind);
   const setFilter = (kind: ResourceKind) => {
+    setVisited((previous) => (previous.includes(kind) ? previous : [...previous, kind]));
     if (selectedFilter === undefined) setLocalFilter(kind);
     onFilterChange?.(kind);
   };
@@ -359,13 +362,21 @@ export function ResourceLibraryView({
           </button>
         ))}
       </div>
-      {filter === "holdings" && (
-        <section className={styles.section} aria-label={t("kinds.holdings")}>
+      {mounted("holdings") && (
+        <section
+          className={styles.section}
+          aria-label={t("kinds.holdings")}
+          hidden={filter !== "holdings"}
+        >
           {typeof children === "function" ? children(model) : children}
         </section>
       )}
-      {filter === "watchlist" && (
-        <section className={styles.section} aria-labelledby="watchlist-library-title">
+      {mounted("watchlist") && (
+        <section
+          className={styles.section}
+          aria-labelledby="watchlist-library-title"
+          hidden={filter !== "watchlist"}
+        >
           <div className={styles.heading}>
             <div>
               <h2 id="watchlist-library-title">{t("kinds.watchlist")}</h2>
@@ -440,8 +451,12 @@ export function ResourceLibraryView({
           )}
         </section>
       )}
-      {filter === "channel_follows" && (
-        <section className={styles.section} aria-labelledby="follows-library-title">
+      {mounted("channel_follows") && (
+        <section
+          className={styles.section}
+          aria-labelledby="follows-library-title"
+          hidden={filter !== "channel_follows"}
+        >
           <div className={styles.heading}>
             <div>
               <h2 id="follows-library-title">{t("kinds.channel_follows")}</h2>
@@ -465,6 +480,8 @@ export default function ResourceLibrary({
   workspaceScope,
   holdingsPublication,
   holdingsCatalogueNeeded = true,
+  holdingsDirectoryNeeded = false,
+  privateDirectory = null,
   resumeCatalogueOnNavigation = false,
   resourceDisplay,
   beforeSaveFollows,
@@ -476,6 +493,8 @@ export default function ResourceLibrary({
   holdingsVersion?: string;
   holdingsPublication?: HoldingsPublication | null;
   holdingsCatalogueNeeded?: boolean;
+  holdingsDirectoryNeeded?: boolean;
+  privateDirectory?: { vaultId: string; ownerSubject: string } | null;
   resumeCatalogueOnNavigation?: boolean;
   resourceDisplay?: ResourceDisplayAccess;
   watchlist?: WatchlistModel;
@@ -492,16 +511,25 @@ export default function ResourceLibrary({
     owner,
     kind: "holdings",
   });
+  const visitKey = JSON.stringify([owner, workspaceScope ?? null]);
+  const [visitedFollows, setVisitedFollows] = useState<{ key: string; visited: boolean }>({
+    key: visitKey,
+    visited: false,
+  });
   const filter = selection.owner === owner ? selection.kind : "holdings";
+  const followsVisited = visitedFollows.key === visitKey && visitedFollows.visited;
   useEffect(() => {
     if (selection.owner !== owner) setSelection({ owner, kind: "holdings" });
-  }, [owner, selection.owner]);
+    if (visitedFollows.key !== visitKey) setVisitedFollows({ key: visitKey, visited: false });
+  }, [owner, selection.owner, visitKey, visitedFollows.key]);
   const model = useResourceLibrary({
     active,
     workspaceScope,
     externalWatchlist: Boolean(watchlist),
-    followsNeeded: filter === "channel_follows",
+    followsNeeded: filter === "channel_follows" || followsVisited,
     catalogueNeeded: filter === "holdings" && holdingsCatalogueNeeded,
+    directoryNeeded: filter === "holdings" && holdingsDirectoryNeeded,
+    privateDirectory,
     resumeCatalogueOnNavigation,
     resourceDisplay,
     holdingsPublication,
@@ -532,7 +560,10 @@ export default function ResourceLibrary({
       key={model.owner ?? "guest"}
       model={model}
       filter={filter}
-      onFilterChange={(kind) => setSelection({ owner, kind })}
+      onFilterChange={(kind) => {
+        setSelection({ owner, kind });
+        if (kind === "channel_follows") setVisitedFollows({ key: visitKey, visited: true });
+      }}
       watchlist={watchlist}
       {...props}
     />
