@@ -125,14 +125,23 @@ export class PersistentExperienceController {
     private readonly workspace: () => HoldingsWorkspace,
     private readonly assert: () => void,
     private readonly signal: AbortSignal,
-    private readonly hubOrigin = "",
-    private readonly brandOrigin: string | null = null,
+    private readonly hubOrigin: string | (() => string) = "",
+    private readonly brandOrigin: string | null | (() => string | null) = null,
   ) {}
+  private currentHubOrigin() {
+    return typeof this.hubOrigin === "function" ? this.hubOrigin() : this.hubOrigin;
+  }
+  private currentBrandOrigin() {
+    return typeof this.brandOrigin === "function" ? this.brandOrigin() : this.brandOrigin;
+  }
   private trustedOrigin(value: unknown): value is string {
-    return typeof value === "string" && (value === this.hubOrigin || value === this.brandOrigin);
+    return (
+      typeof value === "string" &&
+      (value === this.currentHubOrigin() || value === this.currentBrandOrigin())
+    );
   }
   private credentialOrigin(state: Json) {
-    const origin = state.lease?.audience ?? this.hubOrigin;
+    const origin = state.lease?.audience ?? this.currentHubOrigin();
     if (!this.trustedOrigin(origin)) fail("verification_failed");
     return origin;
   }
