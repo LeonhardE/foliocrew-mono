@@ -1,18 +1,19 @@
 """Valuation snapshots are optional, bounded, shared, and independent of charts."""
 
+import io
 import json
 import os
+import subprocess
 import tempfile
 import time
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from app.main import app
+from app.main import _warm_firebase_keys, _warm_market_cache, _warm_metrics_worker, app
 from app.market_cache import CacheUnavailable, Entry, SQLiteMarketCache
 from app.market_data import MarketService
 from app.stock_metrics import (
@@ -34,55 +35,144 @@ INFO = {
 }
 
 
+class _FakePopen:
+    def __init__(self, stdout_bytes: bytes, *, returncode=None):
+        self.stdin = io.BytesIO()
+        self.stdout = io.BytesIO(stdout_bytes)
+        self.returncode = returncode
+        self.killed = False
+        self.waited = False
+
+    def poll(self):
+        return self.returncode
+
+    def kill(self):
+        self.killed = True
+        self.returncode = -9
+
+    def wait(self):
+        self.waited = True
+        return self.returncode or 0
+
+
 class YahooMetricsProviderTests(unittest.TestCase):
-    def test_info_runs_in_bounded_process_with_symbol_as_separate_argument(self):
-        with patch("app.stock_metrics.subprocess.run") as run:
-            run.return_value = SimpleNamespace(stdout=json.dumps(INFO))
-            result = YahooMetricsProvider().fetch(DEFAULT_BY_SYMBOL["AAPL"])
+    def test_info_runs_in_bounded_worker_with_line_delimited_symbol_protocol(self):
+        proc = _FakePopen((json.dumps(INFO) + "\n").encode("utf-8"))
+        provider = YahooMetricsProvider()
+        with patch("app.stock_metrics.subprocess.Popen", return_value=proc) as popen:
+            result = provider.fetch(DEFAULT_BY_SYMBOL["AAPL"])
         self.assertEqual(result, INFO)
-        arguments, options = run.call_args
-        self.assertEqual(arguments[0][-1], "AAPL")
-        self.assertEqual(options["timeout"], 15)
-        self.assertTrue(options["capture_output"])
-        self.assertTrue(options["check"])
+        self.assertEqual(proc.stdin.getvalue(), b"AAPL\n")
+        arguments, options = popen.call_args
+        self.assertEqual(arguments[0][1:3], ["-u", "-c"])
+        self.assertIs(options["stdin"], subprocess.PIPE)
+        self.assertIs(options["stdout"], subprocess.PIPE)
+        self.assertIs(options["stderr"], subprocess.DEVNULL)
         self.assertNotIn("shell", options)
 
     def test_worker_rate_limit_is_preserved(self):
-        with patch("app.stock_metrics.subprocess.run") as run:
-            run.return_value = SimpleNamespace(stdout='{"error":true,"rateLimited":true}')
+        proc = _FakePopen(b'{"error":true,"rateLimited":true}\n')
+        provider = YahooMetricsProvider()
+        with patch("app.stock_metrics.subprocess.Popen", return_value=proc):
             with self.assertRaises(UpstreamError) as error:
-                YahooMetricsProvider().fetch(DEFAULT_BY_SYMBOL["AAPL"])
+                provider.fetch(DEFAULT_BY_SYMBOL["AAPL"])
         self.assertTrue(error.exception.rate_limited)
+        # Normal rate-limit JSON keeps the healthy persistent worker alive.
+        self.assertFalse(proc.killed)
 
-    def test_malformed_or_mismatched_provider_results_fail_closed(self):
+    def test_malformed_or_mismatched_provider_results_fail_closed_and_reset_worker(self):
         for value in ["not json", "[]", "{}", json.dumps({**INFO, "symbol": "MSFT"})]:
-            with self.subTest(value=value), patch("app.stock_metrics.subprocess.run") as run:
-                run.return_value = SimpleNamespace(stdout=value)
+            proc = _FakePopen((value + "\n").encode("utf-8"))
+            provider = YahooMetricsProvider()
+            with (
+                self.subTest(value=value),
+                patch("app.stock_metrics.subprocess.Popen", return_value=proc),
+            ):
                 with self.assertRaises(UpstreamError):
-                    YahooMetricsProvider().fetch(DEFAULT_BY_SYMBOL["AAPL"])
-        with patch("app.stock_metrics.subprocess.run", side_effect=OSError):
+                    provider.fetch(DEFAULT_BY_SYMBOL["AAPL"])
+            self.assertTrue(proc.killed)
+            self.assertTrue(proc.waited)
+        provider = YahooMetricsProvider()
+        with patch("app.stock_metrics.subprocess.Popen", side_effect=OSError):
             with self.assertRaises(UpstreamError):
-                YahooMetricsProvider().fetch(DEFAULT_BY_SYMBOL["AAPL"])
+                provider.fetch(DEFAULT_BY_SYMBOL["AAPL"])
 
-    def test_timed_out_worker_is_terminated_and_reaped(self):
+    def test_persistent_worker_reuses_same_pid_across_fetches_until_closed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            pid_log = Path(folder) / "pids.log"
+            script = (
+                "import json, os, pathlib, sys\n"
+                f"log = pathlib.Path({str(pid_log)!r})\n"
+                "for raw in sys.stdin:\n"
+                "    sym = raw.strip()\n"
+                "    if not sym:\n"
+                "        continue\n"
+                "    with log.open('a') as f:\n"
+                "        f.write(f'{os.getpid()}\\n')\n"
+                "    row = {\n"
+                "        'symbol': sym,\n"
+                "        'quoteType': 'EQUITY',\n"
+                "        'currency': 'USD',\n"
+                "        'trailingPE': 25.0,\n"
+                "        'marketCap': 1000,\n"
+                "    }\n"
+                "    sys.stdout.write(json.dumps(row) + '\\n')\n"
+                "    sys.stdout.flush()\n"
+            )
+            provider = YahooMetricsProvider()
+            with patch("app.stock_metrics.INFO_WORKER", script):
+                first = provider.fetch(DEFAULT_BY_SYMBOL["AAPL"])
+                second = provider.fetch(DEFAULT_BY_SYMBOL["MSFT"])
+                worker_pid = int(pid_log.read_text().splitlines()[0])
+                provider.close()
+            self.assertEqual(first["symbol"], "AAPL")
+            self.assertEqual(second["symbol"], "MSFT")
+            pids = [int(line) for line in pid_log.read_text().splitlines()]
+            self.assertEqual(len(pids), 2)
+            self.assertEqual(pids[0], pids[1])
+            with self.assertRaises(ProcessLookupError):
+                os.kill(worker_pid, 0)
+
+    def test_timed_out_worker_is_terminated_and_reaped_and_respawns_on_next_fetch(self):
         with tempfile.TemporaryDirectory() as folder:
             pid_file = Path(folder) / "worker.pid"
-            script = (
+            timeout_script = (
                 "import os, pathlib, time\n"
                 f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
                 "time.sleep(10)\n"
             )
+            healthy_script = (
+                "import json, os, sys\n"
+                "for raw in sys.stdin:\n"
+                "    sym = raw.strip()\n"
+                "    if not sym:\n"
+                "        continue\n"
+                "    row = {\n"
+                "        'symbol': sym,\n"
+                "        'quoteType': 'EQUITY',\n"
+                "        'currency': 'USD',\n"
+                "        'trailingPE': 31.2,\n"
+                "        'marketCap': os.getpid(),\n"
+                "    }\n"
+                "    sys.stdout.write(json.dumps(row) + '\\n')\n"
+                "    sys.stdout.flush()\n"
+            )
+            provider = YahooMetricsProvider()
             started = time.monotonic()
             with (
-                patch("app.stock_metrics.INFO_WORKER", script),
+                patch("app.stock_metrics.INFO_WORKER", timeout_script),
                 patch("app.stock_metrics.WORKER_TIMEOUT_SECONDS", 0.3),
                 self.assertRaises(UpstreamError),
             ):
-                YahooMetricsProvider().fetch(DEFAULT_BY_SYMBOL["AAPL"])
+                provider.fetch(DEFAULT_BY_SYMBOL["AAPL"])
             self.assertLess(time.monotonic() - started, 2)
-            pid = int(pid_file.read_text())
+            timed_out_pid = int(pid_file.read_text())
             with self.assertRaises(ProcessLookupError):
-                os.kill(pid, 0)
+                os.kill(timed_out_pid, 0)
+            with patch("app.stock_metrics.INFO_WORKER", healthy_script):
+                recovered = provider.fetch(DEFAULT_BY_SYMBOL["AAPL"])
+                self.assertNotEqual(recovered["marketCap"], timed_out_pid)
+                provider.close()
 
 
 class StockMetricsTests(unittest.TestCase):
@@ -254,6 +344,60 @@ class StockMetricsTests(unittest.TestCase):
         self.assertFalse(
             client.get("/api/stocks/AAPL/metrics?cached=true").json()["refreshRequired"]
         )
+
+
+class MarketStartupWarmupTests(unittest.TestCase):
+    def test_lifespan_warms_dependencies_and_closes_worker_on_shutdown(self):
+        with (
+            patch("app.main._warm_market_cache", side_effect=RuntimeError("boom")) as cache_warm,
+            patch("app.main._warm_firebase_keys", side_effect=RuntimeError("boom")) as keys_warm,
+            patch("app.main._warm_metrics_worker", return_value=True) as worker_warm,
+            patch("app.main.close_metrics_worker") as worker_close,
+            TestClient(app) as client,
+        ):
+            response = client.get("/health")
+        self.assertEqual(response.status_code, 200)
+        cache_warm.assert_called_once_with()
+        keys_warm.assert_called_once_with()
+        worker_warm.assert_called_once_with()
+        worker_close.assert_called_once_with()
+
+    def test_warmup_gates(self):
+        with (
+            patch.dict("os.environ", {"MARKET_DATA_SOURCE": "mock"}, clear=True),
+            patch("app.main.get_market_service") as get_market,
+            patch("app.main.warm_metrics_worker") as warm_worker,
+        ):
+            self.assertFalse(_warm_market_cache())
+            self.assertFalse(_warm_metrics_worker())
+        get_market.assert_not_called()
+        warm_worker.assert_not_called()
+
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    "MARKET_DATA_SOURCE": "yfinance",
+                    "MARKET_CACHE_BACKEND": "firestore",
+                    "MARKET_METRICS_WORKER_WARMUP": "1",
+                    "FIREBASE_PROJECT_ID": "synthetic-project",
+                },
+                clear=True,
+            ),
+            patch(
+                "app.main.get_market_service", return_value=type("M", (), {"cache": object()})()
+            ) as get_market,
+            patch(
+                "app.main.firebase_keys", return_value=type("K", (), {"warm": lambda self: True})()
+            ) as get_keys,
+            patch("app.main.warm_metrics_worker", return_value=True) as warm_worker,
+        ):
+            self.assertTrue(_warm_market_cache())
+            self.assertTrue(_warm_firebase_keys())
+            self.assertTrue(_warm_metrics_worker())
+        get_market.assert_called_once_with()
+        get_keys.assert_called_once_with()
+        warm_worker.assert_called_once_with()
 
 
 if __name__ == "__main__":
