@@ -20,6 +20,7 @@ from .stock_metrics import close_metrics_worker, warm_metrics_worker
 from .stock_metrics import router as stock_metrics_router
 from .valuation_fx import router as valuation_fx_router
 from .valuation_http import public_request
+from .valuation_quotes import close_quote_worker, warm_quote_worker
 from .valuation_quotes import router as valuation_quotes_router
 from .yahoo_provider import HISTORY_RANGES, SYMBOL_PATTERN, canonical_symbol
 
@@ -48,6 +49,14 @@ def _warm_metrics_worker() -> bool:
     return warm_metrics_worker()
 
 
+def _warm_quote_worker() -> bool:
+    if os.getenv("MARKET_DATA_SOURCE", "yfinance") == "mock":
+        return False
+    if "K_SERVICE" not in os.environ and os.getenv("MARKET_QUOTE_WORKER_WARMUP", "") != "1":
+        return False
+    return warm_quote_worker()
+
+
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     await asyncio.to_thread(
@@ -55,11 +64,13 @@ async def _lifespan(_app: FastAPI):
         lambda: _warm_market_cache(),
         lambda: _warm_firebase_keys(),
         lambda: _warm_metrics_worker(),
+        lambda: _warm_quote_worker(),
     )
     try:
         yield
     finally:
         close_metrics_worker()
+        close_quote_worker()
 
 
 app = create_app(

@@ -3,13 +3,16 @@
 import hashlib
 import json
 import math
+import os
 import re
+import select
 import subprocess
 import sys
 import time
 from datetime import datetime, timedelta
 from datetime import time as local_time
 from decimal import Decimal, InvalidOperation
+from threading import Lock
 from typing import Annotated
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -42,9 +45,10 @@ from .valuation_http import public_request, unique_object
 from .yahoo_provider import NEW_YORK
 
 router = APIRouter(route_class=MarketCostRoute)
-MAX_REFRESH = 4
+MAX_REFRESH = 12
 WORKER_SECONDS = 7
 WORK_SECONDS = 10
+MAX_WORKER_OUTPUT_BYTES = 32768
 TTL = 900
 OPEN = local_time(9, 30)
 CLOSE = local_time(16)
@@ -76,10 +80,11 @@ with contextlib.redirect_stdout(io.StringIO()):
     import yfinance as yf
     def fetch(symbol):
         try:
-            ticker = yf.Ticker(symbol)
-            ticker.history(period="5d", interval="1d", auto_adjust=False,
-                           actions=False, timeout=2, raise_errors=True, repair=False)
-            meta = ticker.get_history_metadata(repair=False)
+            with contextlib.redirect_stdout(io.StringIO()):
+                ticker = yf.Ticker(symbol)
+                ticker.history(period="5d", interval="1d", auto_adjust=False,
+                               actions=False, timeout=2, raise_errors=True, repair=False)
+                meta = ticker.get_history_metadata(repair=False)
             keys = ("symbol", "exchangeName", "instrumentType", "currency", "regularMarketPrice",
                     "regularMarketTime", "exchangeTimezoneName")
             result = {key: meta.get(key) for key in keys}
@@ -102,11 +107,17 @@ with contextlib.redirect_stdout(io.StringIO()):
             return {"error": "rate_limited" if "ratelimit" in name else
                     "not_found" if "missing" in name or "delisted" in name
                     else "upstream_unavailable"}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        jobs = {pool.submit(fetch, symbol): symbol for symbol in json.loads(sys.argv[1])}
+with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        jobs = {pool.submit(fetch, symbol): symbol for symbol in json.loads(line)}
         for job in concurrent.futures.as_completed(jobs):
             output.write(json.dumps({"symbol": jobs[job], "metadata": job.result()}) + "\\n")
             output.flush()
+        output.write(json.dumps({"done": True}) + "\\n")
+        output.flush()
 """
 
 
@@ -131,35 +142,139 @@ def provider_symbol(item):
 
 
 class YahooQuoteProvider:
+    def __init__(self):
+        self._lock = Lock()
+        self._process: subprocess.Popen[bytes] | None = None
+
+    def _reap_locked(self) -> None:
+        process = self._process
+        self._process = None
+        if process is None:
+            return
+        for stream in (process.stdin, process.stdout):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+        if process.poll() is None:
+            try:
+                process.kill()
+            except OSError:
+                pass
+        try:
+            process.wait()
+        except OSError:
+            pass
+
+    def _ensure_worker_locked(self) -> subprocess.Popen[bytes]:
+        if self._process is not None and self._process.poll() is not None:
+            self._reap_locked()
+        if self._process is None:
+            self._process = subprocess.Popen(
+                [sys.executable, "-u", "-c", QUOTE_WORKER],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                bufsize=0,
+            )
+        return self._process
+
+    def warm(self) -> bool:
+        with self._lock:
+            try:
+                self._ensure_worker_locked()
+                return True
+            except OSError:
+                self._reap_locked()
+                return False
+
+    def close(self) -> None:
+        with self._lock:
+            self._reap_locked()
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
+
     def fetch(self, symbols, timeout):
         if not 1 <= len(symbols) <= MAX_REFRESH or not 0 < timeout <= WORKER_SECONDS:
             raise ValueError
-        try:
-            result = subprocess.run(
-                [sys.executable, "-c", QUOTE_WORKER, json.dumps(symbols)],
-                capture_output=True,
-                check=True,
-                timeout=timeout,
-            )
-            raw = result.stdout
-        except subprocess.TimeoutExpired as error:
-            # subprocess.run already terminated/reaped it. Complete emitted lines
-            # remain usable; an interrupted JSON line and unfinished work do not.
-            raw = error.stdout or b""
-        except (OSError, subprocess.SubprocessError):
+        deadline = time.monotonic() + timeout
+        payload = (json.dumps(symbols) + "\n").encode("utf-8")
+        with self._lock:
+            for attempt in range(2):
+                output: dict = {}
+                total_bytes = 0
+                try:
+                    process = self._ensure_worker_locked()
+                    if process.stdin is None or process.stdout is None:
+                        self._reap_locked()
+                        return {}
+                    process.stdin.write(payload)
+                    process.stdin.flush()
+                    fd = process.stdout.fileno()
+                except OSError:
+                    self._reap_locked()
+                    if attempt == 0:
+                        continue
+                    return {}
+                buffer = bytearray()
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        # Kill and reap so the timed-out child never stalls or leaks;
+                        # complete lines emitted before the deadline stay usable.
+                        self._reap_locked()
+                        return output
+                    try:
+                        readable, _, _ = select.select([fd], [], [], remaining)
+                    except (OSError, ValueError):
+                        self._reap_locked()
+                        return output
+                    if not readable:
+                        self._reap_locked()
+                        return output
+                    try:
+                        chunk = os.read(fd, 4096)
+                    except OSError:
+                        self._reap_locked()
+                        if attempt == 0 and not output and total_bytes == 0:
+                            break
+                        return output
+                    if not chunk:
+                        self._reap_locked()
+                        if attempt == 0 and not output and total_bytes == 0:
+                            break
+                        return output
+                    total_bytes += len(chunk)
+                    if total_bytes > MAX_WORKER_OUTPUT_BYTES:
+                        self._reap_locked()
+                        return {}
+                    buffer.extend(chunk)
+                    while (newline := buffer.find(b"\n")) != -1:
+                        line = bytes(buffer[:newline])
+                        del buffer[: newline + 1]
+                        try:
+                            record = json.loads(line, object_pairs_hook=unique_object)
+                            if (
+                                isinstance(record, dict)
+                                and record.get("done") is True
+                                and len(record) == 1
+                            ):
+                                return output
+                            symbol, metadata = record["symbol"], record["metadata"]
+                            if (
+                                symbol in symbols
+                                and symbol not in output
+                                and type(metadata) is dict
+                            ):
+                                output[symbol] = metadata
+                        except (ValueError, TypeError, KeyError, RecursionError):
+                            continue
             return {}
-        if type(raw) not in (bytes, str) or len(raw) > 32768:
-            return {}
-        output = {}
-        for line in raw.splitlines():
-            try:
-                record = json.loads(line, object_pairs_hook=unique_object)
-                symbol, metadata = record["symbol"], record["metadata"]
-                if symbol in symbols and symbol not in output and type(metadata) is dict:
-                    output[symbol] = metadata
-            except (ValueError, TypeError, KeyError, RecursionError):
-                continue
-        return output
 
 
 def empty(item, now, reason="upstream_unavailable", *, unsupported=False):
@@ -457,8 +572,19 @@ class QuoteService:
         )
 
 
+_DEFAULT_QUOTE_PROVIDER = YahooQuoteProvider()
+
+
+def warm_quote_worker() -> bool:
+    return _DEFAULT_QUOTE_PROVIDER.warm()
+
+
+def close_quote_worker() -> None:
+    _DEFAULT_QUOTE_PROVIDER.close()
+
+
 def get_quote_service(market: Annotated[MarketService, Depends(get_market_service)]):
-    return QuoteService(market)
+    return QuoteService(market, _DEFAULT_QUOTE_PROVIDER)
 
 
 async def read_quotes_request(request: Request):
@@ -496,7 +622,7 @@ async def read_manual_quotes_request(request: Request):
             raise ValuationError("too many instruments")
         return result
 
-    return await public_request(request, manual_batch, 1024, "stock quote")
+    return await public_request(request, manual_batch, 2048, "stock quote")
 
 
 @router.post("/api/valuation/quotes/manual", dependencies=[Depends(require_manual_quote_user)])

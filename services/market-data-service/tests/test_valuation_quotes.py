@@ -166,9 +166,13 @@ class QuoteProviderTests(unittest.TestCase):
             checked_quote(US, {**META, "instrumentType": []}, NOW)["reason"], "not_found"
         )
 
-    def test_actual_worker_uses_unadjusted_history_and_reuses_metadata_with_two_threads(self):
+    def test_actual_worker_reuses_warm_subprocess_unadjusted_history_and_metadata(self):
         with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / "yfinance.py").write_text("""
+            imports = Path(folder) / "imports.log"
+            (Path(folder) / "yfinance.py").write_text(f"""
+import os, pathlib
+with open({str(imports)!r}, "a") as handle:
+    handle.write(f"{{os.getpid()}}\\n")
 class Ticker:
     def __init__(self, symbol): self.symbol = symbol
     def history(self, **kwargs):
@@ -179,37 +183,71 @@ class Ticker:
         assert self.loaded and repair is False
         return dict(symbol=self.symbol, currency="USD", exchangeName="NMS")
 """)
-            with patch.dict(os.environ, {"PYTHONPATH": folder}):
-                result = YahooQuoteProvider().fetch(["AAPL", "MSFT"], 2)
-        self.assertEqual(set(result), {"AAPL", "MSFT"})
-        self.assertEqual(result["AAPL"]["symbol"], "AAPL")
+            provider = YahooQuoteProvider()
+            try:
+                with patch.dict(os.environ, {"PYTHONPATH": folder}):
+                    first = provider.fetch(["AAPL", "MSFT"], 2)
+                    second = provider.fetch(["MSFT"], 2)
+            finally:
+                provider.close()
+            self.assertEqual(set(first), {"AAPL", "MSFT"})
+            self.assertEqual(first["AAPL"]["symbol"], "AAPL")
+            self.assertEqual(second["MSFT"]["symbol"], "MSFT")
+            self.assertEqual(len(imports.read_text().splitlines()), 1)
 
     def test_timeout_reaps_worker_and_keeps_only_completed_metadata_lines(self):
         with tempfile.TemporaryDirectory() as folder:
             pid = Path(folder) / "pid"
             record = json.dumps({"symbol": "AAPL", "metadata": META})
             script = (
-                "import os,pathlib,time\n"
+                "import os,pathlib,sys,time\n"
+                + "sys.stdin.readline()\n"
                 + f"pathlib.Path({str(pid)!r}).write_text(str(os.getpid()))\n"
                 + f"print({record!r},flush=True)\n"
                 + "time.sleep(10)\n"
             )
-            start = time.monotonic()
-            with patch("app.valuation_quotes.QUOTE_WORKER", script):
-                result = YahooQuoteProvider().fetch(["AAPL", "MSFT"], 0.3)
-            self.assertLess(time.monotonic() - start, 2)
-            self.assertEqual(result, {"AAPL": META})
-            with self.assertRaises(ProcessLookupError):
-                os.kill(int(pid.read_text()), 0)
-        with patch(
-            "app.valuation_quotes.subprocess.run",
-            return_value=SimpleNamespace(stdout=b"bad-json\n"),
-        ):
-            self.assertEqual(YahooQuoteProvider().fetch(["AAPL"], 1), {})
-        with patch(
-            "app.valuation_quotes.subprocess.run", return_value=SimpleNamespace(stdout=b"x" * 32769)
-        ):
-            self.assertEqual(YahooQuoteProvider().fetch(["AAPL"], 1), {})
+            recovered_script = (
+                "import json,sys\n"
+                + "for line in sys.stdin:\n"
+                + "    if line.strip():\n"
+                + f"        print({record!r},flush=True)\n"
+                + "        print('{\"done\":true}',flush=True)\n"
+            )
+            provider = YahooQuoteProvider()
+            try:
+                start = time.monotonic()
+                with patch("app.valuation_quotes.QUOTE_WORKER", script):
+                    result = provider.fetch(["AAPL", "MSFT"], 0.3)
+                self.assertLess(time.monotonic() - start, 2)
+                self.assertEqual(result, {"AAPL": META})
+                timed_out_pid = int(pid.read_text())
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(timed_out_pid, 0)
+                with patch("app.valuation_quotes.QUOTE_WORKER", recovered_script):
+                    self.assertEqual(provider.fetch(["AAPL"], 2), {"AAPL": META})
+            finally:
+                provider.close()
+        bad_provider = YahooQuoteProvider()
+        try:
+            with patch(
+                "app.valuation_quotes.QUOTE_WORKER",
+                "import sys\n"
+                "sys.stdin.readline()\n"
+                'print("bad-json",flush=True)\n'
+                "print('{\"done\":true}',flush=True)\n",
+            ):
+                self.assertEqual(bad_provider.fetch(["AAPL"], 2), {})
+        finally:
+            bad_provider.close()
+        oversize_provider = YahooQuoteProvider()
+        try:
+            with patch(
+                "app.valuation_quotes.QUOTE_WORKER",
+                'import sys\nsys.stdin.readline()\nprint("x"*32769,flush=True)\n',
+            ):
+                self.assertEqual(oversize_provider.fetch(["AAPL"], 2), {})
+        finally:
+            oversize_provider.close()
 
 
 class QuoteServiceTests(unittest.TestCase):
@@ -274,6 +312,20 @@ class QuoteServiceTests(unittest.TestCase):
         }
         self.assertEqual(self.service.quotes({"instruments": [US]})["items"][0]["price"], "124")
 
+    def test_two_twelve_item_batches_refresh_22_quotes_within_one_shared_minute(self):
+        positions = [{**US, "symbol": f"T{i}"} for i in range(22)]
+        self.provider.fetch.side_effect = lambda symbols, timeout: {
+            symbol: {**META, "symbol": symbol} for symbol in symbols
+        }
+        for start in range(0, len(positions), 12):
+            result = self.service.quotes({"instruments": positions[start : start + 12]})
+            self.assertTrue(all(item["price"] == "123.45" for item in result["items"]))
+        self.assertEqual(self.provider.fetch.call_count, 2)
+        with self.cache.connection() as db:
+            state = json.loads(db.execute("SELECT value FROM market_state").fetchone()[0])
+        self.assertEqual(state["count"], 44)
+        self.assertEqual(state["window_count"], 44)
+
     def test_six_batches_refresh_22_quotes_within_one_shared_minute(self):
         positions = [{**US, "symbol": f"Q{i}"} for i in range(22)]
         self.provider.fetch.side_effect = lambda symbols, timeout: {
@@ -319,12 +371,12 @@ class QuoteServiceTests(unittest.TestCase):
         self.assertIn("Yahoo", self.cache.claim("other", self.now))
         self.assertIsNone(self.cache.claim("fx", self.now, provider="bank_of_canada"))
 
-    def test_four_refresh_cap_unknown_markets_and_actual_currency_mismatch_are_explicit(self):
-        request = {"instruments": [{**US, "symbol": f"S{i}"} for i in range(8)]}
+    def test_twelve_refresh_cap_unknown_markets_and_actual_currency_mismatch_are_explicit(self):
+        request = {"instruments": [{**US, "symbol": f"S{i}"} for i in range(16)]}
         self.provider.fetch.return_value = {}
         result = self.service.quotes(request)
-        self.assertEqual(len(result["items"]), 8)
-        self.assertEqual(len(self.provider.fetch.call_args.args[0]), 4)
+        self.assertEqual(len(result["items"]), 16)
+        self.assertEqual(len(self.provider.fetch.call_args.args[0]), 12)
         with patch.object(self.cache, "get_many", side_effect=AssertionError):
             row = self.service.quotes({"instruments": [{**US, "market": "UNKNOWN"}]})["items"][0]
         self.assertEqual(row["status"], "unsupported")
@@ -468,7 +520,7 @@ class QuoteHttpTests(unittest.TestCase):
             self.assertEqual(automatic.headers["X-Foliocrew-Quote-Limit"], "daily")
             self.assertEqual(automatic.json()["items"][0]["price"], "123.45")
             self.assertEqual(
-                client.post(route, json={"instruments": [US] * 5}, headers=auth()).status_code, 400
+                client.post(route, json={"instruments": [US] * 13}, headers=auth()).status_code, 400
             )
 
             for _ in range(2):
@@ -488,6 +540,15 @@ class QuoteHttpTests(unittest.TestCase):
             with cache.connection() as db:
                 state = json.loads(db.execute("SELECT value FROM market_state").fetchone()[0])
             self.assertEqual((state["count"], state["window_count"]), (2, 2))
+
+            quote_now[0] += 61
+            twelve = [{**US, "symbol": f"M{i}"} for i in range(12)]
+            provider.fetch.return_value = {
+                f"M{i}": {**META, "symbol": f"M{i}", "regularMarketPrice": 124} for i in range(12)
+            }
+            self.assertEqual(
+                client.post(route, json={"instruments": twelve}, headers=auth()).status_code, 200
+            )
 
     def test_actual_batch_route_and_validation_precede_storage_without_echoing_private_values(self):
         market = MagicMock()

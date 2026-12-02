@@ -13,7 +13,13 @@ from unittest.mock import MagicMock, patch
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from app.main import _warm_firebase_keys, _warm_market_cache, _warm_metrics_worker, app
+from app.main import (
+    _warm_firebase_keys,
+    _warm_market_cache,
+    _warm_metrics_worker,
+    _warm_quote_worker,
+    app,
+)
 from app.market_cache import CacheUnavailable, Entry, SQLiteMarketCache
 from app.market_data import MarketService
 from app.stock_metrics import (
@@ -352,7 +358,9 @@ class MarketStartupWarmupTests(unittest.TestCase):
             patch("app.main._warm_market_cache", side_effect=RuntimeError("boom")) as cache_warm,
             patch("app.main._warm_firebase_keys", side_effect=RuntimeError("boom")) as keys_warm,
             patch("app.main._warm_metrics_worker", return_value=True) as worker_warm,
+            patch("app.main._warm_quote_worker", return_value=True) as quote_warm,
             patch("app.main.close_metrics_worker") as worker_close,
+            patch("app.main.close_quote_worker") as quote_close,
             TestClient(app) as client,
         ):
             response = client.get("/health")
@@ -360,18 +368,23 @@ class MarketStartupWarmupTests(unittest.TestCase):
         cache_warm.assert_called_once_with()
         keys_warm.assert_called_once_with()
         worker_warm.assert_called_once_with()
+        quote_warm.assert_called_once_with()
         worker_close.assert_called_once_with()
+        quote_close.assert_called_once_with()
 
     def test_warmup_gates(self):
         with (
             patch.dict("os.environ", {"MARKET_DATA_SOURCE": "mock"}, clear=True),
             patch("app.main.get_market_service") as get_market,
             patch("app.main.warm_metrics_worker") as warm_worker,
+            patch("app.main.warm_quote_worker") as warm_quote,
         ):
             self.assertFalse(_warm_market_cache())
             self.assertFalse(_warm_metrics_worker())
+            self.assertFalse(_warm_quote_worker())
         get_market.assert_not_called()
         warm_worker.assert_not_called()
+        warm_quote.assert_not_called()
 
         with (
             patch.dict(
@@ -380,6 +393,7 @@ class MarketStartupWarmupTests(unittest.TestCase):
                     "MARKET_DATA_SOURCE": "yfinance",
                     "MARKET_CACHE_BACKEND": "firestore",
                     "MARKET_METRICS_WORKER_WARMUP": "1",
+                    "MARKET_QUOTE_WORKER_WARMUP": "1",
                     "FIREBASE_PROJECT_ID": "synthetic-project",
                 },
                 clear=True,
@@ -391,13 +405,16 @@ class MarketStartupWarmupTests(unittest.TestCase):
                 "app.main.firebase_keys", return_value=type("K", (), {"warm": lambda self: True})()
             ) as get_keys,
             patch("app.main.warm_metrics_worker", return_value=True) as warm_worker,
+            patch("app.main.warm_quote_worker", return_value=True) as warm_quote,
         ):
             self.assertTrue(_warm_market_cache())
             self.assertTrue(_warm_firebase_keys())
             self.assertTrue(_warm_metrics_worker())
+            self.assertTrue(_warm_quote_worker())
         get_market.assert_called_once_with()
         get_keys.assert_called_once_with()
         warm_worker.assert_called_once_with()
+        warm_quote.assert_called_once_with()
 
 
 if __name__ == "__main__":
