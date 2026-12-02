@@ -1042,3 +1042,36 @@ run "provision_only_user_invitation_secrets_and_runtime_grants" {
     error_message = "Each User invitation secret must grant access only to the existing User runtime identity."
   }
 }
+
+run "config_keepwarm_is_disabled_by_default" {
+  command = plan
+
+  assert {
+    condition     = length(google_cloud_scheduler_job.config_keepwarm) == 0
+    error_message = "Config keep-warm scheduler must stay disabled unless explicitly opted in."
+  }
+}
+
+run "config_keepwarm_provisions_scheduler_ping_when_enabled" {
+  command = plan
+  variables {
+    config_keepwarm_enabled = true
+  }
+  override_data {
+    target = data.google_cloud_run_v2_service.config_keepwarm[0]
+    values = {
+      uri = "https://config-api-111222333444.northamerica-northeast2.run.app"
+    }
+  }
+
+  assert {
+    condition = (
+      length(google_cloud_scheduler_job.config_keepwarm) == 1 &&
+      google_cloud_scheduler_job.config_keepwarm[0].name == "fa-config-keepwarm" &&
+      google_cloud_scheduler_job.config_keepwarm[0].schedule == "*/8 * * * *" &&
+      one(google_cloud_scheduler_job.config_keepwarm[0].http_target).http_method == "GET" &&
+      one(google_cloud_scheduler_job.config_keepwarm[0].http_target).uri == "https://config-api-111222333444.northamerica-northeast2.run.app/health"
+    )
+    error_message = "Enabled Config keep-warm must schedule an 8-minute GET /health ping against config-api."
+  }
+}

@@ -151,11 +151,35 @@ run "reject_changed_service_wide_cost_cap" {
     values = {
       uid                  = "55555555-5555-4555-8555-555555555555"
       invoker_iam_disabled = true
-      scaling              = [{ max_instance_count = 2 }]
+      scaling              = [{ max_instance_count = 3 }]
     }
   }
 
   expect_failures = [data.google_cloud_run_v2_service.config_boundary]
+}
+
+run "plan_upgraded_config_capacity_and_steady_state_cap" {
+  command = plan
+
+  override_data {
+    target = data.google_cloud_run_v2_service.config_boundary
+    values = {
+      uid                  = "55555555-5555-4555-8555-555555555555"
+      invoker_iam_disabled = true
+      scaling              = [{ max_instance_count = 2 }]
+    }
+  }
+
+  assert {
+    condition = (
+      output.adoption_boundary.service_max_instances == 2 &&
+      local.service_configuration.memory == "512Mi" &&
+      local.service_configuration.min_instances == 0 &&
+      local.service_configuration.concurrency == 20 &&
+      local.service_configuration.service_max_instances == 2
+    )
+    error_message = "Upgraded Config capacity must plan 512Mi memory, min_instances=0, concurrency=20, and service_max_instances=2."
+  }
 }
 
 # Config's unchanged production root can adopt a different explicit instance.

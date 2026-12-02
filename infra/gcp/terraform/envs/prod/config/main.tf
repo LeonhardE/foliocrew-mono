@@ -3,6 +3,17 @@ locals {
   region               = var.deployment.region
   existing_config_uid  = var.deployment.existing_service_uid
   browser_cors_origins = join(",", concat([var.deployment.web_origin], var.browser_origin_aliases))
+  service_configuration = {
+    port                  = 8080
+    memory                = "512Mi"
+    min_instances         = 0
+    max_instances         = 12
+    concurrency           = 20
+    timeout_seconds       = 60
+    startup_cpu_boost     = true
+    service_max_instances = 2
+    ingress               = "INGRESS_TRAFFIC_ALL"
+  }
 }
 
 provider "google" {
@@ -37,14 +48,15 @@ module "config" {
   # configuration applies preserve the live image and release-owned traffic.
   image = var.deployment.creation_image
 
-  port              = 8080
-  memory            = "256Mi"
-  min_instances     = 0
-  max_instances     = 12
-  concurrency       = 8
-  timeout_seconds   = 60
-  startup_cpu_boost = true
-  ingress           = "INGRESS_TRAFFIC_ALL"
+  port                  = local.service_configuration.port
+  memory                = local.service_configuration.memory
+  min_instances         = local.service_configuration.min_instances
+  max_instances         = local.service_configuration.max_instances
+  concurrency           = local.service_configuration.concurrency
+  timeout_seconds       = local.service_configuration.timeout_seconds
+  startup_cpu_boost     = local.service_configuration.startup_cpu_boost
+  service_max_instances = local.service_configuration.service_max_instances
+  ingress               = local.service_configuration.ingress
 
   environment = merge({
     CORS_ORIGINS         = local.browser_cors_origins
@@ -81,8 +93,8 @@ data "google_cloud_run_v2_service" "config_boundary" {
     }
 
     postcondition {
-      condition     = try(self.scaling[0].max_instance_count, 0) == 1
-      error_message = "Config's existing service-wide maximum of one must be preserved; the shared controller owns revision scaling only."
+      condition     = contains([1, 2], try(self.scaling[0].max_instance_count, 0))
+      error_message = "Config's service-wide maximum must remain 1 during transition or 2 under upgraded capacity."
     }
   }
 }
