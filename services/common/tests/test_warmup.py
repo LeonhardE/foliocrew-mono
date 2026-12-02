@@ -4,25 +4,31 @@ import os
 import threading
 import time
 import unittest
+from importlib.util import find_spec
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from tests.test_delegated_keys import jwks, key
 
-from folioview_shared.auth import warm_firebase_app
 from folioview_shared.delegated_keys import KeyCache
 from folioview_shared.http import create_app
 from folioview_shared.service_identity import GOOGLE_JWKS_URL, GoogleCallerVerifier
 from folioview_shared.warmup import make_startup_lifespan, run_startup_warmup
 
+if find_spec("firebase_admin") is not None:
+    from folioview_shared import auth
+else:
+    auth = None
+
 
 class WarmupHelpersTests(unittest.TestCase):
+    @unittest.skipIf(auth is None, "Private identity consumers supply the Firebase SDK")
     def test_warm_firebase_app_skips_when_unconfigured_or_emulator_in_cloud_run(self):
         with (
             patch.dict(os.environ, {}, clear=True),
-            patch("folioview_shared.auth._get_firebase_app") as getter,
+            patch.object(auth, "_get_firebase_app") as getter,
         ):
-            self.assertFalse(warm_firebase_app())
+            self.assertFalse(auth.warm_firebase_app())
             getter.assert_not_called()
 
         with (
@@ -35,27 +41,29 @@ class WarmupHelpersTests(unittest.TestCase):
                 },
                 clear=True,
             ),
-            patch("folioview_shared.auth._get_firebase_app") as getter,
+            patch.object(auth, "_get_firebase_app") as getter,
         ):
-            self.assertFalse(warm_firebase_app())
+            self.assertFalse(auth.warm_firebase_app())
             getter.assert_not_called()
 
+    @unittest.skipIf(auth is None, "Private identity consumers supply the Firebase SDK")
     def test_warm_firebase_app_succeeds_and_swallows_init_failures(self):
         with (
             patch.dict(os.environ, {"FIREBASE_PROJECT_ID": "demo-project"}, clear=True),
-            patch("folioview_shared.auth._get_firebase_app", return_value=object()) as getter,
+            patch.object(auth, "_get_firebase_app", return_value=object()) as getter,
         ):
-            self.assertTrue(warm_firebase_app())
+            self.assertTrue(auth.warm_firebase_app())
             getter.assert_called_once_with()
 
         with (
             patch.dict(os.environ, {"FIREBASE_PROJECT_ID": "demo-project"}, clear=True),
-            patch(
-                "folioview_shared.auth._get_firebase_app",
+            patch.object(
+                auth,
+                "_get_firebase_app",
                 side_effect=RuntimeError("offline metadata"),
             ),
         ):
-            self.assertFalse(warm_firebase_app())
+            self.assertFalse(auth.warm_firebase_app())
 
     def test_google_caller_verifier_warm_populates_key_cache(self):
         sample = key("kid-warm")
