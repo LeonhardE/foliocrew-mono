@@ -7,6 +7,7 @@ import {
   connectionSummary,
   connectionDisplay,
   type ConnectionDisplay,
+  type WorkEventsSummary,
 } from "@/lib/connection-summary";
 import {
   PersistentExperienceController,
@@ -52,6 +53,7 @@ type State = {
   views: PersistentConnectionView[];
   tasks: PersistentTask[];
   providerStates: Record<string, Record<string, any>>;
+  workEvents: WorkEventsSummary | null;
   revision: number;
   busy: boolean;
   loading: boolean;
@@ -70,6 +72,7 @@ const initial: State = {
   views: [],
   tasks: [],
   providerStates: {},
+  workEvents: null,
   revision: 0,
   busy: false,
   loading: false,
@@ -86,6 +89,7 @@ export function usePersistentWorkspace(
   hubOrigin: string | null,
   active = true,
   brandOrigin: string | null = null,
+  originPending = false,
 ) {
   const auth = useAuth(),
     owner = auth.status === "authenticated" ? auth.sessionKey : null;
@@ -94,12 +98,32 @@ export function usePersistentWorkspace(
   );
   const sessionScope =
     owner && workspace.owner === owner && workspace.phase === "unlocked"
-      ? `${owner}:${workspace.vault?.vaultId ?? "unavailable"}:${workspace.vaultGeneration}${brandOrigin ? ":" + brandOrigin : ""}`
+      ? `${owner}:${workspace.vault?.vaultId ?? "unavailable"}:${workspace.vaultGeneration}`
       : null;
   const scope = visible ? sessionScope : null;
   const [state, setState] = useState<State>(initial);
-  const live = useRef({ auth, workspace, owner, scope, visible, hubOrigin, active, brandOrigin });
-  live.current = { auth, workspace, owner, scope, visible, hubOrigin, active, brandOrigin };
+  const live = useRef({
+    auth,
+    workspace,
+    owner,
+    scope,
+    visible,
+    hubOrigin,
+    active,
+    brandOrigin,
+    originPending,
+  });
+  live.current = {
+    auth,
+    workspace,
+    owner,
+    scope,
+    visible,
+    hubOrigin,
+    active,
+    brandOrigin,
+    originPending,
+  };
   const job = useRef<AbortController | null>(null);
   const displayJob = useRef<AbortController | null>(null);
   const fresh = useRef(0);
@@ -114,8 +138,9 @@ export function usePersistentWorkspace(
         controller: PersistentExperienceController,
         api: (path: string, options?: any) => Promise<any>,
         assert: () => void,
+        refresh?: () => Promise<any>,
       ) => Promise<T>,
-      privateRead: boolean | "authorization" = true,
+      privateRead: boolean | "authorization" | "parallel" = true,
       display = false,
       prepareDisplay?: (
         api: (path: string, options?: any) => Promise<any>,
@@ -124,6 +149,7 @@ export function usePersistentWorkspace(
       reuseOwnerResume = false,
       actionTimeoutMs = 120000,
       quietError = false,
+      keepLoading = false,
     ): Promise<T | null> => {
       if (job.current) return null;
       if (display && (!live.current.active || displayJob.current)) return null;
@@ -156,6 +182,7 @@ export function usePersistentWorkspace(
         cancel = () => reject(new PersistentExperienceError(timedOut ? "timeout" : "cancelled"));
         abort.signal.addEventListener("abort", cancel, { once: true });
       });
+      let lockedHubOrigin = start.hubOrigin;
       const assert = () => {
         const n = live.current;
         if (
@@ -165,10 +192,16 @@ export function usePersistentWorkspace(
           n.owner !== start.owner ||
           !n.visible ||
           !n.auth.agentHubConfigured ||
-          n.scope !== start.scope ||
-          n.hubOrigin !== start.hubOrigin
+          n.scope !== start.scope
         )
           throw new PersistentExperienceError("cancelled");
+        if (n.hubOrigin !== null) {
+          if (lockedHubOrigin === null) lockedHubOrigin = n.hubOrigin;
+          else if (n.hubOrigin !== lockedHubOrigin)
+            throw new PersistentExperienceError("cancelled");
+        } else if (lockedHubOrigin !== null) {
+          throw new PersistentExperienceError("cancelled");
+        }
       };
       const request = async (
         service: "agent-hub" | "portfolio" | "user",
@@ -278,8 +311,16 @@ export function usePersistentWorkspace(
       const hub = (path: string, options: any = {}) => api("agent-hub", path, options);
       if (!display)
         setState((s) =>
-          s.owner === start.owner && s.hubOrigin === start.hubOrigin
-            ? { ...s, busy: true, loading: false, waitingForService: false, error: "", tasks: [] }
+          s.owner === start.owner &&
+          (s.hubOrigin === start.hubOrigin || s.hubOrigin === null || start.hubOrigin === null)
+            ? {
+                ...s,
+                busy: true,
+                loading: false,
+                waitingForService: false,
+                error: "",
+                ...(privateRead === "authorization" ? {} : { tasks: [] }),
+              }
             : { ...initial, owner: start.owner, hubOrigin: start.hubOrigin, busy: true },
         );
       try {
@@ -304,6 +345,7 @@ export function usePersistentWorkspace(
               ),
               hub,
               assert,
+              () => refreshVault(abort.signal, false, undefined, reuseOwnerResume),
             );
           })(),
           cancelled,
@@ -346,7 +388,14 @@ export function usePersistentWorkspace(
           if (!display)
             setState((s) =>
               s.owner === live.current.owner
-                ? { ...s, busy: false, waitingForService: false }
+                ? {
+                    ...s,
+                    busy: false,
+                    waitingForService: false,
+                    ...(keepLoading && live.current.active && live.current.scope === start.scope
+                      ? { loading: true, loadError: false, loadScope: start.scope }
+                      : {}),
+                  }
                 : initial,
             );
         }
@@ -361,7 +410,7 @@ export function usePersistentWorkspace(
         job.current ||
         displayJob.current ||
         !start.scope ||
-        !start.hubOrigin ||
+        (!start.hubOrigin && !start.originPending) ||
         !start.active ||
         !start.auth.agentHubConfigured ||
         (!force && hasFreshWorkspaceDisplay(fresh.current, Date.now()))
@@ -375,30 +424,46 @@ export function usePersistentWorkspace(
         loading: true,
         loadError: false,
         loadScope: start.scope,
-        hubOrigin: start.hubOrigin,
+        hubOrigin: start.hubOrigin ?? s.hubOrigin,
       }));
       let prepared: ConnectionDisplay | null = null;
       const result = await execute(
-        async (c, api, assert) => {
+        async (c, api, assert, refreshParallel) => {
           // One snapshot pairs verified credentials and provider slots. No task,
           // resource policy or native-plan scan is needed to show a connection.
           const vaultId = start.workspace.vault!.vaultId;
-          const [caps, native, credentials, summary] =
-            prepared?.mode === "complete"
-              ? [
-                  prepared.capabilities.agents,
-                  prepared.capabilities.account,
-                  prepared.capabilities.credentials,
-                  prepared.summary,
-                ]
-              : await Promise.all(
-                  [
-                    "/api/v2/persistent-agents/capabilities",
-                    "/api/v2/persistent-account-authorizations/capabilities",
-                    "/api/v3/agent-credentials/capabilities",
-                    `/api/v3/provider-connections/${vaultId}/summary`,
-                  ].map((path) => api(path, { coalesceDisplay: true })),
-                );
+          const summaryPath = `/api/v3/provider-connections/${vaultId}/summary`;
+          let summary: any;
+          let caps: any;
+          let native: any;
+          let credentials: any;
+          if (prepared?.mode === "complete") {
+            caps = prepared.capabilities.agents;
+            native = prepared.capabilities.account;
+            credentials = prepared.capabilities.credentials;
+            summary = prepared.summary;
+          } else {
+            const [, loadedSummary] = transferred
+              ? await Promise.all([refreshParallel!(), api(summaryPath, { coalesceDisplay: true })])
+              : [null, await api(summaryPath, { coalesceDisplay: true })];
+            assert();
+            summary = loadedSummary;
+            if (!connectionSummary(summary, vaultId))
+              throw new PersistentExperienceError("invalid_response");
+            if (summary.capabilities) {
+              caps = summary.capabilities.agents;
+              native = summary.capabilities.account;
+              credentials = summary.capabilities.credentials;
+            } else {
+              [caps, native, credentials] = await Promise.all(
+                [
+                  "/api/v2/persistent-agents/capabilities",
+                  "/api/v2/persistent-account-authorizations/capabilities",
+                  "/api/v3/agent-credentials/capabilities",
+                ].map((path) => api(path, { coalesceDisplay: true })),
+              );
+            }
+          }
           if (!connectionSummary(summary, vaultId))
             throw new PersistentExperienceError("invalid_response");
           const { muse, chatgpt } = summary.providers;
@@ -477,18 +542,19 @@ export function usePersistentWorkspace(
             executionEnabled: !!caps.executionEnabled,
             views,
             providerStates: { muse, chatgpt },
+            workEvents: summary.workEvents ?? null,
             tasks: [],
             busy: false,
             loaded: true,
             loadError: false,
             loadScope: start.scope,
             scope: start.scope,
-            hubOrigin: start.hubOrigin,
+            hubOrigin: live.current.hubOrigin ?? start.hubOrigin,
             revision: s.revision + 1,
           }));
           return true;
         },
-        true,
+        transferred ? "parallel" : true,
         true,
         // Hub display returns only a separate-read hint for a transferred vault.
         transferred
@@ -563,7 +629,7 @@ export function usePersistentWorkspace(
     read.current = null;
     fresh.current = 0;
     providerReturn.current = false;
-    setState({ ...initial, owner, hubOrigin });
+    setState({ ...initial, owner, hubOrigin: live.current.hubOrigin });
     return () => {
       job.current?.abort();
       job.current = null;
@@ -571,7 +637,25 @@ export function usePersistentWorkspace(
       displayJob.current = null;
       read.current = null;
     };
-  }, [owner, sessionScope, hubOrigin]);
+  }, [owner, sessionScope]);
+  const prevHubOrigin = useRef(hubOrigin);
+  useEffect(() => {
+    const prev = prevHubOrigin.current;
+    prevHubOrigin.current = hubOrigin;
+    if (prev === hubOrigin) return;
+    if (prev === null && hubOrigin !== null) {
+      setState((s) => (s.owner === owner ? { ...s, hubOrigin } : s));
+      return;
+    }
+    job.current?.abort();
+    job.current = null;
+    displayJob.current?.abort();
+    displayJob.current = null;
+    read.current = null;
+    fresh.current = 0;
+    providerReturn.current = false;
+    setState({ ...initial, owner, hubOrigin });
+  }, [hubOrigin, owner]);
   useEffect(() => {
     if (active && scope) {
       const returning = providerReturn.current;
@@ -612,13 +696,26 @@ export function usePersistentWorkspace(
   }, [active, reload]);
   const perform = useCallback(
     async (action: (c: PersistentExperienceController) => Promise<unknown>) => {
-      const result = await execute((c) => action(c));
+      const result = await execute(
+        (c) => action(c),
+        true,
+        false,
+        undefined,
+        false,
+        120000,
+        false,
+        true,
+      );
       await reload();
       return result !== null;
     },
     [execute, reload],
   );
-  const visibleState = state.owner === owner && state.hubOrigin === hubOrigin ? state : initial;
+  const visibleState =
+    state.owner === owner &&
+    (state.hubOrigin === hubOrigin || state.hubOrigin === null || hubOrigin === null)
+      ? state
+      : initial;
   const displayState: "locked" | "loading" | "error" | "ready" =
     !scope || !active
       ? "locked"
@@ -642,6 +739,7 @@ export function usePersistentWorkspace(
     views: scope !== null && visibleState.scope === scope ? visibleState.views : [],
     providerStates:
       scope !== null && visibleState.scope === scope ? visibleState.providerStates : {},
+    workEvents: scope !== null && visibleState.scope === scope ? visibleState.workEvents : null,
     unlocked: !!scope,
     owner,
     reload,
@@ -682,6 +780,12 @@ export function usePersistentWorkspace(
             json: { contractVersion: PERSISTENT_CONTRACT },
           }),
         false,
+        false,
+        undefined,
+        false,
+        120000,
+        false,
+        true,
       );
       await reload();
     },

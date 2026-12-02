@@ -5,6 +5,10 @@ const CONTRACT = "folioview.agent-workspace.v2.0";
 const record = (v: unknown): v is Json => v !== null && typeof v === "object" && !Array.isArray(v);
 const fields = (v: unknown, names: string[]): v is Json =>
   record(v) && Object.keys(v).length === names.length && names.every((k) => Object.hasOwn(v, k));
+const fieldsWithOptional = (v: unknown, required: string[], optional: string[]): v is Json =>
+  record(v) &&
+  required.every((k) => Object.hasOwn(v, k)) &&
+  Object.keys(v).every((k) => required.includes(k) || optional.includes(k));
 const id = (v: unknown) => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(v);
 const integer = (v: unknown, min = 0) => Number.isSafeInteger(v) && Number(v) >= min;
 const hash = (v: unknown) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
@@ -152,6 +156,14 @@ function credential(v: unknown, c: Json, slot: Json | null) {
       slot.currentCredential.credentialFingerprint === v.lease.credentialFingerprint)
   );
 }
+export type WorkEventsSummary = {
+  contractVersion: string;
+  state: "unavailable" | "ready" | "needs_subscription";
+  connectionId: string | null;
+};
+export type SummaryCapabilities = DisplayCapabilities & {
+  providerSlots: { enabled: boolean };
+};
 export type ConnectionSummary = {
   contractVersion: string;
   profile: string;
@@ -159,18 +171,31 @@ export type ConnectionSummary = {
   connections: PersistentConnection[];
   providers: Record<"muse" | "chatgpt", Json>;
   credentials: { connectionId: string; state: Json }[];
+  workEvents?: WorkEventsSummary;
+  capabilities?: SummaryCapabilities;
 };
+function workEventsSummary(v: unknown): v is WorkEventsSummary {
+  if (!fields(v, ["contractVersion", "state", "connectionId"]) || v.contractVersion !== CONTRACT)
+    return false;
+  if (v.state === "unavailable") return v.connectionId === null;
+  return (v.state === "ready" || v.state === "needs_subscription") && id(v.connectionId);
+}
+function summaryCapabilities(v: unknown): v is SummaryCapabilities {
+  if (!fields(v, ["agents", "account", "credentials", "providerSlots"])) return false;
+  return (
+    capabilities({ agents: v.agents, account: v.account, credentials: v.credentials }) &&
+    fields(v.providerSlots, ["enabled"]) &&
+    typeof v.providerSlots.enabled === "boolean"
+  );
+}
 /** Reject partial/duplicate compositions and mismatched actors before publishing verified views. */
 export function connectionSummary(v: unknown, vault: string): v is ConnectionSummary {
   if (
-    !fields(v, [
-      "contractVersion",
-      "profile",
-      "vaultId",
-      "connections",
-      "providers",
-      "credentials",
-    ]) ||
+    !fieldsWithOptional(
+      v,
+      ["contractVersion", "profile", "vaultId", "connections", "providers", "credentials"],
+      ["workEvents", "capabilities"],
+    ) ||
     v.contractVersion !== CONTRACT ||
     v.profile !== "folioview.provider-connection-summary.v1" ||
     v.vaultId !== vault ||
@@ -183,7 +208,9 @@ export function connectionSummary(v: unknown, vault: string): v is ConnectionSum
     !providerState(v.providers.muse, vault, "muse") ||
     !providerState(v.providers.chatgpt, vault, "chatgpt") ||
     !Array.isArray(v.credentials) ||
-    v.credentials.length > 32
+    v.credentials.length > 32 ||
+    (v.workEvents !== undefined && !workEventsSummary(v.workEvents)) ||
+    (v.capabilities !== undefined && !summaryCapabilities(v.capabilities))
   )
     return false;
   const slots = [v.providers.muse.slot, v.providers.chatgpt.slot].filter((s) => s !== null);

@@ -706,3 +706,44 @@ test("Work subscription reads once across renders and rejects a superseded conne
   assert.equal(calls.length, 3);
   h.close();
 });
+
+test("Work subscription reuses prefetched summary workEvents without extra HTTP requests until manually refreshed", async () => {
+  const h = hooks(),
+    calls = [];
+  const { useWorkSubscription } = compile(
+    "../components/useWorkSubscription.ts",
+    { react: h.react },
+    { AbortController },
+  );
+  const read = (path, signal) =>
+    new Promise((resolve, reject) => calls.push({ path, signal, resolve, reject }));
+  let prefetched = {
+    contractVersion: "folioview.agent-workspace.v2.0",
+    state: "needs_subscription",
+    connectionId: "connection_A",
+  };
+  let rev = 1;
+  const draw = () =>
+    h.render(() =>
+      useWorkSubscription("owner:vault:1", "vault_A", "connection_A", read, prefetched, rev),
+    );
+  const initial = draw();
+  assert.equal(initial.state, "needs_subscription");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.length, 0);
+  initial.refresh();
+  draw();
+  assert.equal(calls.length, 1);
+  calls[0].resolve({ state: "ready", connectionId: "connection_A" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(draw().state, "ready");
+  prefetched = {
+    contractVersion: "folioview.agent-workspace.v2.0",
+    state: "ready",
+    connectionId: "connection_A",
+  };
+  rev = 2;
+  assert.equal(draw().state, "ready");
+  assert.equal(calls.length, 1);
+  h.close();
+});

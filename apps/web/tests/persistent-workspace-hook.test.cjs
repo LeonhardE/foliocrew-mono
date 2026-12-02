@@ -1496,3 +1496,94 @@ test("returning from a connector setup rechecks a warm display once without poll
   await h.settle();
   assert.ok(h.calls.length > returned, "a separate provider window may return by focus alone");
 });
+
+test("transferred user-vault reload runs vault refresh and summary in parallel, consumes additive capabilities/workEvents, and survives progressive origin resolution", async () => {
+  const summaryWithCaps = {
+    ...summaryBody([connection(1)]),
+    workEvents: {
+      contractVersion: "folioview.agent-workspace.v2.0",
+      state: "ready",
+      connectionId: "connection_1",
+    },
+    capabilities: {
+      agents: {
+        contractVersion: "folioview.agent-workspace.v2.0",
+        profile: "folioview.persistent-agent-capabilities.v1",
+        enrollmentEnabled: false,
+        resourceConsentEnabled: true,
+        executionEnabled: true,
+      },
+      account: {
+        contractVersion: "folioview.agent-workspace.v2.0",
+        profile: "folioview.persistent-account.v1",
+        accountLinkEnabled: true,
+        scope: "runtime:connect",
+        runtimeReady: false,
+      },
+      credentials: {
+        contractVersion: "folioview.agent-workspace.v2.0",
+        profile: "folioview.agent-credential.v1",
+        enabled: true,
+        defaultValiditySeconds: 7776000,
+        noticeSeconds: 604800,
+      },
+      providerSlots: { enabled: true },
+    },
+  };
+  let releaseVault;
+  const vaultGate = new Promise((resolve) => (releaseVault = resolve));
+  const h = harness(null, null, (path) => {
+    assert.ok(path.endsWith("/summary"), `unexpected extra capability call: ${path}`);
+    return Promise.resolve(Response.json(summaryWithCaps));
+  });
+  h.workspace.vault = { ...h.workspace.vault, userAuthority: {} };
+  installVerifier(h);
+  let vaultStarted = false;
+  let inspectedBeforeVault = false;
+  let vaultDone = false;
+  h.workspace.refreshVault = async () => {
+    vaultStarted = true;
+    await vaultGate;
+    vaultDone = true;
+    return h.workspace.vault;
+  };
+  h.workspace.inspectAgentCredential = async () => {
+    if (!vaultDone) inspectedBeforeVault = true;
+    return { status: "active", expiresAt: 2000000000 };
+  };
+  try {
+    h.render();
+    await tick();
+    assert.equal(vaultStarted, true);
+    assert.equal(
+      h.calls.filter((c) => c.path.endsWith("/summary")).length,
+      1,
+      "summary should fly in parallel with refreshVault",
+    );
+    assert.equal(inspectedBeforeVault, false);
+    releaseVault();
+    const model = await h.settle();
+    assert.equal(
+      inspectedBeforeVault,
+      false,
+      "credential verification must wait for refreshVault barrier",
+    );
+    assert.equal(model.loaded, true);
+    assert.equal(model.enabled, true);
+    assert.equal(model.executionEnabled, true);
+    assert.equal(model.workEvents?.contractVersion, summaryWithCaps.workEvents.contractVersion);
+    assert.equal(model.workEvents?.state, summaryWithCaps.workEvents.state);
+    assert.equal(model.workEvents?.connectionId, summaryWithCaps.workEvents.connectionId);
+    assert.equal(h.calls.filter((c) => c.path.endsWith("/capabilities")).length, 0);
+
+    // Non-display authorization inspection preserves views and tasks; disconnect keeps views rendered.
+    assert.ok(model.views.length === 1);
+    const pendingReload = model.disconnect(model.views[0].connection);
+    assert.equal(h.render(false).views.length, 1);
+    await tick();
+    await pendingReload;
+    assert.equal(h.render().loaded, true);
+  } finally {
+    h.close();
+  }
+});

@@ -101,6 +101,7 @@ export function PersistentAgentsPanel({
     [readingAuthorization, setReadingAuthorization] = useState(false),
     [moreOptionsOpen, setMoreOptionsOpen] = useState(false),
     [approvedProvider, setApprovedProvider] = useState<string | null>(null),
+    [actionBusyProvider, setActionBusyProvider] = useState<string | null>(null),
     [now, setNow] = useState(() => Date.now() / 1000);
   const handoff = useRef<AgentAuthorizationHandoff | null>(null),
     reviewedHandoff = useRef<{ value: AgentAuthorizationHandoff; scope: string } | null>(null),
@@ -333,6 +334,8 @@ export function PersistentAgentsPanel({
       if (!response.ok) throw Error("work_subscription_read_failed");
       return response.json();
     },
+    model.workEvents,
+    model.revision,
   );
   const subscriptionHelp = help === "chatgpt" && work.state === "needs_subscription";
   const helpGroup = groups.find((group) => group.provider === help);
@@ -399,7 +402,7 @@ export function PersistentAgentsPanel({
   const accountConfirmed = Boolean(model.owner && confirmedAccount?.owner === model.owner);
   const refreshConnections = () => {
     setConfirmedAccount(null);
-    work.refresh();
+    if (!model.workEvents) work.refresh();
     void model.reload();
   };
   const cancel = () => {
@@ -696,7 +699,7 @@ export function PersistentAgentsPanel({
             <article
               key={group.provider}
               className={styles.setup}
-              aria-busy={checking || refreshing}
+              aria-busy={checking || refreshing || actionBusyProvider === group.provider}
             >
               <div className={styles.heading}>
                 <div className={styles.providerHeader}>
@@ -771,7 +774,14 @@ export function PersistentAgentsPanel({
                   <button
                     className={styles.secondary}
                     disabled={!canChangeConnection || !workspace.canWriteState}
-                    onClick={() => void model.continueOperation(pending.connection)}
+                    onClick={() => {
+                      setActionBusyProvider(group.provider);
+                      void model.continueOperation(pending.connection).finally(() => {
+                        setActionBusyProvider((current) =>
+                          current === group.provider ? null : current,
+                        );
+                      });
+                    }}
                   >
                     {t("continue")}
                   </button>
@@ -783,7 +793,12 @@ export function PersistentAgentsPanel({
                       className={styles.textButton}
                       disabled={!canChangeConnection}
                       onClick={() => {
-                        void model.disconnect(view.connection);
+                        setActionBusyProvider(group.provider);
+                        void model.disconnect(view.connection).finally(() => {
+                          setActionBusyProvider((current) =>
+                            current === group.provider ? null : current,
+                          );
+                        });
                       }}
                     >
                       {t(connected ? "revokeAccess" : "disconnect")}
