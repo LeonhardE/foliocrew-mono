@@ -499,12 +499,12 @@ test("large cold sources fill every batch serially and never loop on missing quo
     cache.map((c) => c.body.instruments.length),
     [50, 3],
   );
-  assert.equal(refresh.length, 14);
+  assert.equal(refresh.length, 5);
   assert.deepEqual(
     refresh.flatMap((c) => c.body.instruments.map((i) => i.symbol)),
     f.data.accounts[0].positions.map((position) => position.instrument.symbol),
   );
-  assert.ok(refresh.every((c) => c.body.instruments.length <= 4));
+  assert.ok(refresh.every((c) => c.body.instruments.length <= 12));
   assert.equal(result.prices.quotes.flatMap((b) => b.items).length, 53);
   assert.equal(api.valuePortfolio(f, result.prices, "USD").subtotal, null);
 });
@@ -517,8 +517,8 @@ test("a cold 22-position import fills every quote and stops early if the service
     instrument: { ...seed.instrument, symbol: `S${n}` },
   }));
   for (const [limited, expectedCalls, expectedValued] of [
-    [false, 6, 22],
-    [true, 2, 4],
+    [false, 2, 22],
+    [true, 2, 12],
   ]) {
     let calls = 0;
     const result = await loader.loadHoldingsPrices({

@@ -966,7 +966,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         !exact(options.json, ["instruments"]) ||
         !Array.isArray(options.json.instruments) ||
         options.json.instruments.length < 1 ||
-        options.json.instruments.length > 4 ||
+        options.json.instruments.length > 12 ||
         options.json.instruments.some(
           (item) =>
             !exact(item, ["symbol", "market", "currency"]) ||
@@ -985,7 +985,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!MARKET_TOKEN_ORIGINS.includes(API_BASE_URL) && !localMarket)
         throw new Error("Market quote refresh is not configured");
       origin = API_BASE_URL;
-      maxBodyBytes = 1024;
+      maxBodyBytes = 2048;
     } else if (service === "user" && invitationRoute(path, method) !== null) {
       origin = "";
       maxBodyBytes = 512;

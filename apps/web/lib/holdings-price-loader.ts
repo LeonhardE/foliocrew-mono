@@ -23,6 +23,7 @@ const timestamp = (value: string | null) => (value ? Date.parse(value) : 0);
 // Keep this in step with the quote producer's positive-cache lifetime.
 const QUOTE_CACHE_MS = 15 * 60 * 1000;
 const FOREGROUND_RECHECK_MS = 60 * 60 * 1000;
+const QUOTE_REFRESH_BATCH_SIZE = 12;
 
 export function quoteCheckDue(prices: PriceSet | undefined, now = Date.now()) {
   const readAt = prices?.readAt ?? 0;
@@ -196,7 +197,7 @@ export async function loadHoldingsPrices(args: {
   );
   if (args.signal.aborted) throw Error("cancelled");
   if (!fresh || args.refresh || !fxReady) {
-    // The producer admits four quote misses at a time under a per-instance lock.
+    // The producer admits twelve quote misses at a time under a per-instance lock.
     // Walk the finite instrument list once, with no overlapping quote refreshes.
     const plannedAt = now();
     const pending = (fresh && !args.refresh ? [] : prices.quotes.flatMap((b) => b.items))
@@ -204,7 +205,7 @@ export async function loadHoldingsPrices(args: {
       .sort((a, b) => Number(Boolean(a.price)) - Number(Boolean(b.price)));
     const quoteGroups = chunks(
       pending.map((i) => i.instrument),
-      4,
+      QUOTE_REFRESH_BATCH_SIZE,
     );
     const refreshFx = wantedFx.some(
       (p) =>
