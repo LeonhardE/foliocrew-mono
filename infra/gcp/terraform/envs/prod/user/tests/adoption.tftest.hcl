@@ -152,11 +152,35 @@ run "reject_changed_service_wide_cost_cap" {
     values = {
       uid                  = "33333333-3333-4333-8333-333333333333"
       invoker_iam_disabled = true
-      scaling              = [{ max_instance_count = 2 }]
+      scaling              = [{ max_instance_count = 3 }]
     }
   }
 
   expect_failures = [data.google_cloud_run_v2_service.user_boundary]
+}
+
+run "plan_warm_user_capacity_and_steady_state_cap" {
+  command = plan
+
+  override_data {
+    target = data.google_cloud_run_v2_service.user_boundary
+    values = {
+      uid                  = "33333333-3333-4333-8333-333333333333"
+      invoker_iam_disabled = true
+      scaling              = [{ max_instance_count = 2 }]
+    }
+  }
+
+  assert {
+    condition = (
+      output.adoption_boundary.service_max_instances == 2 &&
+      local.service_configuration.memory == "512Mi" &&
+      local.service_configuration.min_instances == 1 &&
+      local.service_configuration.concurrency == 20 &&
+      local.service_configuration.service_max_instances == 2
+    )
+    error_message = "Warm User capacity must plan 512Mi memory, min_instances=1, concurrency=20, and service_max_instances=2."
+  }
 }
 
 # User adopts another explicit instance without enabling new Hub trust settings.
