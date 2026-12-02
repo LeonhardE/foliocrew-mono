@@ -131,8 +131,12 @@ class KMSSigner:
             "alg": "RS256",
             "use": "sig",
         }
-        self.cached = (self.clock() + 60, key, public)
+        self.cached = (self.clock() + 3600, key, public)
         return key, public
+
+    def warm(self) -> bool:
+        self._public()
+        return True
 
     def jwks(self):
         try:

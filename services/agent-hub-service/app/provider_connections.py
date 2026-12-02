@@ -368,6 +368,11 @@ class ProviderConnectionService(AgentCredentialService):
         )
 
         def read(unit):
+            from . import work_events
+            from .persistent_agents import require_managed_credential
+
+            work_configured = work_events.configured()
+            now = self.now()
             unit = _ReadSnapshot(
                 unit,
                 [
@@ -388,9 +393,9 @@ class ProviderConnectionService(AgentCredentialService):
                 ):
                     raise ContractError("source_unavailable")
                 require_legacy_archive_reader(unit, owner)
-                vault_row, _ = _current(unit, owner, self.now(), vault)
+                vault_row, _ = _current(unit, owner, now, vault)
             else:
-                user_scope.require_current(unit, self.now())
+                user_scope.require_current(unit, now)
                 vault_row = None
                 if capabilities is not None:
                     return {
@@ -446,7 +451,27 @@ class ProviderConnectionService(AgentCredentialService):
                     or (current is not None and current["connectionId"] == connection)
                 ):
                     candidates.append(connection)
-            unit = _ReadSnapshot(unit, [identity_path(owner, vault, c) for c in candidates])
+            chatgpt_slot = slots["chatgpt"]
+            chatgpt_ref = chatgpt_slot and chatgpt_slot["slot"]["currentCredential"]
+            extra_route_paths = []
+            chatgpt_cid = None
+            if work_configured and chatgpt_ref:
+                cid = chatgpt_ref["connectionId"]
+                conn = unit.get(document_path("hub_oauth_connections", owner, cid))
+                if (
+                    conn
+                    and conn.get("vaultId") == vault
+                    and conn.get("provider") == "chatgpt"
+                    and conn.get("status") == "active"
+                    and conn.get("transportStatus") == "active"
+                    and conn.get("expiresAt", 0) > now
+                    and (not transition or conn.get(USER_AUTHORITY_TRANSITION) == transition)
+                ):
+                    chatgpt_cid = cid
+                    extra_route_paths.append(work_events.route_path(owner, vault, cid))
+            unit = _ReadSnapshot(
+                unit, [identity_path(owner, vault, c) for c in candidates] + extra_route_paths
+            )
             providers = {
                 provider: (
                     self._provider_state(unit, owner, vault, provider, transition=transition)
@@ -489,6 +514,34 @@ class ProviderConnectionService(AgentCredentialService):
                         "state": state,
                     }
                 )
+            work_status = {
+                "contractVersion": CONTRACT_VERSION,
+                "state": "unavailable",
+                "connectionId": None,
+            }
+            if work_configured and chatgpt_cid is not None:
+                conn = unit.get(document_path("hub_oauth_connections", owner, chatgpt_cid))
+                identity = stored_identity(unit, owner, vault, chatgpt_cid)
+                if identity and identity.get("credentialLease"):
+                    try:
+                        require_managed_credential(identity, now=now, connection=conn)
+                        require_provider_current(
+                            unit, owner, vault, chatgpt_cid, conn, identity, now
+                        )
+                    except ContractError:
+                        pass
+                    else:
+                        route = unit.get(work_events.route_path(owner, vault, chatgpt_cid))
+                        ready = (
+                            route
+                            and route["authorizationId"] == conn["authorizationId"]
+                            and route["expiresAt"] > now
+                        )
+                        work_status = {
+                            **work_status,
+                            "connectionId": chatgpt_cid,
+                            "state": "ready" if ready else "needs_subscription",
+                        }
             result = {
                 "contractVersion": CONTRACT_VERSION,
                 "profile": SUMMARY_PROFILE,
@@ -496,6 +549,7 @@ class ProviderConnectionService(AgentCredentialService):
                 "connections": connections,
                 "providers": providers,
                 "credentials": credentials,
+                "workEvents": work_status,
             }
             check_read_response(result)
             if capabilities is None:
