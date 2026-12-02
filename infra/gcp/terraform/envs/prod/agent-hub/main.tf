@@ -34,11 +34,11 @@ locals {
   }
   service_configuration = {
     min_instances     = 0
-    max_instances     = 1
-    concurrency       = 8
+    max_instances     = 2
+    concurrency       = 20
     timeout_seconds   = 60
     port              = 8080
-    memory            = "256Mi"
+    memory            = "512Mi"
     startup_cpu_boost = true
     ingress           = "INGRESS_TRAFFIC_ALL"
     environment = merge({
