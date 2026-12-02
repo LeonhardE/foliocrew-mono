@@ -52,6 +52,17 @@ import {
 } from "./owner-transport";
 
 const PREFIX = "/api/private/agent-hub";
+function capabilitiesResponse(caps: { agents: unknown; account: unknown; credentials: unknown }) {
+  return (
+    persistentResponse("/api/v2/persistent-agents/capabilities", "GET", caps.agents) &&
+    persistentResponse(
+      "/api/v2/persistent-account-authorizations/capabilities",
+      "GET",
+      caps.account,
+    ) &&
+    persistentResponse("/api/v3/agent-credentials/capabilities", "GET", caps.credentials)
+  );
+}
 function summaryResponse(path: string, body: unknown) {
   return (
     connectionSummary(body, path.split("/")[4]) &&
@@ -69,23 +80,21 @@ function summaryResponse(path: string, body: unknown) {
         "GET",
         item.state,
       ),
-    )
+    ) &&
+    (body.workEvents === undefined ||
+      taskCenterResponse(
+        `/api/v3/provider-connections/${body.vaultId}/chatgpt/work-events`,
+        body.workEvents,
+      )) &&
+    (body.capabilities === undefined ||
+      (capabilitiesResponse(body.capabilities) &&
+        typeof body.capabilities.providerSlots?.enabled === "boolean"))
   );
 }
 function displayResponse(path: string, body: unknown) {
   if (!connectionDisplay(body, path.split("/")[4])) return false;
   return (
-    persistentResponse("/api/v2/persistent-agents/capabilities", "GET", body.capabilities.agents) &&
-    persistentResponse(
-      "/api/v2/persistent-account-authorizations/capabilities",
-      "GET",
-      body.capabilities.account,
-    ) &&
-    persistentResponse(
-      "/api/v3/agent-credentials/capabilities",
-      "GET",
-      body.capabilities.credentials,
-    ) &&
+    capabilitiesResponse(body.capabilities) &&
     (body.mode === "separate" ||
       (hubResponse("/api/v2/vaults/current", "GET", body.vaultResponse) &&
         summaryResponse(`/api/v3/provider-connections/${body.vaultId}/summary`, body.summary)))

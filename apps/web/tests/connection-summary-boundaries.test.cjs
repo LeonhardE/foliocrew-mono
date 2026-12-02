@@ -176,3 +176,69 @@ test("display rejects partial hints foreign vaults unknown capability fields and
     assert.ok(!JSON.stringify(await r.json()).includes("FORBIDDEN"));
   }
 });
+
+test("summary accepts additive HUB-042 workEvents and capabilities and rejects malformed extensions", async (t) => {
+  const b = await stack();
+  t.after(() => b.close());
+  const owner = b.mount();
+  await owner.login("synthetic_summary_owner");
+  const valid = {
+    ...summary(),
+    workEvents: {
+      contractVersion: CONTRACT,
+      state: "needs_subscription",
+      connectionId: "connection_A",
+    },
+    capabilities: {
+      agents: {
+        contractVersion: CONTRACT,
+        profile: "folioview.persistent-agent-capabilities.v1",
+        enrollmentEnabled: false,
+        resourceConsentEnabled: true,
+        executionEnabled: true,
+      },
+      account: {
+        contractVersion: CONTRACT,
+        profile: "folioview.persistent-account.v1",
+        accountLinkEnabled: true,
+        scope: "runtime:connect",
+        runtimeReady: false,
+      },
+      credentials: {
+        contractVersion: CONTRACT,
+        profile: "folioview.agent-credential.v1",
+        enabled: true,
+        defaultValiditySeconds: 7776000,
+        noticeSeconds: 604800,
+      },
+      providerSlots: { enabled: true },
+    },
+  };
+  b.setUpstream(() => response(valid));
+  const ok = await owner.value.requestPrivate("agent-hub", path, owner.value.sessionKey, {
+    headers: { "X-FolioView-Contract": CONTRACT },
+  });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await ok.json(), valid);
+  for (const mutate of [
+    (v) =>
+      (v.workEvents = {
+        contractVersion: CONTRACT,
+        state: "unavailable",
+        connectionId: "connection_A",
+      }),
+    (v) => (v.workEvents.extra = "FORBIDDEN"),
+    (v) => (v.capabilities.providerSlots = { enabled: "yes" }),
+    (v) => (v.capabilities.extra = {}),
+    (v) => (v.extraField = "FORBIDDEN"),
+  ]) {
+    const invalid = structuredClone(valid);
+    mutate(invalid);
+    b.setUpstream(() => response(invalid));
+    const res = await owner.value.requestPrivate("agent-hub", path, owner.value.sessionKey, {
+      headers: { "X-FolioView-Contract": CONTRACT },
+    });
+    assert.equal(res.status, 503);
+    assert.ok(!JSON.stringify(await res.json()).includes("FORBIDDEN"));
+  }
+});

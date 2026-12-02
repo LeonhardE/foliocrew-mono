@@ -394,6 +394,7 @@ export default function WorkspaceShell() {
     hubOrigin,
     agentViewsActive,
     brandOrigin,
+    persistentConfiguration.loading || (!hubOrigin && !persistentConfiguration.error),
   );
   const {
     execute: executeResourceSync,
