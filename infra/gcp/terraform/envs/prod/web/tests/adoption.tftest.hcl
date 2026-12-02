@@ -62,7 +62,11 @@ run "adopt_existing_web_and_preserve_external_access_and_service_cap" {
       output.runtime_service_account == "browser-alpha-runtime@demo-web-alpha.iam.gserviceaccount.com" &&
       output.adoption_boundary.uid == local.existing_web_uid &&
       output.adoption_boundary.invoker_iam_disabled &&
-      output.adoption_boundary.service_max_instances == 2
+      output.adoption_boundary.service_max_instances == 2 &&
+      local.service_configuration.min_instances == 1 &&
+      local.service_configuration.memory == "512Mi" &&
+      local.service_configuration.concurrency == 80 &&
+      local.service_configuration.startup_cpu_boost
     )
     error_message = "The Web root must retain its existing service identity, runtime, public invocation mode, and service-wide instance cap."
   }
@@ -112,7 +116,11 @@ run "adopt_second_project_region_without_original_instance_fallback" {
       output.runtime_service_account == "browser-beta-runtime@demo-web-beta.iam.gserviceaccount.com" &&
       output.adoption_boundary.uid == var.deployment.existing_service_uid &&
       output.adoption_boundary.invoker_iam_disabled &&
-      output.adoption_boundary.service_max_instances == 2
+      output.adoption_boundary.service_max_instances == 2 &&
+      local.service_configuration.min_instances == 1 &&
+      local.service_configuration.memory == "512Mi" &&
+      local.service_configuration.concurrency == 80 &&
+      local.service_configuration.startup_cpu_boost
     )
     error_message = "Web must consume the explicitly selected second project, region, runtime and UID."
   }
