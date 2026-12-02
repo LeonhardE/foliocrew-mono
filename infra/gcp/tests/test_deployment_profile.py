@@ -144,6 +144,8 @@ class ProfileTests(unittest.TestCase):
             "agent_hub_public_connector_enabled",
             "config_keepwarm_enabled",
             "config_service_uri",
+            "market_keepwarm_enabled",
+            "market_service_uri",
             "portfolio_image_deployment_enabled",
             "portfolio_keepwarm_enabled",
             "portfolio_service_uri",

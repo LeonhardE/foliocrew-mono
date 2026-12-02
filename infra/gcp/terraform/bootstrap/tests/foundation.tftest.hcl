@@ -1075,3 +1075,36 @@ run "config_keepwarm_provisions_scheduler_ping_when_enabled" {
     error_message = "Enabled Config keep-warm must schedule an 8-minute GET /health ping against config-api."
   }
 }
+
+run "market_keepwarm_is_disabled_by_default" {
+  command = plan
+
+  assert {
+    condition     = length(google_cloud_scheduler_job.market_keepwarm) == 0
+    error_message = "Market keep-warm scheduler must stay disabled unless explicitly opted in."
+  }
+}
+
+run "market_keepwarm_provisions_scheduler_ping_when_enabled" {
+  command = plan
+  variables {
+    market_keepwarm_enabled = true
+  }
+  override_data {
+    target = data.google_cloud_run_v2_service.market_keepwarm[0]
+    values = {
+      uri = "https://market-api-111222333444.northamerica-northeast2.run.app"
+    }
+  }
+
+  assert {
+    condition = (
+      length(google_cloud_scheduler_job.market_keepwarm) == 1 &&
+      google_cloud_scheduler_job.market_keepwarm[0].name == "fa-market-keepwarm" &&
+      google_cloud_scheduler_job.market_keepwarm[0].schedule == "*/8 * * * *" &&
+      one(google_cloud_scheduler_job.market_keepwarm[0].http_target).http_method == "GET" &&
+      one(google_cloud_scheduler_job.market_keepwarm[0].http_target).uri == "https://market-api-111222333444.northamerica-northeast2.run.app/health"
+    )
+    error_message = "Enabled Market keep-warm must schedule an 8-minute GET /health ping against market-api."
+  }
+}
