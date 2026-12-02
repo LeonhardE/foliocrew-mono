@@ -142,6 +142,8 @@ class ProfileTests(unittest.TestCase):
         target_admin_overrides = {
             "agent_hub_runtime_account_id",
             "agent_hub_public_connector_enabled",
+            "config_keepwarm_enabled",
+            "config_service_uri",
             "portfolio_image_deployment_enabled",
             "portfolio_keepwarm_enabled",
             "portfolio_service_uri",
