@@ -217,3 +217,32 @@ variable "invoker_service_accounts" {
     error_message = "Each invoker email may appear only once to avoid duplicate IAM ownership."
   }
 }
+
+variable "service_max_instances" {
+  description = "Optional service-level scaling cap. When null, existing service-wide scaling is preserved."
+  type        = number
+  default     = null
+  nullable    = true
+
+  validation {
+    condition = var.service_max_instances == null ? true : (
+      var.service_max_instances >= 1 &&
+      var.service_max_instances <= 100 &&
+      floor(var.service_max_instances) == var.service_max_instances &&
+      var.service_max_instances >= var.min_instances
+    )
+    error_message = "Service max instances must be null or an integer between max(1, min_instances) and 100."
+  }
+}
+
+variable "startup_probe_path" {
+  description = "Optional HTTP GET path for container startup probe. When null, existing startup probe is preserved."
+  type        = string
+  default     = null
+  nullable    = true
+
+  validation {
+    condition     = var.startup_probe_path == null ? true : can(regex("^/[A-Za-z0-9/_-]{1,127}$", var.startup_probe_path))
+    error_message = "Startup probe path must be null or a relative HTTP path starting with /."
+  }
+}

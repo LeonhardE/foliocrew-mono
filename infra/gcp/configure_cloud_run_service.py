@@ -35,6 +35,11 @@ FIELDS = {
     "environment",
     "secret_environment",
 }
+REQUIRED_FIELDS = FIELDS
+OPTIONAL_FIELDS = {
+    "service_max_instances",
+    "startup_probe_path",
+}
 
 
 def require(condition, message):
@@ -73,10 +78,32 @@ def configuration(service):
     }
 
 
+def observed_configuration(service, desired):
+    observed = configuration(service)
+    if "service_max_instances" in desired:
+        observed["service_max_instances"] = service.get("scaling", {}).get("maxInstanceCount", 0)
+    if "startup_probe_path" in desired:
+        probe = service["template"]["containers"][0].get("startupProbe", {})
+        http_get = probe.get("httpGet", {}) if isinstance(probe, dict) else {}
+        if (
+            isinstance(probe, dict)
+            and isinstance(http_get, dict)
+            and probe.get("initialDelaySeconds", 0) == 0
+            and probe.get("timeoutSeconds") == 5
+            and probe.get("periodSeconds") == 5
+            and probe.get("failureThreshold") == 12
+            and http_get.get("port", desired["port"]) == desired["port"]
+        ):
+            observed["startup_probe_path"] = http_get.get("path")
+        else:
+            observed["startup_probe_path"] = None
+    return observed
+
+
 def matches(service, desired):
     resources = service["template"]["containers"][0].get("resources", {})
     return (
-        configuration(service) == desired
+        observed_configuration(service, desired) == desired
         and resources.get("limits", {}).get("cpu") == "1"
         and resources.get("cpuIdle") is True
     )
@@ -107,6 +134,17 @@ def configuration_body(service, desired):
     ports = container.get("ports") or [{}]
     require(len(ports) == 1, "Only one HTTP port is supported.")
     container["ports"] = [{**ports[0], "containerPort": desired["port"]}]
+    if "startup_probe_path" in desired:
+        container["startupProbe"] = {
+            "initialDelaySeconds": 0,
+            "timeoutSeconds": 5,
+            "periodSeconds": 5,
+            "failureThreshold": 12,
+            "httpGet": {
+                "path": desired["startup_probe_path"],
+                "port": desired["port"],
+            },
+        }
     container["env"] = [
         {"name": name, "value": value} for name, value in sorted(desired["environment"].items())
     ] + [
@@ -119,17 +157,25 @@ def configuration_body(service, desired):
         annotations[CONFIG_BASE_BUILD_ANNOTATION] = annotations[BUILD_ANNOTATION]
     else:
         annotations.pop(CONFIG_BASE_BUILD_ANNOTATION, None)
-    return {
+    body = {
         "name": service["name"],
         "etag": service["etag"],
         "template": template,
         "ingress": desired["ingress"],
         "annotations": annotations,
     }
+    if "service_max_instances" in desired:
+        scaling_body = dict(service.get("scaling", {}))
+        scaling_body["maxInstanceCount"] = desired["service_max_instances"]
+        body["scaling"] = scaling_body
+    return body
 
 
 def configure(api, resource, uid, desired, wait_seconds=600):
-    require(set(desired) == FIELDS, "Unexpected or missing owned configuration fields.")
+    require(
+        REQUIRED_FIELDS <= set(desired) <= REQUIRED_FIELDS | OPTIONAL_FIELDS,
+        "Unexpected or missing owned configuration fields.",
+    )
     deadline = time.monotonic() + wait_seconds
     submitted = False
     submitted_generation = None
@@ -172,10 +218,13 @@ def configure(api, resource, uid, desired, wait_seconds=600):
             continue
         require(not submitted, "Owned configuration changed after submission; review a fresh plan.")
         body = configuration_body(service, desired)
+        update_mask = (
+            "template,ingress,annotations,scaling"
+            if "service_max_instances" in desired
+            else "template,ingress,annotations"
+        )
         try:
-            operation = api.request(
-                "PATCH", f"{resource}?updateMask=template,ingress,annotations", body
-            )
+            operation = api.request("PATCH", f"{resource}?updateMask={update_mask}", body)
         except HTTPError as error:
             if error.code in (409, 412):
                 time.sleep(3)

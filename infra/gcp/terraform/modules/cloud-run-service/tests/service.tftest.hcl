@@ -199,3 +199,79 @@ run "reject_duplicate_invoker_ownership" {
   }
   expect_failures = [var.invoker_service_accounts]
 }
+
+run "optional_service_max_instances_and_startup_probe" {
+  command = plan
+  variables {
+    min_instances         = 1
+    max_instances         = 12
+    service_max_instances = 2
+    startup_probe_path    = "/health"
+    port                  = 8080
+  }
+
+  assert {
+    condition = (
+      google_cloud_run_v2_service.service.scaling[0].max_instance_count == 2 &&
+      google_cloud_run_v2_service.service.template[0].containers[0].startup_probe[0].initial_delay_seconds == 0 &&
+      google_cloud_run_v2_service.service.template[0].containers[0].startup_probe[0].timeout_seconds == 5 &&
+      google_cloud_run_v2_service.service.template[0].containers[0].startup_probe[0].period_seconds == 5 &&
+      google_cloud_run_v2_service.service.template[0].containers[0].startup_probe[0].failure_threshold == 12 &&
+      google_cloud_run_v2_service.service.template[0].containers[0].startup_probe[0].http_get[0].path == "/health" &&
+      google_cloud_run_v2_service.service.template[0].containers[0].startup_probe[0].http_get[0].port == 8080 &&
+      local.configuration.service_max_instances == 2 &&
+      local.configuration.startup_probe_path == "/health"
+    )
+    error_message = "Optional service_max_instances and startup_probe_path must render explicitly and feed the controller configuration."
+  }
+}
+
+run "reject_zero_service_max_instances" {
+  command = plan
+  variables {
+    service_max_instances = 0
+  }
+  expect_failures = [var.service_max_instances]
+}
+
+run "reject_service_max_instances_below_min" {
+  command = plan
+  variables {
+    min_instances         = 2
+    max_instances         = 4
+    service_max_instances = 1
+  }
+  expect_failures = [var.service_max_instances]
+}
+
+run "reject_over_budget_service_max_instances" {
+  command = plan
+  variables {
+    service_max_instances = 101
+  }
+  expect_failures = [var.service_max_instances]
+}
+
+run "reject_fractional_service_max_instances" {
+  command = plan
+  variables {
+    service_max_instances = 1.5
+  }
+  expect_failures = [var.service_max_instances]
+}
+
+run "reject_relative_startup_probe_path" {
+  command = plan
+  variables {
+    startup_probe_path = "health"
+  }
+  expect_failures = [var.startup_probe_path]
+}
+
+run "reject_query_in_startup_probe_path" {
+  command = plan
+  variables {
+    startup_probe_path = "/health?x=1"
+  }
+  expect_failures = [var.startup_probe_path]
+}

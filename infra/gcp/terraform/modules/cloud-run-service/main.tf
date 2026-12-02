@@ -7,6 +7,13 @@ resource "google_cloud_run_v2_service" "service" {
   ingress             = var.ingress
   deletion_protection = true
 
+  dynamic "scaling" {
+    for_each = var.service_max_instances == null ? [] : [var.service_max_instances]
+    content {
+      max_instance_count = scaling.value
+    }
+  }
+
   template {
     service_account                  = var.runtime_service_account
     timeout                          = "${var.timeout_seconds}s"
@@ -53,6 +60,20 @@ resource "google_cloud_run_v2_service" "service" {
           }
         }
       }
+
+      dynamic "startup_probe" {
+        for_each = var.startup_probe_path == null ? [] : [var.startup_probe_path]
+        content {
+          initial_delay_seconds = 0
+          timeout_seconds       = 5
+          period_seconds        = 5
+          failure_threshold     = 12
+          http_get {
+            path = startup_probe.value
+            port = var.port
+          }
+        }
+      }
     }
   }
 
@@ -68,7 +89,7 @@ resource "google_cloud_run_v2_service" "service" {
 }
 
 locals {
-  configuration = {
+  base_configuration = {
     runtime_service_account = var.runtime_service_account
     timeout_seconds         = var.timeout_seconds
     concurrency             = var.concurrency
@@ -81,6 +102,11 @@ locals {
     environment             = var.environment
     secret_environment      = var.secret_environment
   }
+  configuration = merge(
+    local.base_configuration,
+    var.service_max_instances == null ? {} : { service_max_instances = var.service_max_instances },
+    var.startup_probe_path == null ? {} : { startup_probe_path = var.startup_probe_path },
+  )
 }
 
 # This controller stores only desired configuration, never a planned image,
@@ -131,9 +157,16 @@ data "google_cloud_run_v2_service" "configured" {
           version = entry.value_source[0].secret_key_ref[0].version
           } if length(entry.value_source) > 0
         }
-        }) == jsonencode(local.configuration) && (
+        }) == jsonencode(local.base_configuration) && (
         self.template[0].containers[0].resources[0].limits["cpu"] == "1" &&
         self.template[0].containers[0].resources[0].cpu_idle
+        ) && (
+        var.service_max_instances == null || try(self.scaling[0].max_instance_count, 0) == var.service_max_instances
+        ) && (
+        var.startup_probe_path == null || (
+          try(self.template[0].containers[0].startup_probe[0].http_get[0].path, null) == var.startup_probe_path &&
+          try(self.template[0].containers[0].startup_probe[0].http_get[0].port, null) == var.port
+        )
       )
       error_message = "Owned Cloud Run configuration drifted. Reconcile the code or review a plan with -replace=module.<name>.terraform_data.configuration; release-only changes do not need repair."
     }
