@@ -18,6 +18,16 @@ locals {
       FOLIOVIEW_AGENT_PREFER_BRAND = local.agent_link_mode == "preferred" ? "1" : "0"
     },
   ))
+  service_configuration = {
+    port              = 8080
+    memory            = "512Mi"
+    min_instances     = 1
+    max_instances     = 12
+    concurrency       = 80
+    timeout_seconds   = 300
+    startup_cpu_boost = true
+    ingress           = "INGRESS_TRAFFIC_ALL"
+  }
 }
 
 provider "google" {
@@ -52,14 +62,14 @@ module "web" {
   # configuration applies preserve the live image and release-owned traffic.
   image = var.deployment.creation_image
 
-  port              = 8080
-  memory            = "512Mi"
-  min_instances     = 0
-  max_instances     = 12
-  concurrency       = 80
-  timeout_seconds   = 300
-  startup_cpu_boost = true
-  ingress           = "INGRESS_TRAFFIC_ALL"
+  port              = local.service_configuration.port
+  memory            = local.service_configuration.memory
+  min_instances     = local.service_configuration.min_instances
+  max_instances     = local.service_configuration.max_instances
+  concurrency       = local.service_configuration.concurrency
+  timeout_seconds   = local.service_configuration.timeout_seconds
+  startup_cpu_boost = local.service_configuration.startup_cpu_boost
+  ingress           = local.service_configuration.ingress
 
   # The browser client receives public Firebase and API configuration at build
   # time through the retained image trigger. Owner settings are server-only.
