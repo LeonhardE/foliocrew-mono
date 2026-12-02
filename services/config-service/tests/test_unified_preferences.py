@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
 
-from app.main import app
+from app.main import _warm_store, app
 from app.preferences import (
     FirestorePreferencesStore,
     PreferencesUnavailable,
@@ -152,6 +152,7 @@ class UnifiedFirestoreTests(unittest.TestCase):
         self.store.client.get_all.assert_called_once_with(
             list(self.refs.values()), timeout=4, retry=None
         )
+        self.store.client.transaction.assert_not_called()
         self.assertEqual(actual["ui"]["version"], 17)
         self.assertEqual(actual["language"], {"state": "unavailable"})
         self.assertEqual(actual["currency"]["version"], 0)
@@ -167,3 +168,31 @@ class UnifiedFirestoreTests(unittest.TestCase):
             self.store.client.get_all.return_value = iter(stream)
             with self.assertRaises(PreferencesUnavailable):
                 self.store.get_unified(UID)
+
+
+class ConfigStartupWarmupTests(unittest.TestCase):
+    def test_startup_lifespan_warms_configured_dependencies_and_survives_failures(self):
+        with (
+            patch("app.main.warm_firebase_app", side_effect=RuntimeError("boom")) as firebase_warm,
+            patch("app.main._warm_store", side_effect=RuntimeError("boom")) as store_warm,
+            TestClient(app) as client,
+        ):
+            response = client.get("/health")
+        self.assertEqual(response.status_code, 200)
+        firebase_warm.assert_called_once_with()
+        store_warm.assert_called_once_with()
+
+    def test_store_warmup_only_initializes_firestore_backend(self):
+        with (
+            patch.dict("os.environ", {"CONFIG_STORE_BACKEND": "sqlite"}, clear=False),
+            patch("app.main.get_preferences_store") as get_store,
+        ):
+            self.assertFalse(_warm_store())
+        get_store.assert_not_called()
+
+        with (
+            patch.dict("os.environ", {"CONFIG_STORE_BACKEND": "firestore"}, clear=False),
+            patch("app.main.get_preferences_store", return_value=object()) as get_store,
+        ):
+            self.assertTrue(_warm_store())
+        get_store.assert_called_once_with()
