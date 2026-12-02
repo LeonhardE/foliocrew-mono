@@ -91,6 +91,11 @@ class SigningTests(unittest.TestCase):
         self.assertEqual(len([call for call in self.rpc.calls if call[0] == "public"]), 1)
         self.moment += 61
         self.signer.jwks()
+        self.assertEqual(len([call for call in self.rpc.calls if call[0] == "public"]), 1)
+        self.assertTrue(self.signer.warm())
+        self.assertEqual(len([call for call in self.rpc.calls if call[0] == "public"]), 1)
+        self.moment += 3540
+        self.signer.jwks()
         self.assertEqual(len([call for call in self.rpc.calls if call[0] == "public"]), 2)
 
     def test_kms_wrong_resource_algorithm_crc_and_digest_ack_fail_closed(self):

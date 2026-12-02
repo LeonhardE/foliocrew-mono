@@ -206,6 +206,9 @@ class ProviderConnectionRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["cache-control"], "no-store")
         self.assertEqual(self.calls, [("summary", ("synthetic_owner", "vault_A"))])
+        caps = response.json()["capabilities"]
+        self.assertEqual(set(caps), {"agents", "account", "credentials", "providerSlots"})
+        self.assertFalse(caps["providerSlots"]["enabled"])
         self.calls.clear()
         for suffix, headers in (
             ("?owner=other", self.headers),

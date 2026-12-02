@@ -213,7 +213,7 @@ class TaskOverviewService:
             else:
                 current.require_current(view, now)
                 authority = current.authority
-                original, _ = _current(view, owner, now, vault_id)
+                original, _ = _current(view, owner, now, vault_id, frozen=True)
                 if original["rootKeyId"] != authority["rootKeyId"]:
                     raise ContractError("registry_conflict")
                 vault = {

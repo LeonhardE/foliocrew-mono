@@ -816,3 +816,105 @@ class MetadataTokenTests(unittest.TestCase):
                     clock=lambda: 100,
                     transport=httpx.MockTransport(lambda req, reply=response: reply()),
                 )
+
+    def test_workload_token_caches_by_audience_for_default_transport_with_early_refresh(self):
+        import base64
+        import time
+
+        from app.catalogue import clear_workload_token_cache, close_shared_clients
+
+        def make_jwt(exp_ts, seq):
+            payload = (
+                base64.urlsafe_b64encode(json.dumps({"exp": exp_ts, "seq": seq}).encode())
+                .rstrip(b"=")
+                .decode()
+            )
+            return f"hdr.{payload}.sig"
+
+        calls = []
+
+        class _FakeResponse:
+            def __init__(self, body_bytes, *, status_code=200):
+                self.status_code = status_code
+                self.headers = {"metadata-flavor": "Google"}
+                self._body = body_bytes
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def iter_bytes(self):
+                yield self._body
+
+        class _FakeClient:
+            is_closed = False
+
+            def stream(self, _method, url, **_kwargs):
+                calls.append(url)
+                token = make_jwt(int(time.time()) + 300, len(calls))
+                return _FakeResponse(token.encode("ascii"))
+
+            def close(self):
+                self.is_closed = True
+
+        clear_workload_token_cache()
+        fake = _FakeClient()
+        try:
+            with patch("app.catalogue._shared_http_client", return_value=fake):
+                t1 = workload_token(USER, deadline=time.monotonic() + 10)
+                t2 = workload_token(USER, deadline=time.monotonic() + 10)
+                t3 = workload_token(PORTFOLIO, deadline=time.monotonic() + 10)
+            self.assertEqual(t1, t2)
+            self.assertNotEqual(t1, t3)
+            self.assertEqual(len(calls), 2)
+        finally:
+            clear_workload_token_cache()
+            close_shared_clients()
+
+
+class FrozenHistoryAndWarmupTests(unittest.TestCase):
+    def test_transferred_frozen_legacy_history_reuses_lru_and_enforces_clock(self):
+        import tempfile
+
+        from fastapi.testclient import TestClient
+        from fixtures import BOOT, UID, VaultFixture
+
+        from app.main import _warm_signer, _warm_store, app
+        from app.store import SQLiteHubStore
+        from app.vaults import _FROZEN_HISTORY_LRU, VaultService, _current, verify_registry
+
+        _FROZEN_HISTORY_LRU.clear()
+        with tempfile.TemporaryDirectory() as folder:
+            store = SQLiteHubStore(f"{folder}/hub.sqlite3")
+            fixture = VaultFixture()
+            VaultService(store, clock=lambda: 1000).bootstrap(UID, fixture.bootstrap(), BOOT)
+            with patch("app.vaults.verify_registry", wraps=verify_registry) as verify:
+                store.transact(lambda unit: _current(unit, fixture.owner, 1000, frozen=True))
+                store.transact(lambda unit: _current(unit, fixture.owner, 1000, frozen=True))
+                self.assertEqual(verify.call_count, 1)
+                with self.assertRaises(ContractError):
+                    store.transact(lambda unit: _current(unit, fixture.owner, 0, frozen=True))
+
+        with (
+            patch("app.main._warm_firebase", side_effect=RuntimeError("boom")) as fb,
+            patch("app.main._warm_store", side_effect=RuntimeError("boom")) as st,
+            patch("app.main._warm_signer", side_effect=RuntimeError("boom")) as sg,
+            patch("app.main.close_shared_clients") as close_sync,
+            patch("app.main.close_shared_async_clients") as close_async,
+            TestClient(app) as client,
+        ):
+            self.assertEqual(client.get("/health").status_code, 200)
+        fb.assert_called_once_with()
+        st.assert_called_once_with()
+        sg.assert_called_once_with()
+        close_sync.assert_called_once_with()
+        close_async.assert_called_once_with()
+        with (
+            patch.dict("os.environ", {"AGENT_HUB_STORE_BACKEND": "sqlite"}, clear=True),
+            patch("app.main.get_store") as get_store,
+        ):
+            self.assertFalse(_warm_store())
+            self.assertFalse(_warm_signer())
+        get_store.assert_not_called()

@@ -10,7 +10,9 @@ import os
 import re
 import threading
 import time
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import Annotated
 from urllib.parse import urlencode
@@ -23,7 +25,7 @@ from starlette.concurrency import run_in_threadpool
 from folioview_shared.encrypted.budgets import check_read_response
 from folioview_shared.encrypted.constants import CONTRACT_VERSION, MAX_SAFE_INTEGER
 from folioview_shared.encrypted.errors import ContractError
-from folioview_shared.encrypted.jsonutil import canonical_json, strict_json_loads
+from folioview_shared.encrypted.jsonutil import b64url_decode, canonical_json, strict_json_loads
 from folioview_shared.encrypted.schema import validate_schema
 from folioview_shared.http import PrivateRoute
 from folioview_shared.identity import owner_key
@@ -126,22 +128,90 @@ def bounded_bytes(response, deadline, clock, *, maximum=MAX_SOURCE_BYTES):
     return bytes(raw)
 
 
+_WORKLOAD_TOKEN_LOCK = threading.Lock()
+_WORKLOAD_TOKEN_CACHE: OrderedDict[str, tuple[float, str]] = OrderedDict()
+_MAX_WORKLOAD_TOKENS = 16
+_MAX_WORKLOAD_TOKEN_TTL_SECONDS = 300.0
+_WORKLOAD_TOKEN_REFRESH_MARGIN_SECONDS = 30.0
+_SHARED_HTTP_LOCK = threading.Lock()
+_SHARED_HTTP_CLIENT: httpx.Client | None = None
+
+
+def _shared_http_client() -> httpx.Client:
+    global _SHARED_HTTP_CLIENT
+    with _SHARED_HTTP_LOCK:
+        if _SHARED_HTTP_CLIENT is None or _SHARED_HTTP_CLIENT.is_closed:
+            _SHARED_HTTP_CLIENT = httpx.Client(
+                trust_env=False,
+                follow_redirects=False,
+                limits=httpx.Limits(max_connections=8, max_keepalive_connections=4),
+            )
+        return _SHARED_HTTP_CLIENT
+
+
+def close_shared_clients() -> None:
+    global _SHARED_HTTP_CLIENT
+    with _SHARED_HTTP_LOCK:
+        client, _SHARED_HTTP_CLIENT = _SHARED_HTTP_CLIENT, None
+    if client is not None and not client.is_closed:
+        client.close()
+
+
+def clear_workload_token_cache() -> None:
+    with _WORKLOAD_TOKEN_LOCK:
+        _WORKLOAD_TOKEN_CACHE.clear()
+
+
+def _jwt_expiry(token: str) -> float | None:
+    parts = token.split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        claims = strict_json_loads(b64url_decode(parts[1], max_bytes=8192), max_bytes=8192)
+    except (ContractError, ValueError):
+        return None
+    exp = claims.get("exp") if isinstance(claims, dict) else None
+    if isinstance(exp, int) and not isinstance(exp, bool) and exp > 0:
+        return float(exp)
+    return None
+
+
 def workload_token(audience, *, deadline, clock=time.monotonic, transport=None):
     """One bounded keyless metadata request, without ADC files or SDK retry chains."""
     try:
+        remaining(deadline, clock)
+        cacheable = transport is None and clock is time.monotonic
+        if cacheable:
+            now = clock()
+            with _WORKLOAD_TOKEN_LOCK:
+                entry = _WORKLOAD_TOKEN_CACHE.get(audience)
+                if entry is not None and entry[0] > now:
+                    _WORKLOAD_TOKEN_CACHE.move_to_end(audience)
+                    return entry[1]
+                if entry is not None:
+                    _WORKLOAD_TOKEN_CACHE.pop(audience, None)
         url = (
             "http://metadata.google.internal/computeMetadata/v1/instance/"
             "service-accounts/default/identity?"
             + urlencode({"audience": audience, "format": "full"})
         )
-        with httpx.Client(
-            timeout=remaining(deadline, clock),
-            trust_env=False,
-            follow_redirects=False,
-            transport=transport,
-        ) as client:
+        request_timeout = remaining(deadline, clock)
+        client_cm = (
+            nullcontext(_shared_http_client())
+            if transport is None
+            else httpx.Client(
+                timeout=request_timeout,
+                trust_env=False,
+                follow_redirects=False,
+                transport=transport,
+            )
+        )
+        with client_cm as client:
             with client.stream(
-                "GET", url, headers={"Metadata-Flavor": "Google", "Accept-Encoding": "identity"}
+                "GET",
+                url,
+                headers={"Metadata-Flavor": "Google", "Accept-Encoding": "identity"},
+                timeout=request_timeout,
             ) as response:
                 if (
                     response.status_code != 200
@@ -151,6 +221,22 @@ def workload_token(audience, *, deadline, clock=time.monotonic, transport=None):
                 token = bounded_bytes(response, deadline, clock).decode("ascii")
         if _JWT.fullmatch(token) is None:
             raise ContractError("authorization_unavailable")
+        if cacheable:
+            exp = _jwt_expiry(token)
+            ttl = (
+                min(
+                    _MAX_WORKLOAD_TOKEN_TTL_SECONDS,
+                    exp - time.time() - _WORKLOAD_TOKEN_REFRESH_MARGIN_SECONDS,
+                )
+                if exp is not None
+                else _MAX_WORKLOAD_TOKEN_TTL_SECONDS
+            )
+            if ttl > 0:
+                with _WORKLOAD_TOKEN_LOCK:
+                    _WORKLOAD_TOKEN_CACHE[audience] = (clock() + ttl, token)
+                    _WORKLOAD_TOKEN_CACHE.move_to_end(audience)
+                    while len(_WORKLOAD_TOKEN_CACHE) > _MAX_WORKLOAD_TOKENS:
+                        _WORKLOAD_TOKEN_CACHE.popitem(last=False)
         return token
     except Exception:
         raise ContractError("authorization_unavailable") from None
@@ -217,13 +303,17 @@ class CatalogueSources:
         credentials, failures = {}, set()
         locks = {name: threading.Lock() for name in self.origins}
         with timings.setup():
-            client = httpx.Client(
-                trust_env=False,
-                follow_redirects=False,
-                transport=self.transport,
-                limits=httpx.Limits(max_connections=4, max_keepalive_connections=2),
+            client_cm = (
+                nullcontext(_shared_http_client())
+                if self.transport is None
+                else httpx.Client(
+                    trust_env=False,
+                    follow_redirects=False,
+                    transport=self.transport,
+                    limits=httpx.Limits(max_connections=4, max_keepalive_connections=2),
+                )
             )
-        with client:
+        with client_cm as client:
 
             def prepare(service):
                 if not locks[service].acquire(timeout=remaining(deadline, self.clock)):

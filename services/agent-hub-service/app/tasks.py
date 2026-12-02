@@ -364,7 +364,7 @@ class TaskService:
             raise ContractError("source_unavailable")
         row = {**authority, "version": authority["vaultVersion"]}
         if history:
-            original, _ = _current(unit, owner, now, authority["vaultId"])
+            original, _ = _current(unit, owner, now, authority["vaultId"], frozen=True)
             if original["rootKeyId"] != authority["rootKeyId"]:
                 raise ContractError("registry_conflict")
             row["priorRegistryHistory"] = original["registryHistory"]

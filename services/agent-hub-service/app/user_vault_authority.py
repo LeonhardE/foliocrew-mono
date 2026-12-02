@@ -1,13 +1,18 @@
 """Fetch and verify the current User vault for a transferred Hub account."""
 
+import asyncio
 import hashlib
 import logging
 import os
 import re
+import threading
 import time
+from collections import OrderedDict
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import lru_cache
 from uuid import uuid4
+from weakref import WeakKeyDictionary
 
 import httpx
 from anyio import NoEventLoopError, fail_after
@@ -54,6 +59,38 @@ _AUTHORITY_FIELDS = {
 _OWNER = re.compile(r"[a-f0-9]{64}\Z")
 _READ_WINDOW = 8.0
 _LOG = logging.getLogger("uvicorn.error.hub_user_authority")
+_ASYNC_CLIENT_LOCK = threading.Lock()
+_SHARED_ASYNC_CLIENTS: WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = (
+    WeakKeyDictionary()
+)
+_MAX_VERIFIED_HISTORY_CACHE = 64
+
+
+def _shared_async_client(loop: asyncio.AbstractEventLoop) -> httpx.AsyncClient:
+    with _ASYNC_CLIENT_LOCK:
+        client = _SHARED_ASYNC_CLIENTS.get(loop)
+        if client is None or client.is_closed:
+            client = httpx.AsyncClient(
+                trust_env=False,
+                follow_redirects=False,
+                limits=httpx.Limits(max_connections=8, max_keepalive_connections=4),
+            )
+            _SHARED_ASYNC_CLIENTS[loop] = client
+        return client
+
+
+async def close_shared_async_clients() -> None:
+    with _ASYNC_CLIENT_LOCK:
+        clients = list(_SHARED_ASYNC_CLIENTS.values())
+        _SHARED_ASYNC_CLIENTS.clear()
+    current_loop = asyncio.get_running_loop()
+    for client in clients:
+        if not client.is_closed:
+            try:
+                await client.aclose()
+            except RuntimeError:
+                pass
+    _ = current_loop
 
 
 @dataclass
@@ -125,7 +162,8 @@ class UserVaultAuthority:
         self.issuer, self.caller, self.user_origin = issuer, caller, user_origin
         self.signer_factory, self.token_factory = signer_factory, token_factory
         self.transport, self.clock, self.wall_clock = transport, clock, wall_clock
-        self._last_verified_history = None
+        self._history_cache_lock = threading.Lock()
+        self._verified_history_cache: OrderedDict[bytes, tuple] = OrderedDict()
 
     def read(
         self,
@@ -255,24 +293,34 @@ class UserVaultAuthority:
         # FastAPI worker threads can run cancellable HTTP on the server event loop.
         # Standalone synchronous callers use a short-lived, joined portal.
         try:
-            body = run_from_worker(self._exchange, url, headers, raw, deadline, timing)
+            body = run_from_worker(
+                self._exchange, url, headers, raw, deadline, timing, self.transport is None
+            )
         except NoEventLoopError:
             with start_blocking_portal() as portal:
-                body = portal.call(self._exchange, url, headers, raw, deadline, timing)
+                body = portal.call(self._exchange, url, headers, raw, deadline, timing, False)
         timing.stage = "decode"
         return strict_json_loads(body, max_bytes=MAX_READ_BYTES)
 
-    async def _exchange(self, url, headers, raw, deadline, timing):
+    async def _exchange(self, url, headers, raw, deadline, timing, pooled=False):
         budget = remaining(deadline, self.clock, maximum=_READ_WINDOW)
         timeout = httpx.Timeout(min(4.0, budget), read=budget)
         timing.requested = self.clock()
         timing.stage = "headers"
         # The outer deadline also cancels a partial body or an upstream trickling data.
         with fail_after(budget):
+            client_cm = (
+                nullcontext(_shared_async_client(asyncio.get_running_loop()))
+                if pooled and self.transport is None
+                else httpx.AsyncClient(
+                    trust_env=False,
+                    follow_redirects=False,
+                    transport=self.transport,
+                    limits=httpx.Limits(max_connections=4, max_keepalive_connections=2),
+                )
+            )
             async with (
-                httpx.AsyncClient(
-                    trust_env=False, follow_redirects=False, transport=self.transport
-                ) as client,
+                client_cm as client,
                 client.stream(
                     "POST", url, headers=headers, content=raw, timeout=timeout
                 ) as response,
@@ -345,9 +393,11 @@ class UserVaultAuthority:
                 ]
             )
         ).digest()
-        cached = self._last_verified_history
-        if cached is not None and cached[0] == history_key:
-            prefixes = cached[1]
+        with self._history_cache_lock:
+            prefixes = self._verified_history_cache.get(history_key)
+            if prefixes is not None:
+                self._verified_history_cache.move_to_end(history_key)
+        if prefixes is not None:
             # Consecutive checkpoints have nondecreasing issue times.
             if prefixes[-1].issued_at > now:
                 raise ContractError("registry_conflict")
@@ -366,9 +416,12 @@ class UserVaultAuthority:
         result = PrivateRegistryCursor(prefixes[-1], start.registry_epoch)
         if result.head() != value["registry"]:
             raise ContractError("registry_conflict")
-        # One immutable entry per configured client. Concurrent replacements only
-        # cause another verification. Never retain the response or its source list.
-        self._last_verified_history = (history_key, prefixes)
+        # Bounded immutable history prefix memo per client. Never retain response or source list.
+        with self._history_cache_lock:
+            self._verified_history_cache[history_key] = prefixes
+            self._verified_history_cache.move_to_end(history_key)
+            while len(self._verified_history_cache) > _MAX_VERIFIED_HISTORY_CACHE:
+                self._verified_history_cache.popitem(last=False)
         if prefix_cache is not None:
             prefix_cache._remember(value["ownerSubject"], value, prefixes)
         return result

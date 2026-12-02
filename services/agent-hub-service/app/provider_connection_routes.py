@@ -77,7 +77,18 @@ async def display(vault: str, request: Request, user: Owner, service: Service):
 @router.get("/{vault}/summary")
 async def summary(vault: str, request: Request, user: Owner, service: Service):
     await _empty_read(request)
-    return await run_in_threadpool(_invoke, lambda: service.summary(user.uid, vault))
+    result = await run_in_threadpool(_invoke, lambda: service.summary(user.uid, vault))
+    if type(result) is dict and "capabilities" not in result:
+        result = {
+            **result,
+            "capabilities": {
+                "agents": agent_capabilities(request, user),
+                "account": account_capabilities(request, user),
+                "credentials": credential_capabilities(request, user),
+                "providerSlots": {"enabled": provider_slots_enabled() and uid_allowed(user.uid)},
+            },
+        }
+    return result
 
 
 @router.get("/{vault}/chatgpt/work-events")

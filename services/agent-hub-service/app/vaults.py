@@ -3,6 +3,8 @@
 import hashlib
 import re
 import time
+from collections import OrderedDict
+from threading import Lock
 
 from folioview_shared.encrypted.authority import (
     RegistryCertificateMemo,
@@ -30,6 +32,9 @@ from .store import (
 MAX_SOURCES = 10
 MAX_HISTORY = 32
 MAX_OPERATIONS = 64
+_MAX_FROZEN_HISTORY_LRU = 256
+_FROZEN_HISTORY_LOCK = Lock()
+_FROZEN_HISTORY_LRU: OrderedDict[tuple, tuple] = OrderedDict()
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
 _VAULT_FIELDS = frozenset(
     {
@@ -96,7 +101,7 @@ def remove_source(row, ref):
     }
 
 
-def _verify_row(row, owner, now, *, unit=None, registry_cache=None):
+def _verify_row(row, owner, now, *, unit=None, registry_cache=None, frozen=False):
     if (
         type(row) is not dict
         or set(row) - {"retiredSourceCount"} != _VAULT_FIELDS
@@ -122,15 +127,23 @@ def _verify_row(row, owner, now, *, unit=None, registry_cache=None):
     if type(history) is not list or not 1 <= len(history) <= MAX_HISTORY:
         raise StoreUnavailable
     positive(now, zero=True)
-    key, cached = None, None
-    if registry_cache is not None:
-        key = (
-            owner,
-            row["vaultId"],
-            row["rootKeyId"],
-            canonical_json(row["rootJwk"]),
-            hashlib.sha256(canonical_json(history)).digest(),
-        )
+    key, cached, cached_prefixes = None, None, None
+    cache_key = (
+        owner,
+        row["vaultId"],
+        row["rootKeyId"],
+        canonical_json(row["rootJwk"]),
+        hashlib.sha256(canonical_json(history)).digest(),
+    )
+    if frozen:
+        with _FROZEN_HISTORY_LOCK:
+            frozen_hit = _FROZEN_HISTORY_LRU.get(cache_key)
+            if frozen_hit is not None:
+                _FROZEN_HISTORY_LRU.move_to_end(cache_key)
+                registry, first, cached_prefixes = frozen_hit
+                cached = (registry, first)
+    if cached is None and registry_cache is not None:
+        key = cache_key
         cached = registry_cache.get(key)
     if cached is None:
         first = registry = None
@@ -150,6 +163,7 @@ def _verify_row(row, owner, now, *, unit=None, registry_cache=None):
             if first is None:
                 first = registry
             prefixes.append(registry)
+        cached_prefixes = tuple(prefixes)
     else:
         registry, first = cached
         # Only static history signatures are memoized. Recheck the time bound;
@@ -198,22 +212,33 @@ def _verify_row(row, owner, now, *, unit=None, registry_cache=None):
             and not _history_state(row, registry, lifecycle)["deleted"]
         ):
             raise StoreUnavailable
+    prefix_cache = getattr(unit, "registry_prefix_cache", None)
     if cached is None:
         # Publish only after the entire history and current row have passed.
         if registry_cache is not None and len(registry_cache) < 8:
             registry_cache[key] = (registry, first)
-        prefix_cache = getattr(unit, "registry_prefix_cache", None)
-        if type(prefix_cache) is RegistryPrefixCache:
-            prefix_cache._remember(owner, row, tuple(prefixes))
+        if frozen:
+            with _FROZEN_HISTORY_LOCK:
+                _FROZEN_HISTORY_LRU[cache_key] = (registry, first, cached_prefixes)
+                _FROZEN_HISTORY_LRU.move_to_end(cache_key)
+                while len(_FROZEN_HISTORY_LRU) > _MAX_FROZEN_HISTORY_LRU:
+                    _FROZEN_HISTORY_LRU.popitem(last=False)
+    if type(prefix_cache) is RegistryPrefixCache and cached_prefixes is not None:
+        prefix_cache._remember(owner, row, cached_prefixes)
     return registry
 
 
-def _current(unit, owner, now, vault=None):
+def _current(unit, owner, now, vault=None, *, frozen=False):
     row = unit.get(document_path("hub_vaults", owner))
     if row is None:
         raise ContractError("not_found")
     registry = _verify_row(
-        row, owner, now, unit=unit, registry_cache=getattr(unit, "registry_history_cache", None)
+        row,
+        owner,
+        now,
+        unit=unit,
+        registry_cache=getattr(unit, "registry_history_cache", None),
+        frozen=frozen,
     )
     if vault is not None and row["vaultId"] != vault:
         raise ContractError("not_found")
