@@ -70,7 +70,12 @@ run "adopt_existing_private_portfolio_and_preserve_service_cap" {
       output.deployment_contract.environment.CORS_ORIGINS == "https://web.alpha.example.invalid" &&
       output.deployment_contract.environment.PORTFOLIO_STORE_BACKEND == "firestore" &&
       length(output.deployment_contract.secret_references) == 0 &&
-      output.deployment_contract.release_mode == "existing_service_separately_gated"
+      output.deployment_contract.release_mode == "existing_service_separately_gated" &&
+      local.service_configuration.memory == "512Mi" &&
+      local.service_configuration.min_instances == 0 &&
+      local.service_configuration.max_instances == 2 &&
+      local.service_configuration.concurrency == 20 &&
+      local.service_configuration.startup_cpu_boost
     )
     error_message = "The Portfolio root must retain its existing service identity, runtime, private invocation mode, and service-wide instance cap."
   }

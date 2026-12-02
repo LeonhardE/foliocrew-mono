@@ -429,3 +429,61 @@ run "portfolio_auth_lookup_is_runtime_only_and_single_permission" {
     error_message = "Only Portfolio runtime gets account lookup; infra field metadata rights remain restricted to the Portfolio database."
   }
 }
+
+run "portfolio_keepwarm_is_disabled_by_default" {
+  command = plan
+  variables { portfolio_provisioning_stage = "service" }
+  assert {
+    condition = (
+      length(module.portfolio_keepwarm_identity) == 0 &&
+      length(google_cloud_run_v2_service_iam_member.portfolio_keepwarm_invoker) == 0 &&
+      length(google_cloud_scheduler_job.portfolio_keepwarm) == 0
+    )
+    error_message = "Portfolio keep-warm must stay disabled unless explicitly opted in."
+  }
+}
+
+run "portfolio_keepwarm_requires_service_stage" {
+  command = plan
+  variables { portfolio_keepwarm_enabled = true }
+  expect_failures = [var.portfolio_keepwarm_enabled]
+}
+
+run "portfolio_keepwarm_provisions_oidc_scheduler_and_invoker" {
+  command = plan
+  variables {
+    portfolio_provisioning_stage = "service"
+    portfolio_keepwarm_enabled   = true
+  }
+  override_resource {
+    target          = module.portfolio_keepwarm_identity[0].google_service_account.this
+    override_during = plan
+    values = {
+      id     = "projects/demo-folio-alpha/serviceAccounts/fa-portfolio-keepwarm@demo-folio-alpha.iam.gserviceaccount.com"
+      email  = "fa-portfolio-keepwarm@demo-folio-alpha.iam.gserviceaccount.com"
+      member = "serviceAccount:fa-portfolio-keepwarm@demo-folio-alpha.iam.gserviceaccount.com"
+    }
+  }
+  override_data {
+    target = data.google_cloud_run_v2_service.portfolio_keepwarm[0]
+    values = {
+      uri = "https://portfolio-api-111222333444.northamerica-northeast2.run.app"
+    }
+  }
+  assert {
+    condition = (
+      length(module.portfolio_keepwarm_identity) == 1 &&
+      module.portfolio_keepwarm_identity[0].email == "fa-portfolio-keepwarm@demo-folio-alpha.iam.gserviceaccount.com" &&
+      google_cloud_run_v2_service_iam_member.portfolio_keepwarm_invoker[0].name == "portfolio-api" &&
+      google_cloud_run_v2_service_iam_member.portfolio_keepwarm_invoker[0].role == "roles/run.invoker" &&
+      google_cloud_run_v2_service_iam_member.portfolio_keepwarm_invoker[0].member == "serviceAccount:fa-portfolio-keepwarm@demo-folio-alpha.iam.gserviceaccount.com" &&
+      google_cloud_scheduler_job.portfolio_keepwarm[0].name == "fa-portfolio-keepwarm" &&
+      google_cloud_scheduler_job.portfolio_keepwarm[0].schedule == "*/8 * * * *" &&
+      one(google_cloud_scheduler_job.portfolio_keepwarm[0].http_target).http_method == "GET" &&
+      one(google_cloud_scheduler_job.portfolio_keepwarm[0].http_target).uri == "https://portfolio-api-111222333444.northamerica-northeast2.run.app/health" &&
+      one(one(google_cloud_scheduler_job.portfolio_keepwarm[0].http_target).oidc_token).service_account_email == "fa-portfolio-keepwarm@demo-folio-alpha.iam.gserviceaccount.com" &&
+      one(one(google_cloud_scheduler_job.portfolio_keepwarm[0].http_target).oidc_token).audience == "https://portfolio-api-111222333444.northamerica-northeast2.run.app"
+    )
+    error_message = "Enabled Portfolio keep-warm must bind an OIDC caller with roles/run.invoker to GET /health every 8 minutes."
+  }
+}

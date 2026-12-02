@@ -13,6 +13,16 @@ locals {
     }, local.hub_trust_environment, local.private_authority_environment,
     var.require_workspace_admission ? { FOLIOCREW_REQUIRE_ADMISSION_CLAIM = "1" } : {}
   )
+  service_configuration = {
+    port              = 8080
+    memory            = "512Mi"
+    min_instances     = 0
+    max_instances     = 2
+    concurrency       = 20
+    timeout_seconds   = 60
+    startup_cpu_boost = true
+    ingress           = "INGRESS_TRAFFIC_ALL"
+  }
 }
 
 provider "google" {
@@ -56,14 +66,14 @@ module "portfolio" {
   runtime_service_account = module.runtime_identity.email
   image                   = var.deployment.creation_image
 
-  port              = 8080
-  memory            = "256Mi"
-  min_instances     = 0
-  max_instances     = 1
-  concurrency       = 8
-  timeout_seconds   = 60
-  startup_cpu_boost = false
-  ingress           = "INGRESS_TRAFFIC_ALL"
+  port              = local.service_configuration.port
+  memory            = local.service_configuration.memory
+  min_instances     = local.service_configuration.min_instances
+  max_instances     = local.service_configuration.max_instances
+  concurrency       = local.service_configuration.concurrency
+  timeout_seconds   = local.service_configuration.timeout_seconds
+  startup_cpu_boost = local.service_configuration.startup_cpu_boost
+  ingress           = local.service_configuration.ingress
 
   environment        = local.environment
   secret_environment = {}
@@ -94,7 +104,7 @@ data "google_cloud_run_v2_service" "portfolio_boundary" {
 
     postcondition {
       condition     = try(self.scaling[0].max_instance_count, 0) == 12
-      error_message = "Portfolio's existing service-wide maximum is 12; the independently owned revision maximum remains 1."
+      error_message = "Portfolio's existing service-wide maximum is 12; the independently owned revision maximum is 2."
     }
   }
 }
