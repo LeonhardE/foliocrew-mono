@@ -24,6 +24,8 @@ from .report_sources import HOLDINGS_FENCES, HoldingsFence, holdings_fence_key
 from .source_invalidations import SOURCE_INDEX
 from .source_registrations import _matches_current, current_registry
 
+HANDOVERS = "user_private_handover_receipts"
+
 OWNER_CURRENT_PROFILE = "folioview.owner-current-user-vault.v1"
 
 
@@ -59,7 +61,10 @@ class PrivateAuthorityViews:
         """Read the verified sealed archive and the current authority for the Owner."""
         self.cutover._named_store()
         owner = owner_key(uid)
-        head = self.cutover._read(((HEADS, owner),))[0]
+        stored, head, source_index = self.cutover._transaction(
+            lambda read, _create: read(((HANDOVERS, owner), (HEADS, owner), (SOURCE_INDEX, owner))),
+            writes=False,
+        )
         if head is None or head.get("handover") is None:
             raise ContractError("not_found")
         vault_id = head["vaultId"]
@@ -76,6 +81,7 @@ class PrivateAuthorityViews:
                 "nonce": nonce,
             },
             now=now,
+            _snapshot=(stored, head, source_index, None),
         )["authority"]
         root = lookup["rootKeyId"]
         lifecycle = None
@@ -159,39 +165,51 @@ class PrivateAuthorityViews:
         check_read_response(result)
         return result
 
-    def lookup(self, uid, request, *, now):
+    def lookup(self, uid, request, *, now, _snapshot=None):
         checked = private_authority_lookup(request)
         owner, vault, source = owner_key(uid), checked["vaultId"], checked["sourceId"]
         if owner != checked["ownerSubject"]:
             raise ContractError("insufficient_scope")
+        self.cutover._named_store()
         try:
+            if _snapshot is None:
+                cells = ((HANDOVERS, owner), (HEADS, owner), (SOURCE_INDEX, owner))
+                if source is not None:
+                    cells += ((HOLDINGS_FENCES, holdings_fence_key(owner, vault, source)),)
+                stored, raw_head, source_index, *fence_rows = self.cutover._transaction(
+                    lambda read, _create: read(cells), writes=False
+                )
+            else:
+                stored, raw_head, source_index, fence_row = _snapshot
+                fence_rows = [fence_row] if fence_row is not None else []
             evidence, registry, bundles = current_registry(
-                self.cutover, uid, vault, now, allow_deleted=True
+                self.cutover,
+                uid,
+                vault,
+                now,
+                allow_deleted=True,
+                prefetched=(stored, raw_head),
+                use_cache=True,
             )
             head = evidence["registry"]
             if head["registryEpoch"] < checked["minimumRegistryEpoch"]:
                 raise ContractError("rollback_detected")
-            cells = ((HEADS, owner), (SOURCE_INDEX, owner))
-            if source is not None:
-                cells += ((HOLDINGS_FENCES, holdings_fence_key(owner, vault, source)),)
-
-            def snapshot(read, _create):
-                current, source_index, *rows = read(cells)
-                if (
-                    not _matches_current(current, evidence)
-                    or current["sourcesDigest"] != evidence["sourcesDigest"]
-                    or type(source_index) is not dict
-                    or source_index.keys() != {"ownerSubject", "vaultId", "entries"}
-                    or (source_index["ownerSubject"], source_index["vaultId"]) != (owner, vault)
-                    or source_index_digest(source_index["entries"]) != current["sourcesDigest"]
-                ):
-                    raise ContractError("version_conflict")
-                entries = source_index["entries"]
-                if source is None:
-                    return {"sources": entries}
-                if rows[0] is None:
+            if (
+                not _matches_current(raw_head, evidence)
+                or raw_head["sourcesDigest"] != evidence["sourcesDigest"]
+                or type(source_index) is not dict
+                or source_index.keys() != {"ownerSubject", "vaultId", "entries"}
+                or (source_index["ownerSubject"], source_index["vaultId"]) != (owner, vault)
+                or source_index_digest(source_index["entries"]) != raw_head["sourcesDigest"]
+            ):
+                raise ContractError("version_conflict")
+            entries = source_index["entries"]
+            if source is None:
+                selected = {"sources": entries}
+            else:
+                if not fence_rows or fence_rows[0] is None:
                     raise ContractError("not_found")
-                fence = HoldingsFence.model_validate(rows[0]).model_dump()
+                fence = HoldingsFence.model_validate(fence_rows[0]).model_dump()
                 binding = fence["binding"]
                 if (
                     (fence["ownerSubject"], fence["vaultId"]) != (owner, vault)
@@ -201,15 +219,13 @@ class PrivateAuthorityViews:
                 ):
                     raise ContractError("source_unavailable")
                 writers, recipients = _recipient_keys(registry, now)
-                return {
+                selected = {
                     "sourceId": source,
                     "resourceRef": binding["ref"],
                     "sourceEpoch": binding["sourceEpoch"],
                     "writerKeyIds": writers,
                     "recipientKeyIds": recipients,
                 }
-
-            selected = self.cutover._transaction(snapshot, writes=False)
             result = {
                 "contractVersion": CONTRACT_VERSION,
                 "profile": checked["profile"],

@@ -117,13 +117,15 @@ class UserAuthorityCutover:
         evidence, _ = self.verified_start(uid, vault, nonce, now=now, allow_deleted=allow_deleted)
         return evidence
 
-    def verified_start(self, uid, vault, nonce, *, now, allow_deleted=False):
+    def verified_start(self, uid, vault, nonce, *, now, allow_deleted=False, prefetched=None):
         validate_schema("OperationIdentifier", nonce)
         self._named_store()
         owner = owner_key(uid)
 
         def snapshot(read, _create):
-            stored, raw_head = read(((HANDOVERS, owner), (HEADS, owner)))
+            stored, raw_head = (
+                prefetched if prefetched is not None else read(((HANDOVERS, owner), (HEADS, owner)))
+            )
             if stored is None or raw_head is None:
                 raise ContractError("not_found")
             receipt, head = self._installed(stored, raw_head, owner, vault)
@@ -262,6 +264,13 @@ class UserAuthorityCutover:
                         )
 
                 return callback(lambda cells: self._read_sqlite(db, cells), create)
+
+        if not writes:
+
+            def forbid_writes(_values):
+                raise ContractError("authorization_unavailable")
+
+            return callback(lambda cells: self._read_firestore(None, cells), forbid_writes)
 
         @firestore.transactional
         def run(transaction):
