@@ -1,14 +1,18 @@
 """Bounded Owner intents and authenticated pickup; never a background dispatcher."""
 
+from collections.abc import Mapping
+
 from folioview_shared.encrypted.authority import verify_registry
 from folioview_shared.encrypted.constants import CONTRACT_VERSION
 from folioview_shared.encrypted.crypto import _signed_parts, signing_input_fingerprint
 from folioview_shared.encrypted.errors import ContractError
 from folioview_shared.encrypted.schema import validate_schema
 from folioview_shared.encrypted.task_center import (
+    VerifiedManualIntent,
     aggregate_progress,
     assignment_trigger_id,
     validate_task_center_schema,
+    verify_agent_orchestration_control,
     verify_manual_intent,
 )
 
@@ -76,15 +80,28 @@ def _verified(unit, owner, vault, task, row, definition, now, *, vault_row, regi
     _, payload = _signed_parts(row["control"])
     if not now < payload["intent"]["expiresAt"]:
         raise ContractError("key_authorization_required")
+    is_agent_orchestration = (
+        row.get("controlKind") == "agent_orchestration" or "agentSigningKeyId" in payload
+    )
     # Admission freshness was checked when the durable intent was accepted.
     # Pickup uses the original accepted proof plus today's revocation high water;
     # it must not accidentally shorten the ten-minute window to control admission's
     # five-minute freshness limit, or widen it after a registry update.
-    cert = registry.cert(
-        payload["deviceSigningKeyId"], role="device_sig", connection_id=None, now=now
-    )
-    if not {"control_write", "task_grant"} <= set(cert["capabilities"]):
-        raise ContractError("key_authorization_required")
+    if is_agent_orchestration:
+        cert = registry.cert(
+            payload["agentSigningKeyId"],
+            role="agent_sig",
+            connection_id=payload.get("connectionId"),
+            now=now,
+        )
+        if "task_orchestrate" not in cert["capabilities"]:
+            raise ContractError("key_authorization_required")
+    else:
+        cert = registry.cert(
+            payload["deviceSigningKeyId"], role="device_sig", connection_id=None, now=now
+        )
+        if not {"control_write", "task_grant"} <= set(cert["capabilities"]):
+            raise ContractError("key_authorization_required")
     original = registry
     sequence = payload["registrySequence"]
     if sequence != registry.registry_sequence:
@@ -103,6 +120,29 @@ def _verified(unit, owner, vault, task, row, definition, now, *, vault_row, regi
                 break
         if original is None or original.registry_sequence != sequence:
             raise ContractError("registry_conflict")
+    if is_agent_orchestration:
+        verified = verify_agent_orchestration_control(
+            row["control"],
+            registry=original,
+            owner_subject=owner,
+            vault_id=vault,
+            task_id=task,
+            caller_connection_id=payload["connectionId"],
+            caller_agent_id=payload["agentId"],
+            action="manual_intent",
+            current_definition=definition,
+            now=row["createdAt"],
+            target_assignments=row["assignments"],
+        )
+
+        def thaw(value):
+            if isinstance(value, Mapping):
+                return {k: thaw(v) for k, v in value.items()}
+            if isinstance(value, (list, tuple)):
+                return [thaw(v) for v in value]
+            return value
+
+        return VerifiedManualIntent(thaw(verified.payload), verified.fingerprint)
     return verify_manual_intent(
         row["control"],
         registry=original,
@@ -183,6 +223,12 @@ def _summary(unit, owner, vault, task, row, now):
     meta = _read_once(unit, ("task-index", owner, vault), lambda: _index(unit, owner, vault))[
         "tasks"
     ].get(task)
+    if meta is None:
+        meta = _read_once(
+            unit,
+            ("agent-task", owner, vault, task),
+            lambda: unit.get(document_path("hub_agent_orchestrated_tasks", owner, vault, task)),
+        )
     task_current = (
         meta is not None
         and meta["status"] == "active"

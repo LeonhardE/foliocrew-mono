@@ -10,6 +10,7 @@ from .fences import fence_path
 from .manual_intents import manual_history
 from .native_transport import PROFILE as ACCOUNT_PROFILE
 from .native_transport import NativeConnectionOwnerService
+from .oauth_config import PROVIDERS
 from .persistent_publications import stored_task_state
 from .store import StoreUnavailable, document_path
 from .task_center import task_metadata, task_path
@@ -41,8 +42,8 @@ def _attribution(unit, native, uid, owner, vault, connection):
         or row.get("ownerSubject") != owner
         or row.get("vaultId") != vault
         or row.get("connectionId") != connection
-        or row.get("transportKind") != "persistent_runtime"
-        or row.get("provider") not in ("muse", "chatgpt")
+        or row.get("transportKind") not in {"persistent_runtime", "mcp_v4", "direct_slot"}
+        or row.get("provider") not in PROVIDERS
     ):
         raise StoreUnavailable
     try:

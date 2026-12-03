@@ -10,6 +10,7 @@ from folioview_shared.encrypted.persistent_content import BINDING_FIELDS, digest
 from folioview_shared.encrypted.schema import validate_schema
 from folioview_shared.identity import owner_key
 
+from .oauth_config import PROVIDERS
 from .persistent_agents import snapshot
 from .persistent_execution import PersistentExecutionService
 from .persistent_publications import stored_authority
@@ -59,7 +60,7 @@ def validate_report_receipt(value):
         if (
             value["contractVersion"] != CONTRACT_VERSION
             or value["profile"] != PROFILE
-            or value["provider"] not in {"muse", "chatgpt"}
+            or value["provider"] not in PROVIDERS
             or value["authority"] != "agent_statement"
             or value["nativeScheduleAttested"] is not False
             or type(value["reportedStatus"]) is not str
@@ -304,7 +305,7 @@ class PersistentPlanService(PersistentExecutionService):
         if request["planReferenceHash"] is not None:
             validate_schema("Digest", request["planReferenceHash"])
         if (
-            request["provider"] not in {"muse", "chatgpt"}
+            request["provider"] not in PROVIDERS
             or type(request["reportedStatus"]) is not str
             or request["reportedStatus"] not in STATUSES
             or type(request["expectedVersion"]) is not int

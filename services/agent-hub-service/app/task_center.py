@@ -29,6 +29,7 @@ from folioview_shared.encrypted.task_center import (
 )
 from folioview_shared.identity import owner_key
 
+from .oauth_config import PROVIDERS
 from .persistent_agents import snapshot
 from .persistent_execution import PersistentExecutionService
 from .persistent_publications import (
@@ -140,7 +141,7 @@ def current_assignment(unit, owner, vault, task, connection, fingerprint):
     conn = unit.get(document_path("hub_oauth_connections", owner, connection))
     if row is None:
         raise StoreUnavailable
-    if conn is None or conn.get("provider") not in {"muse", "chatgpt"}:
+    if conn is None or conn.get("provider") not in PROVIDERS:
         raise ContractError("insufficient_scope")
     slot = stored_slot(unit, owner, vault, conn["provider"])
     if slot is None:
@@ -445,10 +446,7 @@ class TaskCenterOwnerService(PersistentPublicationService):
                 slot, identity = None, None
                 if action == "set_assignment":
                     target = payload.get("assignment")
-                    if type(target) is not dict or target.get("provider") not in {
-                        "muse",
-                        "chatgpt",
-                    }:
+                    if type(target) is not dict or target.get("provider") not in PROVIDERS:
                         raise ContractError("malformed_request")
                     slotrow = stored_slot(unit, owner, vault, target["provider"])
                     if slotrow is None or slotrow["slot"]["currentCredential"] is None:
