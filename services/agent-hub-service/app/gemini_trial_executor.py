@@ -55,6 +55,15 @@ def vertex_location() -> str:
     return value
 
 
+def vertex_host(location: str | None = None) -> str:
+    loc = location or vertex_location()
+    if _LOCATION_PATTERN.fullmatch(loc) is None:
+        raise ContractError("authorization_unavailable")
+    if loc == "global":
+        return "aiplatform.googleapis.com"
+    return f"{loc}-aiplatform.googleapis.com"
+
+
 def vertex_project() -> str:
     value = (
         os.getenv("HUB_VERTEX_AI_PROJECT", "").strip()
@@ -185,7 +194,7 @@ def invoke_vertex_gemini(
     location = vertex_location()
     project = vertex_project()
     model = model_id or trial_model()
-    host = f"{location}-aiplatform.googleapis.com"
+    host = vertex_host(location)
     path = (
         f"/v1/projects/{project}/locations/{location}"
         f"/publishers/google/models/{model}:generateContent"
