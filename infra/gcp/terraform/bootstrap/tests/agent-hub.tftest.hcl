@@ -613,10 +613,10 @@ run "agent_hub_vertex_prepare_grants_exclusive_aiplatform_user_and_kms_audit" {
 run "agent_hub_vertex_active_grants_exclusive_byok_kms_and_guardrails" {
   command = plan
   variables {
-    agent_hub_provisioning_stage = "service"
-    agent_hub_vertex_byok_stage  = "active"
+    agent_hub_provisioning_stage   = "service"
+    agent_hub_vertex_byok_stage    = "active"
     agent_hub_vertex_quota_enabled = true
-    agent_hub_billing_account_id = "012345-6789AB-CDEF01"
+    agent_hub_billing_account_id   = "012345-6789AB-CDEF01"
   }
   assert {
     condition = (
