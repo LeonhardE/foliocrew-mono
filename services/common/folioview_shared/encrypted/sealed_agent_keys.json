@@ -1,0 +1,205 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:folioview:sealed-agent-keys:v1",
+  "$defs": {
+    "SealedPrivateJWK": {
+      "type": "object",
+      "properties": {
+        "kty": {
+          "const": "EC"
+        },
+        "crv": {
+          "const": "P-256"
+        },
+        "x": {
+          "type": "string",
+          "minLength": 43,
+          "maxLength": 43,
+          "pattern": "^[A-Za-z0-9_-]{43}$"
+        },
+        "y": {
+          "type": "string",
+          "minLength": 43,
+          "maxLength": 43,
+          "pattern": "^[A-Za-z0-9_-]{43}$"
+        },
+        "d": {
+          "type": "string",
+          "minLength": 43,
+          "maxLength": 43,
+          "pattern": "^[A-Za-z0-9_-]{43}$"
+        }
+      },
+      "required": ["kty", "crv", "x", "y", "d"],
+      "additionalProperties": false
+    },
+    "SealedAgentKeysPayload": {
+      "type": "object",
+      "properties": {
+        "privateSchemaVersion": {
+          "const": 1
+        },
+        "agentSigningKeyId": {
+          "$ref": "#/$defs/KeyId"
+        },
+        "agentEncryptionKeyId": {
+          "$ref": "#/$defs/KeyId"
+        },
+        "agentSigningPrivateJwk": {
+          "$ref": "#/$defs/SealedPrivateJWK"
+        },
+        "agentEncryptionPrivateJwk": {
+          "$ref": "#/$defs/SealedPrivateJWK"
+        }
+      },
+      "required": [
+        "privateSchemaVersion",
+        "agentSigningKeyId",
+        "agentEncryptionKeyId",
+        "agentSigningPrivateJwk",
+        "agentEncryptionPrivateJwk"
+      ],
+      "additionalProperties": false
+    },
+    "TokenSealedAgentKeysEnvelope": {
+      "type": "object",
+      "properties": {
+        "contractVersion": {
+          "const": "folioview.agent-workspace.v2.0"
+        },
+        "profile": {
+          "const": "folioview.token-sealed-agent-keys.v1"
+        },
+        "kdf": {
+          "const": "HKDF-SHA256"
+        },
+        "cipher": {
+          "const": "AES-256-GCM"
+        },
+        "ownerSubject": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "vaultId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "connectionId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "credentialFingerprint": {
+          "$ref": "#/$defs/Digest"
+        },
+        "salt": {
+          "type": "string",
+          "minLength": 43,
+          "maxLength": 43,
+          "pattern": "^[A-Za-z0-9_-]{43}$"
+        },
+        "iv": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 16,
+          "pattern": "^[A-Za-z0-9_-]{16}$"
+        },
+        "ciphertext": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 12288,
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "tag": {
+          "type": "string",
+          "minLength": 22,
+          "maxLength": 22,
+          "pattern": "^[A-Za-z0-9_-]{22}$"
+        }
+      },
+      "required": [
+        "contractVersion",
+        "profile",
+        "kdf",
+        "cipher",
+        "ownerSubject",
+        "vaultId",
+        "connectionId",
+        "credentialFingerprint",
+        "salt",
+        "iv",
+        "ciphertext",
+        "tag"
+      ],
+      "additionalProperties": false
+    },
+    "ServerSealedAgentKeysEnvelope": {
+      "type": "object",
+      "properties": {
+        "contractVersion": {
+          "const": "folioview.agent-workspace.v2.0"
+        },
+        "profile": {
+          "const": "folioview.server-sealed-agent-keys.v1"
+        },
+        "kdf": {
+          "const": "HKDF-SHA256"
+        },
+        "cipher": {
+          "const": "AES-256-GCM"
+        },
+        "ownerSubject": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "vaultId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "provider": {
+          "enum": ["muse", "chatgpt", "claude", "gemini"]
+        },
+        "slotId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "credentialFingerprint": {
+          "$ref": "#/$defs/Digest"
+        },
+        "salt": {
+          "type": "string",
+          "minLength": 43,
+          "maxLength": 43,
+          "pattern": "^[A-Za-z0-9_-]{43}$"
+        },
+        "iv": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 16,
+          "pattern": "^[A-Za-z0-9_-]{16}$"
+        },
+        "ciphertext": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 12288,
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "tag": {
+          "type": "string",
+          "minLength": 22,
+          "maxLength": 22,
+          "pattern": "^[A-Za-z0-9_-]{22}$"
+        }
+      },
+      "required": [
+        "contractVersion",
+        "profile",
+        "kdf",
+        "cipher",
+        "ownerSubject",
+        "vaultId",
+        "provider",
+        "slotId",
+        "credentialFingerprint",
+        "salt",
+        "iv",
+        "ciphertext",
+        "tag"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

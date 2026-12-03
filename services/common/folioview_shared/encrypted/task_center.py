@@ -10,8 +10,9 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from functools import lru_cache
 from importlib.resources import files
@@ -22,21 +23,35 @@ from jsonschema import Draft202012Validator
 
 from .authority import VerifiedRegistry
 from .constants import CONTRACT_VERSION, MAX_CONTROL_BYTES
-from .crypto import signing_input_fingerprint
+from .crypto import signing_input_fingerprint, verify_jws
 from .errors import ContractError
-from .jsonutil import canonical_json
-from .persistent_agents import _device_control, _integer, _match, validate_persistent_schema
+from .jsonutil import b64url_decode, canonical_json, strict_json_loads
+from .persistent_agents import (
+    MAX_OWNER_CONTROL_AGE_SECONDS,
+    _agent_keys,
+    _device_control,
+    _integer,
+    _match,
+    validate_persistent_schema,
+)
 from .persistent_content import persistent_manifest_fingerprint, validate_persistent_manifest
 from .provider_connections import (
     load_provider_connection_schema,
     provider_slot_id,
     validate_provider_slot,
 )
+from .resource_consents import _BINDING_FIELDS as _CONSENT_BINDING_FIELDS
+from .resource_consents import _record_shape as _consent_record_shape
 from .schema import validate_schema
 
 TASK_CENTER_PROFILE = "folioview.task-center.v1"
 TRASH_RETENTION_SECONDS = 30 * 24 * 60 * 60
 MANUAL_INTENT_SECONDS = 600
+EXECUTION_ROUTES = frozenset({"mcp", "api_key", "platform_trial"})
+AGENT_ORCHESTRATION_ACTIONS = frozenset(
+    {"set_rules", "set_assignment", "remove_assignment", "trash", "manual_intent"}
+)
+_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$")
 _SCHEMAS = frozenset(
     {
         "CenterSchedule",
@@ -45,6 +60,7 @@ _SCHEMAS = frozenset(
         "CenterAssignment",
         "CenterIntentTarget",
         "CenterOwnerControl",
+        "CenterAgentOrchestrationControl",
         "CenterTrigger",
         "CenterRunBinding",
         "CenterExecutorProgress",
@@ -52,6 +68,38 @@ _SCHEMAS = frozenset(
     }
 )
 _VERSIONS = ("taskVersion", "executionEpoch", "ruleVersion", "lifecycleEpoch")
+
+
+def _freeze_value(value):
+    if isinstance(value, dict):
+        return MappingProxyType({k: _freeze_value(v) for k, v in value.items()})
+    if isinstance(value, list):
+        return tuple(_freeze_value(v) for v in value)
+    return value
+
+
+def _thaw_value(value):
+    if isinstance(value, MappingProxyType):
+        return {k: _thaw_value(v) for k, v in value.items()}
+    if isinstance(value, tuple):
+        return [_thaw_value(v) for v in value]
+    return copy.deepcopy(value)
+
+
+def _validate_route_and_model(execution_route, model_id, *, provider=None):
+    if execution_route is not None:
+        if type(execution_route) is not str or execution_route not in EXECUTION_ROUTES:
+            raise ContractError("malformed_request")
+        if execution_route == "platform_trial" and provider is not None and provider != "gemini":
+            raise ContractError("malformed_request")
+    if model_id is not None:
+        if (
+            type(model_id) is not str
+            or _MODEL_ID_RE.fullmatch(model_id) is None
+            or ".." in model_id
+            or "//" in model_id
+        ):
+            raise ContractError("malformed_request")
 
 
 def _digest(value):
@@ -154,6 +202,9 @@ def validate_assignment(value):
         "assignmentId"
     ] != assignment_id(value["ownerSubject"], value["vaultId"], value["taskId"], value["slotId"]):
         raise ContractError("recipient_binding_mismatch")
+    _validate_route_and_model(
+        value.get("executionRoute"), value.get("modelId"), provider=value["provider"]
+    )
     return value
 
 
@@ -295,6 +346,9 @@ def plan_assignment(
             {**old, "assignmentVersion": old["assignmentVersion"] + 1, "status": "removed"}
         )
     target = validate_task_center_schema("CenterAssignmentTarget", p["assignment"])
+    _validate_route_and_model(
+        target.get("executionRoute"), target.get("modelId"), provider=target["provider"]
+    )
     slot = validate_provider_slot(
         current_slot, owner_subject=owner_subject, vault_id=vault_id, provider=target["provider"]
     )
@@ -441,14 +495,7 @@ class VerifiedManualIntent:
     fingerprint: str
 
     def __post_init__(self):
-        def freeze(value):
-            if isinstance(value, dict):
-                return MappingProxyType({k: freeze(v) for k, v in value.items()})
-            if isinstance(value, list):
-                return tuple(freeze(v) for v in value)
-            return value
-
-        object.__setattr__(self, "payload", freeze(copy.deepcopy(self.payload)))
+        object.__setattr__(self, "payload", _freeze_value(copy.deepcopy(self.payload)))
 
 
 def verify_manual_intent(
@@ -487,9 +534,15 @@ def verify_manual_intent(
         )
         if assignment["assignmentId"] in known:
             raise ContractError("malformed_request")
-        known[assignment["assignmentId"]] = assignment["assignmentVersion"]
-    if any(known.get(r["assignmentId"]) != r["assignmentVersion"] for r in refs):
-        raise ContractError("key_authorization_required")
+        known[assignment["assignmentId"]] = (
+            assignment["assignmentVersion"],
+            assignment["provider"],
+        )
+    for r in refs:
+        matched = known.get(r["assignmentId"])
+        if matched is None or matched[0] != r["assignmentVersion"]:
+            raise ContractError("key_authorization_required")
+        _validate_route_and_model(r.get("executionRoute"), r.get("modelId"), provider=matched[1])
     return VerifiedManualIntent(copy.deepcopy(p), signing_input_fingerprint(signed))
 
 
@@ -538,6 +591,8 @@ def bind_task_run(
     kind="legacy_unknown",
     manual_intent=None,
     scheduled_source=None,
+    execution_route=None,
+    model_id=None,
 ):
     manifest = validate_persistent_manifest(manifest)
     assignment = require_assignment_current(
@@ -562,10 +617,20 @@ def bind_task_run(
         "sourceFingerprint": None,
         "scheduledAt": None,
     }
+    matched_intent = None
     if kind == "manual":
         if not isinstance(manual_intent, VerifiedManualIntent):
             raise ContractError("key_authorization_required")
         p = manual_intent.payload
+        matched_intent = next(
+            (
+                item
+                for item in p["intent"]["assignments"]
+                if item["assignmentId"] == assignment["assignmentId"]
+                and item["assignmentVersion"] == assignment["assignmentVersion"]
+            ),
+            None,
+        )
         if (
             (
                 p["ownerSubject"],
@@ -582,13 +647,19 @@ def bind_task_run(
                 base_trigger_id,
             )
             or not p["issuedAt"] <= manifest["createdAt"] < p["intent"]["expiresAt"]
-            or {
-                "assignmentId": assignment["assignmentId"],
-                "assignmentVersion": assignment["assignmentVersion"],
-            }
-            not in p["intent"]["assignments"]
+            or matched_intent is None
         ):
             raise ContractError("key_authorization_required")
+        if (
+            execution_route is not None
+            and matched_intent.get("executionRoute") is not None
+            and matched_intent["executionRoute"] != execution_route
+        ) or (
+            model_id is not None
+            and matched_intent.get("modelId") is not None
+            and matched_intent["modelId"] != model_id
+        ):
+            raise ContractError("recipient_binding_mismatch")
         trigger["sourceFingerprint"] = manual_intent.fingerprint
     elif kind == "scheduled":
         if not isinstance(scheduled_source, TrustedScheduleSource):
@@ -624,43 +695,59 @@ def bind_task_run(
         )
     elif kind != "legacy_unknown" or manual_intent is not None:
         raise ContractError("key_authorization_required")
+    resolved_route = execution_route
+    if resolved_route is None and matched_intent is not None:
+        resolved_route = matched_intent.get("executionRoute")
+    if resolved_route is None:
+        resolved_route = assignment.get("executionRoute")
+    resolved_model = model_id
+    if resolved_model is None and matched_intent is not None:
+        resolved_model = matched_intent.get("modelId")
+    if resolved_model is None:
+        resolved_model = assignment.get("modelId")
+    _validate_route_and_model(resolved_route, resolved_model, provider=assignment["provider"])
     expected = assignment_trigger_id(assignment, base_trigger_id, kind=kind)
     if manifest["triggerId"] != expected:
         raise ContractError("recipient_binding_mismatch")
-    return validate_task_center_schema(
-        "CenterRunBinding",
-        {
-            **{
-                k: assignment[k]
-                for k in (
-                    "contractVersion",
-                    "profile",
-                    "ownerSubject",
-                    "vaultId",
-                    "taskId",
-                    *_VERSIONS,
-                    "assignmentId",
-                    "assignmentVersion",
-                    "slotId",
-                    "slotGeneration",
-                    "provider",
-                    "credential",
-                    "agentId",
-                    "authorityFingerprint",
-                )
-            },
-            "runId": manifest["runId"],
-            "manifestFingerprint": persistent_manifest_fingerprint(manifest),
-            "inputsDigest": _digest(manifest["inputs"]),
-            "triggerId": expected,
-            "trigger": trigger,
+    binding_payload = {
+        **{
+            k: assignment[k]
+            for k in (
+                "contractVersion",
+                "profile",
+                "ownerSubject",
+                "vaultId",
+                "taskId",
+                *_VERSIONS,
+                "assignmentId",
+                "assignmentVersion",
+                "slotId",
+                "slotGeneration",
+                "provider",
+                "credential",
+                "agentId",
+                "authorityFingerprint",
+            )
         },
-    )
+        "runId": manifest["runId"],
+        "manifestFingerprint": persistent_manifest_fingerprint(manifest),
+        "inputsDigest": _digest(manifest["inputs"]),
+        "triggerId": expected,
+        "trigger": trigger,
+    }
+    if resolved_route is not None:
+        binding_payload["executionRoute"] = resolved_route
+    if resolved_model is not None:
+        binding_payload["modelId"] = resolved_model
+    return validate_task_center_schema("CenterRunBinding", binding_payload)
 
 
 def validate_run_binding(binding, manifest):
     """Validate frozen history without requiring its actor still be current."""
     binding = validate_task_center_schema("CenterRunBinding", binding)
+    _validate_route_and_model(
+        binding.get("executionRoute"), binding.get("modelId"), provider=binding["provider"]
+    )
     manifest = validate_persistent_manifest(manifest)
     _match(
         binding,
@@ -807,3 +894,359 @@ def aggregate_progress(snapshot):
             )
         },
     }
+
+
+@dataclass(frozen=True)
+class VerifiedAgentOrchestration:
+    payload: dict
+    fingerprint: str
+    _planned_definition: dict | None = field(default=None, repr=False)
+    _planned_assignment: dict | None = field(default=None, repr=False)
+
+    def __post_init__(self):
+        object.__setattr__(self, "payload", _freeze_value(copy.deepcopy(self.payload)))
+        if self._planned_definition is not None:
+            object.__setattr__(
+                self,
+                "_planned_definition",
+                _freeze_value(copy.deepcopy(self._planned_definition)),
+            )
+        if self._planned_assignment is not None:
+            object.__setattr__(
+                self,
+                "_planned_assignment",
+                _freeze_value(copy.deepcopy(self._planned_assignment)),
+            )
+
+    @property
+    def planned_definition(self) -> dict | None:
+        return None if self._planned_definition is None else _thaw_value(self._planned_definition)
+
+    @property
+    def planned_assignment(self) -> dict | None:
+        return None if self._planned_assignment is None else _thaw_value(self._planned_assignment)
+
+
+def missing_orchestration_consents(
+    resource_bindings, *, target_consent, target_identity, registry, now
+):
+    """Return requested resource bindings lacking an active Owner consent for target_identity."""
+    _integer(now)
+    if not isinstance(registry, VerifiedRegistry):
+        raise ContractError("key_authorization_required")
+    identity = validate_persistent_schema("PersistentAgentIdentity", target_identity)
+    if (
+        identity["ownerSubject"] != registry.owner_subject
+        or identity["vaultId"] != registry.vault_id
+        or identity["rootKeyId"] != registry.root_key_id
+    ):
+        raise ContractError("recipient_binding_mismatch")
+    if identity["status"] != "active" or identity["registeredAt"] > now:
+        raise ContractError("key_authorization_required")
+    _agent_keys(identity, registry, now)
+    if type(resource_bindings) not in (list, tuple) or len(resource_bindings) > 10:
+        raise ContractError("malformed_request")
+    validated = []
+    seen_refs = set()
+    for binding in resource_bindings:
+        checked = validate_schema("ResourceBinding", binding)
+        ref_key = canonical_json(checked["ref"])
+        if ref_key in seen_refs:
+            raise ContractError("malformed_request")
+        seen_refs.add(ref_key)
+        validated.append(checked)
+    if not validated:
+        return ()
+    if target_consent is None:
+        return tuple(copy.deepcopy(item) for item in validated)
+    consent = _consent_record_shape(target_consent)
+    _match(consent, {key: identity[key] for key in _CONSENT_BINDING_FIELDS})
+    if not identity["registeredAt"] <= consent["createdAt"] <= consent["updatedAt"] <= now:
+        raise ContractError("key_authorization_required")
+    active = {
+        (canonical_json(item["ref"]), item["sourceEpoch"])
+        for item in consent["permissions"]
+        if item["status"] == "active"
+    }
+    return tuple(
+        copy.deepcopy(item)
+        for item in validated
+        if (canonical_json(item["ref"]), item["sourceEpoch"]) not in active
+    )
+
+
+def verify_agent_orchestration_control(
+    signed,
+    *,
+    registry,
+    owner_subject,
+    vault_id,
+    task_id,
+    caller_connection_id,
+    caller_agent_id,
+    action,
+    current_definition,
+    now,
+    current_assignment=None,
+    target_slot=None,
+    target_identity=None,
+    target_consent=None,
+    target_assignments=None,
+    task_version=None,
+    execution_epoch=None,
+):
+    """Verify an agent-signed orchestration control under current registry and consent fences."""
+    if type(action) is not str or action not in AGENT_ORCHESTRATION_ACTIONS:
+        raise ContractError("malformed_request")
+    _integer(now)
+    context = _context(owner_subject, vault_id, task_id)
+    validate_schema("Identifier", caller_connection_id)
+    validate_schema("Identifier", caller_agent_id)
+    if not isinstance(registry, VerifiedRegistry):
+        raise ContractError("key_authorization_required")
+    if (registry.owner_subject, registry.vault_id) != (owner_subject, vault_id):
+        raise ContractError("recipient_binding_mismatch")
+    validate_schema("SignedObject", signed)
+    if len(canonical_json(signed)) > MAX_CONTROL_BYTES:
+        raise ContractError("payload_too_large")
+    header = strict_json_loads(b64url_decode(signed["protected"], max_bytes=1024), max_bytes=1024)
+    if type(header) is not dict or type(header.get("kid")) is not str:
+        raise ContractError("invalid_signature")
+    cert = registry.cert(
+        header["kid"], role="agent_sig", connection_id=caller_connection_id, now=now
+    )
+    if cert["principalId"] != caller_agent_id:
+        raise ContractError("recipient_binding_mismatch")
+    if "task_orchestrate" not in cert["capabilities"]:
+        raise ContractError("key_authorization_required")
+    payload = validate_task_center_schema(
+        "CenterAgentOrchestrationControl",
+        verify_jws(signed, cert["publicJwk"], typ="fv-control+jws", expected_kid=cert["keyId"]),
+    )
+    _match(
+        payload,
+        {
+            **context,
+            "rootKeyId": registry.root_key_id,
+            "connectionId": caller_connection_id,
+            "agentId": caller_agent_id,
+            "agentSigningKeyId": cert["keyId"],
+            "action": action,
+        },
+    )
+    if (
+        payload["registrySequence"] != registry.registry_sequence
+        or payload["checkpointDigest"] != registry.checkpoint_digest
+        or payload["keyEpoch"] != registry.key_epoch
+    ):
+        raise ContractError("registry_conflict")
+    if (
+        not max(cert["notBefore"], registry.issued_at, now - MAX_OWNER_CONTROL_AGE_SECONDS)
+        <= payload["issuedAt"]
+        <= now
+    ):
+        raise ContractError("key_authorization_required")
+    old_def = None if current_definition is None else validate_definition(current_definition)
+    if old_def is not None:
+        _match(old_def, context)
+        if action != "set_rules":
+            _match(payload, {k: old_def[k] for k in ("taskVersion", "executionEpoch")})
+    if payload["expectedDefinitionVersion"] != (old_def["definitionVersion"] if old_def else 0):
+        raise ContractError("version_conflict")
+    allowed = {
+        "set_rules": {"schedule", "resourceBindings"},
+        "set_assignment": {
+            "assignment",
+            "assignmentId",
+            "expectedAssignmentVersion",
+            "resourceBindings",
+        },
+        "remove_assignment": {"assignmentId", "expectedAssignmentVersion"},
+        "trash": set(),
+        "manual_intent": {"intent"},
+    }[action]
+    if any(
+        payload[field] is not None
+        for field in {
+            "schedule",
+            "assignment",
+            "assignmentId",
+            "expectedAssignmentVersion",
+            "resourceBindings",
+            "intent",
+        }
+        - allowed
+    ):
+        raise ContractError("malformed_request")
+    planned_definition = None
+    planned_assignment = None
+    if action == "set_rules":
+        tv = payload["taskVersion"] if task_version is None else task_version
+        ee = payload["executionEpoch"] if execution_epoch is None else execution_epoch
+        _integer(tv, 1)
+        _integer(ee, 1)
+        _match(payload, {"taskVersion": tv, "executionEpoch": ee})
+        if old_def and (
+            old_def["status"] != "active"
+            or tv < old_def["taskVersion"]
+            or ee < old_def["executionEpoch"]
+        ):
+            raise ContractError("version_conflict")
+        schedule = None if payload["schedule"] is None else validate_schedule(payload["schedule"])
+        if schedule is not None and schedule["effectiveFrom"] < payload["issuedAt"]:
+            raise ContractError("version_conflict")
+        if payload["resourceBindings"] is not None:
+            seen_refs = set()
+            for item in payload["resourceBindings"]:
+                checked = validate_schema("ResourceBinding", item)
+                ref_key = canonical_json(checked["ref"])
+                if ref_key in seen_refs:
+                    raise ContractError("malformed_request")
+                seen_refs.add(ref_key)
+        planned_definition = validate_definition(
+            {
+                **context,
+                "taskVersion": tv,
+                "executionEpoch": ee,
+                "definitionVersion": (old_def["definitionVersion"] if old_def else 0) + 1,
+                "ruleVersion": (old_def["ruleVersion"] if old_def else 0) + 1,
+                "lifecycleEpoch": old_def["lifecycleEpoch"] if old_def else 1,
+                "status": "active",
+                "schedule": schedule,
+                "deletedAt": None,
+                "purgeAfter": None,
+            }
+        )
+    elif action in {"set_assignment", "remove_assignment"}:
+        if old_def is None or old_def["status"] != "active":
+            raise ContractError("key_authorization_required")
+        old_assign = None if current_assignment is None else validate_assignment(current_assignment)
+        if old_assign is not None:
+            _match(old_assign, context)
+        if payload["expectedAssignmentVersion"] != (
+            old_assign["assignmentVersion"] if old_assign else 0
+        ):
+            raise ContractError("version_conflict")
+        if action == "remove_assignment":
+            if old_assign is None or payload["assignmentId"] != old_assign["assignmentId"]:
+                raise ContractError("version_conflict")
+            planned_assignment = validate_assignment(
+                {
+                    **old_assign,
+                    "assignmentVersion": old_assign["assignmentVersion"] + 1,
+                    "status": "removed",
+                }
+            )
+        else:
+            if payload["assignment"] is None or target_slot is None or target_identity is None:
+                raise ContractError("malformed_request")
+            target = validate_task_center_schema("CenterAssignmentTarget", payload["assignment"])
+            _validate_route_and_model(
+                target.get("executionRoute"), target.get("modelId"), provider=target["provider"]
+            )
+            slot = validate_provider_slot(
+                target_slot,
+                owner_subject=owner_subject,
+                vault_id=vault_id,
+                provider=target["provider"],
+            )
+            if (target["slotId"], target["slotGeneration"], target["credential"]) != (
+                slot["slotId"],
+                slot["slotGeneration"],
+                slot["currentCredential"],
+            ):
+                raise ContractError("key_authorization_required")
+            identity = validate_persistent_schema("PersistentAgentIdentity", target_identity)
+            _match(
+                identity,
+                {
+                    "ownerSubject": owner_subject,
+                    "vaultId": vault_id,
+                    "connectionId": target["credential"]["connectionId"],
+                    "clientId": target["credential"]["clientId"],
+                    "agentId": target["agentId"],
+                    "rootKeyId": registry.root_key_id,
+                    "status": "active",
+                },
+            )
+            ident = assignment_id(owner_subject, vault_id, task_id, slot["slotId"])
+            if payload["assignmentId"] != ident or (
+                old_assign is not None and old_assign["assignmentId"] != ident
+            ):
+                raise ContractError("recipient_binding_mismatch")
+            if missing_orchestration_consents(
+                payload["resourceBindings"] or (),
+                target_consent=target_consent,
+                target_identity=identity,
+                registry=registry,
+                now=now,
+            ):
+                raise ContractError("insufficient_scope")
+            planned_assignment = validate_assignment(
+                {
+                    **context,
+                    **{k: old_def[k] for k in _VERSIONS},
+                    **target,
+                    "assignmentId": ident,
+                    "assignmentVersion": (old_assign["assignmentVersion"] if old_assign else 0) + 1,
+                    "status": "active",
+                }
+            )
+    elif action == "trash":
+        if old_def is None:
+            raise ContractError("not_found")
+        if old_def["status"] != "active":
+            raise ContractError("version_conflict")
+        planned_definition = validate_definition(
+            {
+                **old_def,
+                "definitionVersion": old_def["definitionVersion"] + 1,
+                "lifecycleEpoch": old_def["lifecycleEpoch"] + 1,
+                "status": "trashed",
+                "deletedAt": now,
+                "purgeAfter": now + TRASH_RETENTION_SECONDS,
+            }
+        )
+    else:
+        if old_def is None or old_def["status"] != "active":
+            raise ContractError("key_authorization_required")
+        if payload["intent"] is None:
+            raise ContractError("malformed_request")
+        target = validate_task_center_schema("CenterIntentTarget", payload["intent"])
+        if not now < target["expiresAt"] <= payload["issuedAt"] + MANUAL_INTENT_SECONDS:
+            raise ContractError("key_authorization_required")
+        refs = target["assignments"]
+        if [r["assignmentId"] for r in refs] != sorted({r["assignmentId"] for r in refs}):
+            raise ContractError("malformed_request")
+        known = {}
+        for assignment in target_assignments or ():
+            assignment = validate_assignment(assignment)
+            _match(
+                assignment,
+                {
+                    "ownerSubject": owner_subject,
+                    "vaultId": vault_id,
+                    "taskId": task_id,
+                    **{k: old_def[k] for k in _VERSIONS},
+                    "status": "active",
+                },
+            )
+            if assignment["assignmentId"] in known:
+                raise ContractError("malformed_request")
+            known[assignment["assignmentId"]] = (
+                assignment["assignmentVersion"],
+                assignment["provider"],
+            )
+        for r in refs:
+            matched = known.get(r["assignmentId"])
+            if matched is None or matched[0] != r["assignmentVersion"]:
+                raise ContractError("key_authorization_required")
+            _validate_route_and_model(
+                r.get("executionRoute"), r.get("modelId"), provider=matched[1]
+            )
+    return VerifiedAgentOrchestration(
+        copy.deepcopy(payload),
+        signing_input_fingerprint(signed),
+        planned_definition,
+        planned_assignment,
+    )

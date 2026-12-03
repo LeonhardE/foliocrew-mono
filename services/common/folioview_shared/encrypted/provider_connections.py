@@ -26,7 +26,7 @@ from .persistent_agents import MAX_OWNER_CONTROL_AGE_SECONDS, _agent_keys, _inte
 from .schema import load_schema, validate_schema
 
 PROVIDER_CONNECTION_PROFILE = "folioview.provider-connection-slot.v1"
-PROVIDERS = frozenset({"muse", "chatgpt"})
+PROVIDERS = frozenset({"muse", "chatgpt", "claude", "gemini"})
 _SCHEMAS = frozenset(
     {
         "ProviderCredentialRef",

@@ -84,6 +84,8 @@ untyped object. The existing frozen inputs are not rewritten to hide changes.
 | `reference_history`             | Lossless, bounded internal storage references for repeated complete registry certificates; decoded bundles remain untrusted.                                |
 | `reference_history_v2`          | Explicit opt-in storage-v2, transport-v1 and local history snapshots; existing storage-v1 and wire budgets remain unchanged.                                |
 | `private`                       | Trusted decrypting endpoint's typed payload and exact private/public identity checks. Not a Markdown renderer.                                              |
+| `sealed_agent_keys`             | Dual-envelope `HKDF-SHA256 + AES-256-GCM` slot key sealing (`token-sealed-agent-keys.v1` and `server-sealed-agent-keys.v1`).                                |
+| `local_report_import`           | Owner-encrypted `chatgpt` / `manual_local_import` report import contract (`folioview.local-report-import.v1`).                                              |
 | `jsonutil`, `budgets`, `errors` | Bounded strict JSON, JCS, base64url, whole-message limits and fixed diagnostics.                                                                            |
 
 The owner root key must be pinned through an independently trusted enrollment

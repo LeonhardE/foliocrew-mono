@@ -166,3 +166,118 @@ export function approveCredential(
     now: number;
   },
 ): Promise<PublicJson>;
+export const PROVIDERS: readonly ["muse", "chatgpt", "claude", "gemini"];
+export const EXECUTION_ROUTES: readonly ["mcp", "api_key", "platform_trial"];
+export const TOKEN_SEALED_AGENT_KEYS_PROFILE: string;
+export const SERVER_SEALED_AGENT_KEYS_PROFILE: string;
+export const SEALED_AGENT_KEYS_KDF: string;
+export const SEALED_AGENT_KEYS_CIPHER: string;
+export function providerSlotId(ownerSubject: string, provider: string): Promise<string>;
+export function validateTokenSealedAgentKeys(
+  envelope: PublicJson,
+  binding: {
+    ownerSubject: string;
+    vaultId: string;
+    connectionId: string;
+    credentialFingerprint: string;
+  },
+): PublicJson;
+export function validateServerSealedAgentKeys(
+  envelope: PublicJson,
+  binding: {
+    ownerSubject: string;
+    vaultId: string;
+    provider: string;
+    slotId: string;
+    credentialFingerprint: string;
+  },
+): Promise<PublicJson>;
+export function sealTokenAgentKeys(
+  payload: PublicJson,
+  args: {
+    wrappingKey: Uint8Array;
+    ownerSubject: string;
+    vaultId: string;
+    connectionId: string;
+    credentialFingerprint: string;
+  },
+): Promise<PublicJson>;
+export function unsealTokenAgentKeys(
+  envelope: PublicJson,
+  args: {
+    wrappingKey: Uint8Array;
+    ownerSubject: string;
+    vaultId: string;
+    connectionId: string;
+    credentialFingerprint: string;
+  },
+): Promise<PublicJson>;
+export function sealServerAgentKeys(
+  payload: PublicJson,
+  args: {
+    wrappingKey: Uint8Array;
+    ownerSubject: string;
+    vaultId: string;
+    provider: string;
+    slotId: string;
+    credentialFingerprint: string;
+  },
+): Promise<PublicJson>;
+export function unsealServerAgentKeys(
+  envelope: PublicJson,
+  args: {
+    wrappingKey: Uint8Array;
+    ownerSubject: string;
+    vaultId: string;
+    provider: string;
+    slotId: string;
+    credentialFingerprint: string;
+  },
+): Promise<PublicJson>;
+export const LOCAL_REPORT_IMPORT_PROFILE: string;
+export const LOCAL_REPORT_IMPORT_PROVIDER: string;
+export const LOCAL_REPORT_IMPORT_TRIGGER_KIND: string;
+export const LOCAL_IMPORT_JWE_HEADER: Readonly<Record<string, string>>;
+export function localImportResultId(
+  ownerSubject: string,
+  vaultId: string,
+  taskId: string,
+  stableOperationId: string,
+): Promise<string>;
+export function validateLocalReportImportContext(value: PublicJson): Promise<PublicJson>;
+export function inspectLocalReportImportCarrier(carrier: PublicJson): Promise<{
+  carrier: PublicJson;
+  context: PublicJson;
+  payload: PublicJson;
+}>;
+export function sealLocalReportImport(
+  payload: PublicJson,
+  context: PublicJson,
+  recipientPublicKeys: Record<string, PublicJson>,
+  deviceSigningPrivateKey: CryptoKey,
+): Promise<PublicJson>;
+export function verifyLocalReportImportCarrier(
+  carrier: PublicJson,
+  args: {
+    registry: Registry;
+    expected: {
+      ownerSubject: string;
+      vaultId: string;
+      taskId: string;
+      taskVersion: number;
+      executionEpoch: number;
+      recipientKeyIds: string[];
+    };
+    now: number;
+    purpose?: "new_import" | "owner_history";
+  },
+): Promise<{
+  context: PublicJson;
+  fingerprint: string;
+  attribution: PublicJson;
+}>;
+export function openLocalReportImport(
+  carrierOrJwe: PublicJson,
+  recipientPrivateKey: CryptoKey,
+  expectedContext: PublicJson,
+): Promise<PublicJson>;
