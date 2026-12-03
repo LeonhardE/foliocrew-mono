@@ -23,6 +23,7 @@ from folioview_shared.encrypted.persistent_agents import (
     validate_persistent_schema,
     verify_agent_identity_binding,
 )
+from folioview_shared.encrypted.provider_connections import PROVIDERS
 from folioview_shared.encrypted.schema import validate_schema
 from folioview_shared.identity import owner_key
 
@@ -184,7 +185,7 @@ def linked_connection(unit, owner, vault, connection, *, active=False):
         conn.get("ownerSubject") != owner
         or conn.get("vaultId") != vault
         or conn.get("connectionId") != connection
-        or conn.get("provider") not in {"muse", "chatgpt"}
+        or conn.get("provider") not in PROVIDERS
         or conn.get("status") not in {"active", "revoked"}
         or index is None
         or index.get("ownerSubject") != owner

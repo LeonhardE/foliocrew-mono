@@ -6,13 +6,18 @@ from folioview_shared.encrypted.errors import ContractError
 from folioview_shared.identity import owner_key
 
 OWNER = re.compile(r"[0-9a-f]{64}\Z")
-POOLS = {"hub_oauth_pending", "hub_native_oauth_pending"}
+POOLS = {
+    "hub_oauth_pending",
+    "hub_native_oauth_pending",
+    "hub_mcp_v4_oauth_pending",
+    "hub_mcp_v4_oauth_clients",
+}
 OPAQUE_KEYS = POOLS | {
     "hub_runtime_setup_intents",
     "hub_agent_credential_setups",
     *(
         "hub_" + prefix + suffix
-        for prefix in ("oauth_", "native_oauth_")
+        for prefix in ("oauth_", "native_oauth_", "mcp_v4_oauth_")
         for suffix in ("codes", "access", "refresh", "families")
     ),
 }

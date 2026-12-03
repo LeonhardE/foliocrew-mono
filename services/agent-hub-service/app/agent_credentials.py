@@ -21,7 +21,7 @@ from folioview_shared.encrypted.persistent_agents import (
 from folioview_shared.encrypted.schema import safe_https_url, validate_schema
 from folioview_shared.identity import owner_key
 
-from .native_origin import BRAND_ORIGIN, BRAND_RESOURCE
+from .native_origin import BRAND_MCP_V4_RESOURCE, BRAND_ORIGIN, BRAND_RESOURCE
 from .native_transport import (
     SCOPE,
     USER_AUTHORITY_TRANSITION,
@@ -86,11 +86,11 @@ class AgentCredentialService(PersistentAgentService):
 
     def _connection_audience(self, conn):
         resource = conn.get("nativeResource")
-        if resource is None:
+        if resource in {None, self.audience + "/mcp/v4"}:
             return self.audience
-        if resource != BRAND_RESOURCE:
-            raise StoreUnavailable
-        return BRAND_ORIGIN
+        if resource in {BRAND_RESOURCE, BRAND_MCP_V4_RESOURCE}:
+            return BRAND_ORIGIN
+        raise StoreUnavailable
 
     def _credential_context(self, unit, uid, vault, connection, user_scope, *, active=False):
         owner = owner_key(uid)

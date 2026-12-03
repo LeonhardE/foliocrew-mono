@@ -41,6 +41,7 @@ class HubErrors:
                 "/api/v3/provider-connections/",
                 "/api/v3/task-center/",
                 "/api/v3/private-display-names/",
+                "/api/v4/mcp-authorizations/",
                 "/internal/v2/",
                 "/.well-known/",
                 "/agent/v2/tasks/",
