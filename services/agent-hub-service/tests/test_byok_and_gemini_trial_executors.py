@@ -20,10 +20,16 @@ from app.byok_credentials import (
     PROVIDER_API_HOSTS,
     ByokCipher,
     ByokCredentialService,
+    _check_pinned_host,
 )
 from app.byok_executor import ByokExecutor
 from app.byok_routes import get_byok_credentials, get_byok_executor
-from app.gemini_trial_executor import quota_status, reserve_trial_run, vertex_location
+from app.gemini_trial_executor import (
+    invoke_vertex_gemini,
+    quota_status,
+    reserve_trial_run,
+    vertex_host,
+)
 from app.main import app
 from app.manual_intents import ManualOwnerService
 from app.provider_connection_routes import get_provider_service
@@ -37,6 +43,7 @@ from folioview_shared.encrypted.agent_credentials import AGENT_CREDENTIAL_PROFIL
 from folioview_shared.encrypted.constants import CONTRACT_VERSION
 from folioview_shared.encrypted.crypto import _private_key, _signed_parts, signing_input_fingerprint
 from folioview_shared.encrypted.envelope import parse_carrier
+from folioview_shared.encrypted.errors import ContractError
 from folioview_shared.encrypted.provider_connections import (
     PROVIDER_CONNECTION_PROFILE,
     provider_review_digest,
@@ -178,7 +185,7 @@ class ByokAndGeminiTrialExecutorTests(unittest.TestCase):
         if method == "POST":
             if "tools" in payload and self.search_unsupported:
                 return 400, {"error": {"message": "search tool unsupported"}}
-            if host == f"{vertex_location()}-aiplatform.googleapis.com":
+            if host == vertex_host():
                 return 200, {
                     "candidates": [
                         {
@@ -720,3 +727,47 @@ class ByokAndGeminiTrialExecutorTests(unittest.TestCase):
         v2 = self.provider_service.summary_v2(UID, self.f.vault)
         self.assertEqual(v2["geminiTrial"]["userUsed"], 3)
         self.assertEqual(v2["geminiTrial"]["remainingRuns"], 0)
+
+    def test_vertex_global_location_uses_unprefixed_aiplatform_host_and_pins_host(self):
+        self.assertEqual(
+            _check_pinned_host("aiplatform.googleapis.com"),
+            "aiplatform.googleapis.com",
+        )
+        with self.assertRaises(ContractError):
+            _check_pinned_host("aiplatform.googleapis.com.evil.example")
+        captured = []
+
+        def transport(host, method, path, headers, payload_bytes, timeout):
+            captured.append((host, method, path))
+            return 200, json.dumps(
+                {"candidates": [{"content": {"parts": [{"text": "## Global OK\nDone."}]}}]}
+            ).encode("utf-8")
+
+        with patch.dict(
+            os.environ,
+            {
+                "HUB_VERTEX_AI_LOCATION": "global",
+                "HUB_VERTEX_AI_PROJECT": "financial-analysis-512202",
+                "HUB_GEMINI_TRIAL_MODEL": "gemini-4-hydrogen",
+            },
+            clear=False,
+        ):
+            self.assertEqual(vertex_host(), "aiplatform.googleapis.com")
+            text, model = invoke_vertex_gemini(
+                system_prompt="Be concise.",
+                user_prompt="Analyze portfolio.",
+                transport=transport,
+                token_provider=lambda: "synthetic-vertex-token",
+            )
+        self.assertEqual(model, "gemini-4-hydrogen")
+        self.assertIn("Global OK", text)
+        self.assertEqual(
+            captured,
+            [
+                (
+                    "aiplatform.googleapis.com",
+                    "POST",
+                    "/v1/projects/financial-analysis-512202/locations/global/publishers/google/models/gemini-4-hydrogen:generateContent",
+                )
+            ],
+        )

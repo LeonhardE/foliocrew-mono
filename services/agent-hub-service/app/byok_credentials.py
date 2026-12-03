@@ -183,7 +183,7 @@ class PinnedHTTPSConnection(HTTPSConnection):
 
 
 _ALLOWED_OUTBOUND_HOSTS = frozenset(PROVIDER_API_HOSTS.values())
-_VERTEX_HOST_PATTERN = re.compile(r"^[a-z0-9-]+-aiplatform\.googleapis\.com\Z")
+_VERTEX_HOST_PATTERN = re.compile(r"^(?:[a-z0-9-]+-)?aiplatform\.googleapis\.com\Z")
 
 
 def _check_pinned_host(host: str) -> str:
