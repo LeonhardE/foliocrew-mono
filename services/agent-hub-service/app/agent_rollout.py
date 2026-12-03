@@ -42,7 +42,7 @@ def owner_allowed(subject, *, connection=None):
         admitted_users_enabled()
         and connection is not None
         and connection.get("ownerSubject") == subject
-        and connection.get("transportKind") == "persistent_runtime"
+        and connection.get("transportKind") in {"persistent_runtime", "mcp_v4", "direct_slot"}
         and connection.get(WORKSPACE_ADMISSION) is True
     )
 

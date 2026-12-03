@@ -16,6 +16,8 @@ from .api import internal_router, owner_router, public_router
 from .catalogue import close_shared_clients
 from .catalogue import router as catalogue_router
 from .errors import HubErrors
+from .mcp_v4_routes import owner_router as mcp_v4_owner_router
+from .mcp_v4_routes import router as mcp_v4_router
 from .native_mcp import install_native_mcp
 from .native_origin import AgentEdgeIngress
 from .native_transport_routes import connections_router as native_connections_router
@@ -81,7 +83,7 @@ async def _lifespan(_app: FastAPI):
 app = create_app(
     "Foliocrew Agent Hub API",
     private=True,
-    methods=("GET", "POST", "PUT", "PATCH"),
+    methods=("GET", "POST", "PUT", "PATCH", "DELETE"),
     description="Passkey-sealed owner archive and signed public directory. No content decryption.",
     private_prefixes=(
         "/api",
@@ -118,6 +120,8 @@ app.include_router(persistent_result_owner_router)
 app.include_router(native_transport_router)
 app.include_router(native_transport_owner_router)
 app.include_router(native_connections_router)
+app.include_router(mcp_v4_router)
+app.include_router(mcp_v4_owner_router)
 app.add_middleware(HubErrors)
 app.add_middleware(AgentEdgeIngress)
 install_native_mcp(app, branded_factory=get_branded_native_transport)

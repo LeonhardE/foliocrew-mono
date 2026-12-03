@@ -421,9 +421,9 @@ class OwnerConnectionService:
                 if row is None or row["ownerSubject"] != owner:
                     raise StoreUnavailable
                 connections[ident] = row
-                # The native bootstrap profile has separate semantics/DTOs;
-                # legacy clients must never receive its non-financial scope.
-                if row.get("transportKind") != "persistent_runtime":
+                # Non-legacy persistent transports have separate semantics/DTOs;
+                # legacy clients must never receive them.
+                if row.get("transportKind") not in {"persistent_runtime", "mcp_v4", "direct_slot"}:
                     rows.append(self._connection_view(row))
             attempts = []
             for saved in record["attempts"].values():
@@ -717,7 +717,7 @@ class OAuthService(OwnerConnectionService):
                 row["connectionId"] = connection_id
             if conn and (
                 conn.get("credentialMode") == "agent_owned"
-                or conn.get("transportKind") == "persistent_runtime"
+                or conn.get("transportKind") in {"persistent_runtime", "mcp_v4", "direct_slot"}
             ):
                 raise ContractError("version_conflict")
             generation = conn["authorizationCount"] + 1 if conn else 1
@@ -980,7 +980,7 @@ class OAuthService(OwnerConnectionService):
             or conn["authorizationId"] != context["authorizationId"]
             or conn["expiresAt"] <= now
             or conn.get("credentialMode") == "agent_owned"
-            or conn.get("transportKind") == "persistent_runtime"
+            or conn.get("transportKind") in {"persistent_runtime", "mcp_v4", "direct_slot"}
         ):
             return False
         return True

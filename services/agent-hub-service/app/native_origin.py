@@ -19,6 +19,7 @@ from .oauth_config import OAuthConfig
 
 BRAND_ORIGIN = "https://mcp.foliocrew.app"
 BRAND_RESOURCE = BRAND_ORIGIN + "/mcp/v3"
+BRAND_MCP_V4_RESOURCE = BRAND_ORIGIN + "/mcp/v4"
 BRAND_HOST = b"mcp.foliocrew.app"
 TRIAL_QUERY = b"trial=resource-subscriptions"
 PROOF_HEADER = b"x-foliocrew-agent-edge-proof"
@@ -26,13 +27,27 @@ PROOF_VERSION = "foliocrew.agent-edge-origin.v1"
 PROOF = re.compile(rb"([1-9][0-9]{9})\.([A-Za-z0-9_-]{86})")
 GET_PATHS = {
     "/.well-known/oauth-protected-resource/mcp/v3",
+    "/.well-known/oauth-protected-resource/mcp/v4",
     "/.well-known/oauth-authorization-server/oauth/persistent",
+    "/.well-known/oauth-authorization-server/oauth/v4",
     "/oauth/persistent/authorize",
+    "/oauth/v4/authorize",
     "/agent/v3/account/consent.html",
     "/agent/v3/runtime/account-consent.html",
     "/agent/v3/account/config",
 }
-POST_PATHS = {"/mcp/v3", "/oauth/persistent/token", "/oauth/persistent/revoke"}
+POST_PATHS = {
+    "/mcp/v3",
+    "/mcp/v4",
+    "/oauth/persistent/token",
+    "/oauth/persistent/revoke",
+    "/oauth/v4/register",
+    "/oauth/v4/token",
+    "/oauth/v4/revoke",
+}
+MCP_V4_FLOW = re.compile(
+    r"/api/v4/mcp-authorizations/v4_request_[A-Za-z0-9_-]{43}/(?:pending|complete)"
+)
 GET_ASSET = re.compile(
     r"/agent/v3/(?:account/1\.0\.0/(?:consent\.html|account\.css|"
     r"account-consent-page\.mjs|account-bridge\.mjs|integrity\.json)|"
@@ -81,11 +96,14 @@ def native_oauth_configuration(*, branded=None):
 def _allowed(method, path, query=b""):
     if path == "/mcp/v3" and query == TRIAL_QUERY and method in {"GET", "DELETE"}:
         return True
+    if path == "/mcp/v4" and method in {"GET", "DELETE"}:
+        return True
     if method == "GET":
         return path in GET_PATHS or GET_ASSET.fullmatch(path) is not None
     return method == "POST" and (
         path in POST_PATHS
         or ACCOUNT_FLOW.fullmatch(path) is not None
+        or MCP_V4_FLOW.fullmatch(path) is not None
         or RUNTIME.fullmatch(path) is not None
     )
 

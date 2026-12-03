@@ -12,6 +12,7 @@ from authlib.oauth2.rfc6749.models import ClientMixin
 from folioview_shared.encrypted.constants import CONTRACT_VERSION
 from folioview_shared.encrypted.errors import ContractError
 from folioview_shared.encrypted.jsonutil import strict_json_loads
+from folioview_shared.encrypted.provider_connections import PROVIDERS
 
 SCOPES = frozenset(
     {
@@ -55,7 +56,7 @@ class Client(ClientMixin):
     def __init__(self, client_id, redirects, method="none", secret_sha256=None, *, provider="muse"):
         if (
             type(provider) is not str
-            or provider not in {"muse", "chatgpt"}
+            or provider not in PROVIDERS
             or type(client_id) is not str
             or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", client_id) is None
             or type(redirects) not in (list, tuple)
@@ -150,7 +151,7 @@ class OAuthConfig:
                         "tokenEndpointAuthMethod",
                         "secretSha256",
                     }
-                    or row["provider"] not in {"muse", "chatgpt"}
+                    or row["provider"] not in PROVIDERS
                 ):
                     raise ValueError
                 clients.append(
