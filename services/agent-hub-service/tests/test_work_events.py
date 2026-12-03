@@ -92,6 +92,14 @@ class WorkOAuthTests(unittest.IsolatedAsyncioTestCase):
 
                 self.assertIn("events", (await rpc("server/discover", {}))["capabilities"])
                 self.assertEqual((await rpc("events/list", {}))["events"], [work_events.DEFINITION])
+                self.assertIn(
+                    "call input for every frozen publicationId",
+                    work_events.DEFINITION["description"],
+                )
+                self.assertIn(
+                    "without submitting a stub",
+                    work_events.DEFINITION["description"],
+                )
 
                 await rpc("events/subscribe", {"name": "unrelated"}, error=-32602)
 

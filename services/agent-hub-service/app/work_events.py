@@ -39,8 +39,11 @@ DEFINITION = {
         "baseTriggerId. Wait for the claim command to finish. If its response is lost, retry "
         "beginAssigned once with the same taskId and baseTriggerId to recover the original run. "
         "Honor explicit access or assignment errors. If already completed, verify its receipt. "
-        "Otherwise verify the current assignment, read the latest authorized inputs, "
-        "submit the report on the original run and verify its receipt."
+        "Otherwise verify the current assignment, call input for every frozen "
+        "publicationId returned by begin to read the latest authorized inputs, "
+        "complete the requested analysis (including external research if required), "
+        "submit the completed report on the original run without submitting a stub, "
+        "and verify its receipt."
     ),
     "delivery": ["webhook"],
     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},

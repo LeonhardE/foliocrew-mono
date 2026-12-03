@@ -52,6 +52,14 @@ reviewed version and SHA-256. The pinned 1.3.2 download remains available.
 versions without reauthorization while still forbidding silent updates on
 unattended resume.
 
+`agent_connection` (`hostInstructions`) and `foliocrew.task_due` also specify the
+full run execution flow: claim the run first (starting the 2-hour manifest
+window), call `input` for every returned `publicationId` to decrypt authorized
+resources locally, fulfill `task.goal` and `task.outputSpec` (including external
+research when requested, using Markdown headings inside configured sections and
+keeping raw holdings details out of chat replies), submit the completed report
+(never a receipt-only stub), and verify `receipt`.
+
 ### Transferred registry support in 1.3.2
 
 The current Hub session returns an Owner-signed registry start for transferred
