@@ -627,6 +627,7 @@ for (const locale of ["en", "zh", "zh-Hant"]) {
       ],
     });
     const waiting = render({ locale, centerPatch: { ...center, manual: request(2, "waiting") } });
+    assert.match(waiting, /agent_connection/);
     assert.match(waiting, /beginManual/);
     assert.match(waiting, /existing_request/);
     assert.ok(!waiting.includes(messages.prepareManualPrompt));
@@ -681,3 +682,141 @@ for (const locale of ["en", "zh", "zh-Hant"]) {
     ]);
   });
 }
+
+test("progress dialog remembers its open state across navigation and tab switches and offers manual refresh", async () => {
+  const ui = hooks();
+  const messages = require("../messages/en.json");
+  const mod = compile(
+    "../components/TaskCenterPanel.tsx",
+    {
+      react: ui.react,
+      "react/jsx-runtime": { jsx: testJsx, jsxs: testJsx },
+      "next-intl": {
+        useLocale: () => "en",
+        useTranslations: (ns) => createTranslator({ locale: "en", messages, namespace: ns }),
+      },
+      "@/lib/task-forms": { defaultTask: () => ({}) },
+      "@/lib/task-center-schedule": { nextCenterOccurrence: () => null },
+      "@/lib/task-types": { bindingKey: JSON.stringify },
+      "./ReportDialog": { ReportDialog: () => null },
+      "./useWorkSubscription": { useWorkSubscription: () => ({ state: "ready" }) },
+      "./WorkspaceFeedback": { InlineError: () => null, LoadingIndicator: () => null },
+      "./TaskCenterPanel.module.css": {
+        __esModule: true,
+        default: new Proxy({}, { get: (_, p) => p }),
+      },
+    },
+    { Intl, Date },
+  );
+  const taskA = { taskId: "task_A", status: "active", taskVersion: 1, executionEpoch: 1 };
+  const taskB = { taskId: "task_B", status: "active", taskVersion: 1, executionEpoch: 1 };
+  const refreshed = [];
+  const baseProps = {
+    active: true,
+    workspace: {
+      authenticated: true,
+      owner: "owner_A",
+      phase: "unlocked",
+      vault: { vaultId: "v" },
+      vaultGeneration: 1,
+    },
+    model: {
+      items: [taskA, taskB],
+      taskNames: { task_A: "Brief A", task_B: "Brief B" },
+      nameErrors: {},
+      selected: taskA,
+      form: { name: "Brief A", goal: "Goal" },
+      owner: "owner_A",
+      privateScope: "owner_A:v:1",
+      unlocked: true,
+      listReady: true,
+      loading: false,
+      listError: "",
+      error: "",
+      canWrite: true,
+      bindings: [],
+      drafts: [],
+      pendingOperations: [],
+      catalogue: [],
+      reload() {},
+    },
+    center: {
+      scope: "owner:v:1",
+      enabled: true,
+      capabilityState: "ready",
+      records: {},
+      selectedRecord: { taskId: "task_A", taskVersion: 1, executionEpoch: 1 },
+      currentAssignments: [{ assignment: { provider: "chatgpt", assignmentId: "a1" } }],
+      executors: { status: "ready", providers: ["chatgpt"] },
+      runState: "ready",
+      manual: {
+        task_A: [
+          {
+            aggregate: { hasActiveExecutors: true, state: "running" },
+            snapshot: { requestId: "req_A", executors: [{ assignmentId: "a1", stage: "running" }] },
+            canCancel: true,
+          },
+        ],
+      },
+      pending: null,
+      refreshingManual: false,
+      refreshManual: (taskId) => refreshed.push(taskId),
+    },
+    resultState: {
+      scope: "owner_A:v:1",
+      ready: true,
+      complete: true,
+      loading: false,
+      error: "",
+      partial: false,
+      busy: false,
+    },
+    unreadCounts: {},
+    results: "Results",
+  };
+  let props = baseProps;
+  try {
+    const draw = () => ui.render(() => mod.TaskCenterView(props));
+    const dialog = (tree) => all(tree, (n) => n.props?.id === "task-run-progress")[0];
+    let tree = draw();
+    all(
+      tree,
+      (n) => n.type === "button" && [n.props.children].flat().includes("View progress"),
+    )[0].props.onClick();
+    tree = draw();
+    assert.equal(dialog(tree).props.open, true);
+    all(
+      tree,
+      (n) => n.type === "button" && [n.props.children].flat().includes("Refresh status"),
+    )[0].props.onClick();
+    assert.deepEqual(refreshed, ["task_A"]);
+    // Leaving /tasks closes the native dialog while remembering which request was open.
+    props = {
+      ...baseProps,
+      active: false,
+      model: { ...baseProps.model, selected: null, form: null },
+    };
+    tree = draw();
+    assert.equal(dialog(tree).props.open, false);
+    // Returning to /tasks restores the progress dialog on the same request.
+    props = baseProps;
+    tree = draw();
+    assert.equal(dialog(tree).props.open, true);
+    // Selecting another task clears the remembered dialog.
+    props = {
+      ...baseProps,
+      model: { ...baseProps.model, selected: taskB },
+      center: {
+        ...baseProps.center,
+        selectedRecord: { taskId: "task_B", taskVersion: 1, executionEpoch: 1 },
+      },
+    };
+    tree = draw();
+    assert.equal(dialog(tree).props.open, false);
+    props = baseProps;
+    tree = draw();
+    assert.equal(dialog(tree).props.open, false);
+  } finally {
+    ui.close();
+  }
+});

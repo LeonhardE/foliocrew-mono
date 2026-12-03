@@ -226,7 +226,11 @@ export function TaskCenterView({
     runAgents.every((id) => directRun.some((row) => row.assignment.assignmentId === id));
   useEffect(() => {
     setChoosingRun(false);
-    setProgress(null);
+    setProgress((current) =>
+      current && current.scope === center.scope && (!task || current.task === task)
+        ? current
+        : null,
+    );
   }, [center.scope, task]);
   useEffect(() => {
     onEditingChange?.(mode === "edit");
@@ -1682,7 +1686,7 @@ export function TaskCenterView({
       <ReportDialog
         id="task-run-progress"
         identity={`${center.scope}:${task ?? ""}:${progress?.requestId ?? ""}`}
-        open={Boolean(progressRequest)}
+        open={active && Boolean(progressRequest)}
         title={t("progress")}
         closeLabel={t("close")}
         onClose={() => setProgress(null)}
@@ -1713,11 +1717,28 @@ export function TaskCenterView({
               </div>
             );
           })}
-          {progressRequest?.canCancel && task && (
-            <button onClick={() => void center.cancel(task, progressRequest.snapshot.requestId)}>
-              {t("cancelRun")}
-            </button>
-          )}
+          {progressRequest &&
+            task &&
+            (progressRequest.aggregate?.hasActiveExecutors || progressRequest.canCancel) && (
+              <div className={styles.progressActions}>
+                {progressRequest.aggregate?.hasActiveExecutors && (
+                  <button
+                    type="button"
+                    disabled={busy || center.refreshingManual}
+                    onClick={() => void center.refreshManual?.(task)}
+                  >
+                    {t("refreshStatus")}
+                  </button>
+                )}
+                {progressRequest.canCancel && (
+                  <button
+                    onClick={() => void center.cancel(task, progressRequest.snapshot.requestId)}
+                  >
+                    {t("cancelRun")}
+                  </button>
+                )}
+              </div>
+            )}
           <small>{t(waitingForMuse(progressRequest) ? "museSendHint" : "canLeave")}</small>
         </div>
       </ReportDialog>

@@ -362,6 +362,11 @@
 .progressRow button {
   margin-left: auto;
 }
+.progressActions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
 .progress small {
   color: var(--muted);
   line-height: 1.6;
