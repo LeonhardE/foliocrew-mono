@@ -92,7 +92,7 @@ export function providerGroups(
     ) as ByokModelInfo[];
     const defaultModelId = (state?.defaultModelId ?? null) as string | null;
     const tracks = (state?.tracks ?? {
-      mcp: Boolean(current || slot),
+      mcp: Boolean(current),
       apiKey: false,
       platformTrial: false,
       hasTokenSealedKeys: false,

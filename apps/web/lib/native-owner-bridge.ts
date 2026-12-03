@@ -103,7 +103,8 @@ export class NativeOwnerBridge {
             v.requestId === this.requestId &&
             identifier(v.clientId) &&
             (!Object.hasOwn(v, "provider") ||
-              ["muse", "chatgpt", "claude", "gemini"].includes(String(v.provider))) &&
+              (typeof v.provider === "string" &&
+                ["muse", "chatgpt", "claude", "gemini"].includes(v.provider))) &&
             v.scope === "runtime:connect" &&
             ["pending", "authorized", "approved"].includes(v.status) &&
             Number.isSafeInteger(v.expiresAt) &&

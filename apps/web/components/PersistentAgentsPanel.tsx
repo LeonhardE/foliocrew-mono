@@ -994,8 +994,9 @@ export function PersistentAgentsPanel({
                     )}
                     <label className={styles.drawerField}>
                       {t("claudeRoutineCurlLabel")}
-                      <textarea
-                        rows={2}
+                      <input
+                        type="text"
+                        autoComplete="off"
                         value={claudeCurlInput}
                         disabled={!canChangeConnection || !workspace.canWriteState}
                         placeholder={t("claudeRoutineCurlPlaceholder")}
