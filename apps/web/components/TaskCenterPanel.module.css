@@ -447,6 +447,52 @@
 .progressRow .musePrompt button {
   margin-left: 0;
 }
+.executorItem {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.executorConfig {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-left: 22px;
+  border-left: 2px solid var(--border);
+}
+.riskWarning,
+.consentBanner,
+.freeFallback,
+.pickupBox {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  margin-block: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel) 94%, var(--accent) 6%);
+  font-size: 13px;
+}
+.riskWarning {
+  border-color: color-mix(in srgb, #c87b1f 45%, var(--border));
+  background: color-mix(in srgb, var(--panel) 94%, #c87b1f 6%);
+}
+.consentBanner {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+.freeActions,
+.pickupRow {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.pickupRow code {
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  font-size: 13px;
+}
 @keyframes taskSpin {
   to {
     transform: rotate(360deg);

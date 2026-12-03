@@ -3709,6 +3709,18 @@ export function useHoldingsWorkspace(
       taskCall((instance) => instance.prepareMcpV4Authorization(args)),
     [taskCall],
   );
+  const prepareServerSealedAgentKeys = useCallback(
+    (args: Parameters<EncryptedVaultSession["prepareServerSealedAgentKeys"]>[0]) =>
+      taskCall((instance) => instance.prepareServerSealedAgentKeys(args)),
+    [taskCall],
+  );
+  const openHoldingsSnapshot = useCallback(
+    (
+      value: Parameters<EncryptedVaultSession["openSnapshot"]>[0],
+      source: Parameters<EncryptedVaultSession["openSnapshot"]>[1],
+    ) => taskCall((instance) => instance.openSnapshot(value, source)),
+    [taskCall],
+  );
   const openDisplayNames = useCallback(
     (refs: Record<string, any>[], items: Record<string, any>[]) =>
       taskCall((i) => i.openDisplayNames(refs, items)),
@@ -3808,6 +3820,21 @@ export function useHoldingsWorkspace(
   const openPersistentResult = useCallback(
     (args: Parameters<EncryptedVaultSession["openPersistentResult"]>[0]) =>
       taskCall((instance) => instance.openPersistentResult(args)),
+    [taskCall],
+  );
+  const prepareLocalReportImport = useCallback(
+    (args: Parameters<EncryptedVaultSession["prepareLocalReportImport"]>[0]) =>
+      taskCall((instance) => instance.prepareLocalReportImport(args)),
+    [taskCall],
+  );
+  const openLocalReportImportResult = useCallback(
+    (args: Parameters<EncryptedVaultSession["openLocalReportImportResult"]>[0]) =>
+      taskCall((instance) => instance.openLocalReportImportResult(args)),
+    [taskCall],
+  );
+  const openByokResult = useCallback(
+    (args: Parameters<EncryptedVaultSession["openByokResult"]>[0]) =>
+      taskCall((instance) => instance.openByokResult(args)),
     [taskCall],
   );
   const verifyPersistentPlan = useCallback(
@@ -6056,6 +6083,8 @@ export function useHoldingsWorkspace(
     prepareAgentCredential,
     prepareDirectProviderSlot,
     prepareMcpV4Authorization,
+    prepareServerSealedAgentKeys,
+    openHoldingsSnapshot,
     archiveSupersededPersistentPublication,
     archiveExpiredCredentialPending,
     openDisplayNames,
@@ -6079,6 +6108,9 @@ export function useHoldingsWorkspace(
     preparePersistentTask,
     preparePersistentResource,
     openPersistentResult,
+    prepareLocalReportImport,
+    openLocalReportImportResult,
+    openByokResult,
     verifyPersistentPlan,
     signPersistentResultState,
     loadPersistentPending,

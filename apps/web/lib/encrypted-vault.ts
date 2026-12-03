@@ -2039,15 +2039,52 @@ export class EncryptedVaultSession {
   async prepareAgentCredential(args: Json) {
     return this.preparePersistent("prepareAgentCredential", args);
   }
+  private providerAgentKeysKey(provider: string) {
+    if (!this.vaultId || !["muse", "chatgpt", "claude", "gemini"].includes(provider))
+      throw new VaultError("invalid_data");
+    return `${this.owner}:provider-agent-keys:${this.vaultId}:${provider}`;
+  }
   async prepareDirectProviderSlot(args: Json) {
     const g = this.generation,
-      value = await this.rpc("prepareDirectProviderSlot", args);
+      { localAgentKeys, ...publicResult } = await this.rpc("prepareDirectProviderSlot", args);
     this.assert(g);
-    return value;
+    if (localAgentKeys && args?.provider) {
+      await this.storage.put(this.providerAgentKeysKey(args.provider), {
+        ownerSubject: this.owner,
+        vaultId: this.vaultId,
+        provider: args.provider,
+        record: localAgentKeys,
+      });
+      this.assert(g);
+    }
+    return publicResult;
   }
   async prepareMcpV4Authorization(args: Json) {
     const g = this.generation,
-      value = await this.rpc("prepareMcpV4Authorization", args);
+      { localAgentKeys, ...publicResult } = await this.rpc("prepareMcpV4Authorization", args);
+    this.assert(g);
+    const provider = args?.pending?.provider;
+    if (localAgentKeys && provider) {
+      await this.storage.put(this.providerAgentKeysKey(provider), {
+        ownerSubject: this.owner,
+        vaultId: this.vaultId,
+        provider,
+        record: localAgentKeys,
+      });
+      this.assert(g);
+    }
+    return publicResult;
+  }
+  async prepareServerSealedAgentKeys(args: { provider: string; slot: Json }) {
+    const g = this.generation,
+      row = await this.storage.get(this.providerAgentKeysKey(args.provider));
+    this.assert(g);
+    if (!row?.record) throw new VaultError("agent_keys_unavailable");
+    const value = await this.rpc("prepareServerSealedAgentKeys", {
+      provider: args.provider,
+      slot: args.slot,
+      localAgentKeysRecord: row.record,
+    });
     this.assert(g);
     return value;
   }
@@ -2180,6 +2217,24 @@ export class EncryptedVaultSession {
   async openPersistentResult(args: Json) {
     const g = this.generation,
       value = await this.rpc("openPersistentResult", args);
+    this.assert(g);
+    return value;
+  }
+  async prepareLocalReportImport(args: Json) {
+    const g = this.generation,
+      value = await this.rpc("prepareLocalReportImport", args);
+    this.assert(g);
+    return value;
+  }
+  async openLocalReportImportResult(args: Json) {
+    const g = this.generation,
+      value = await this.rpc("openLocalReportImportResult", args);
+    this.assert(g);
+    return value;
+  }
+  async openByokResult(args: Json) {
+    const g = this.generation,
+      value = await this.rpc("openByokResult", args);
     this.assert(g);
     return value;
   }

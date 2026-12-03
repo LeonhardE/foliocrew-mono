@@ -178,7 +178,7 @@ export function taskCenterRoute(path: string, method: string) {
     method === "GET" &&
     (path === "/api/v3/task-center/capabilities" ||
       new RegExp(
-        `^/api/v3/task-center/${ID}/(?:trash|tasks/${ID}(?:/operations/${OP}|/manual(?:/${OP})?)?)$`,
+        `^/api/v3/task-center/${ID}/(?:trash|tasks/${ID}(?:/operations/${OP}|/manual(?:/${OP})?|/(?:byok-results|local-report-imports)/${ID})?)$`,
       ).test(path))
   )
     return { kind: "read" as const, max: 0, responseStatus: 200 as const };
@@ -187,6 +187,10 @@ export function taskCenterRoute(path: string, method: string) {
     return { kind: "task-detail" as const, max: 512, responseStatus: 200 as const };
   if (new RegExp(`^/api/v3/task-center/${ID}/tasks/${ID}/(?:commands|manual)$`).test(path))
     return { kind: "center" as const, max: 24576, operation: true, responseStatus: 201 as const };
+  if (new RegExp(`^/api/v3/task-center/${ID}/tasks/${ID}/byok-run$`).test(path))
+    return { kind: "center" as const, max: 524288, operation: true, responseStatus: 201 as const };
+  if (new RegExp(`^/api/v3/task-center/${ID}/tasks/${ID}/local-report-import$`).test(path))
+    return { kind: "center" as const, max: 262144, operation: true, responseStatus: 201 as const };
   if (
     new RegExp(
       `^/api/v3/task-center/${ID}/(?:trash/query|tasks/${ID}/(?:results/query|progress/query|maintenance|manual/${OP}/cancel|operations/${OP}/cancel))$`,

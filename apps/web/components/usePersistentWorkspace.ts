@@ -987,6 +987,21 @@ export function usePersistentWorkspace(
         await c.setRoutePreference("gemini", "platform_trial");
       }),
     refreshGeminiTrialQuota: () => perform((c) => c.readGeminiTrialQuota()),
+    readTaskPlaintextInputs: (
+      bindings: Parameters<PersistentExperienceController["readPlaintextInputs"]>[0],
+    ) => execute((c) => c.readPlaintextInputs(bindings), true, false),
+    uploadServerSealedKeys: (
+      provider: ProviderId,
+      slot?: Record<string, any>,
+      allowReenroll = false,
+    ) =>
+      execute(
+        (c) => c.uploadServerSealedKeys(provider, slot, allowReenroll),
+        "authorization",
+        false,
+      ),
+    deleteServerSealedKeys: (provider: ProviderId) =>
+      execute((c) => c.deleteServerSealedKeys(provider), "authorization", false),
     loadTask,
     invalidateTask: (taskId: string) => {
       displayJob.current?.abort();

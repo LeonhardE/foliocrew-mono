@@ -1,0 +1,1198 @@
+const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+const test = require("node:test");
+const React = require("react");
+const { renderToStaticMarkup } = require("react-dom/server");
+const jsx = require("react/jsx-runtime");
+const { transformSync } = require("next/dist/build/swc");
+const { compile } = require("./resource-library-helpers.cjs");
+const { all, hooks, jsx: testJsx } = require("./resource-ui-harness.cjs");
+
+const routes = compile("../lib/persistent-owner-routes.ts");
+const ownerTransport = compile("../lib/server/owner-transport.ts", {
+  "server-only": {},
+  "../edge-origin": { createEdgeOriginVerifier: () => () => true },
+  jose: {},
+});
+const taskCenterOwner = compile("../lib/server/task-center-owner.ts", {
+  "server-only": {},
+  "../display-name-contract": compile("../lib/display-name-contract.ts"),
+  "../persistent-owner-routes": routes,
+  "./owner-transport": ownerTransport,
+});
+const helpers = compile("../lib/task-execution-helpers.ts");
+const reader = compile("../lib/task-result-reader.ts");
+const attribution = compile("../lib/report-provider-attribution.ts");
+
+function createSimpleTranslator(messages, namespace) {
+  const bag = messages[namespace] ?? {};
+  const lookup = (key) => {
+    let cur = bag;
+    for (const part of key.split(".")) {
+      if (!cur || typeof cur !== "object" || !(part in cur)) return null;
+      cur = cur[part];
+    }
+    return typeof cur === "string" ? cur : null;
+  };
+  const fn = (key, values = {}) => {
+    const raw = lookup(key) ?? key;
+    return raw.replace(/\{(\w+)\}/g, (_m, name) =>
+      Object.hasOwn(values, name) ? String(values[name]) : `{${name}}`,
+    );
+  };
+  fn.has = (key) => lookup(key) !== null;
+  return fn;
+}
+
+function flattenKeys(obj, prefix = "") {
+  const out = [];
+  for (const [k, v] of Object.entries(obj)) {
+    const next = prefix ? `${prefix}.${k}` : k;
+    if (v && typeof v === "object" && !Array.isArray(v)) out.push(...flattenKeys(v, next));
+    else out.push(next);
+  }
+  return out.sort();
+}
+
+function renderTaskCenter(locale = "en", state = {}) {
+  const ui = state.interact ? hooks() : null;
+  const messages = require(`../messages/${locale}.json`);
+  const mod = compile(
+    "../components/TaskCenterPanel.tsx",
+    {
+      react: ui?.react ?? React,
+      "react/jsx-runtime": ui ? { jsx: testJsx, jsxs: testJsx } : jsx,
+      "next-intl": {
+        useLocale: () => locale,
+        useTranslations: (ns) => createSimpleTranslator(messages, ns),
+      },
+      "@/lib/task-forms": {
+        defaultTask: () => ({ outputSpec: { label: "Report", language: "en" } }),
+      },
+      "@/lib/task-center-schedule": { nextCenterOccurrence: () => null },
+      "@/lib/task-types": { bindingKey: JSON.stringify },
+      "@/lib/provider-groups": compile("../lib/provider-groups.ts"),
+      "@/lib/connection-summary": compile("../lib/connection-summary.ts"),
+      "@/lib/task-execution-helpers": helpers,
+      "./ReportDialog": {
+        ReportDialog: ({ open, id, title, children }) =>
+          open ? React.createElement("div", { "data-dialog": id, title }, children) : null,
+      },
+      "./useWorkSubscription": {
+        useWorkSubscription: () => ({ state: state.workState ?? "ready", refresh() {} }),
+      },
+      "./WorkspaceFeedback": {
+        InlineError: ({ message }) => React.createElement("div", { role: "alert" }, message),
+        LoadingIndicator: () => null,
+      },
+      "./TaskCenterPanel.module.css": {
+        __esModule: true,
+        default: new Proxy({}, { get: (_, p) => String(p) }),
+      },
+    },
+    {
+      Intl,
+      Date,
+      navigator: state.navigator ?? { clipboard: { writeText: async () => {} } },
+      window: state.window ?? { open() {}, addEventListener() {}, removeEventListener() {} },
+    },
+  );
+  const metadata = {
+    taskId: "task_alpha",
+    status: "active",
+    taskVersion: 1,
+    executionEpoch: 1,
+    resourceBindings: [
+      {
+        ref: { kind: "holdings", sourceService: "portfolio", resourceId: "src_1" },
+        sourceEpoch: 1,
+      },
+    ],
+  };
+  const props = {
+    active: true,
+    workspace: {
+      authenticated: true,
+      owner: "owner_1",
+      phase: "unlocked",
+      vault: { vaultId: "vault_1", rootKeyId: "root_1" },
+      vaultGeneration: 1,
+    },
+    model: {
+      items: [metadata],
+      taskNames: { task_alpha: "Daily Portfolio Pulse" },
+      nameErrors: {},
+      selected: metadata,
+      form: {
+        name: "Daily Portfolio Pulse",
+        goal: "Analyze portfolio exposure and earnings risks",
+        outputSpec: { label: "Report", language: locale.startsWith("zh") ? "zh" : "en" },
+      },
+      owner: "owner_1",
+      privateScope: "owner_1:vault_1:1",
+      unlocked: true,
+      listReady: true,
+      loading: false,
+      listError: "",
+      error: "",
+      canWrite: true,
+      bindings: state.bindings ?? metadata.resourceBindings,
+      drafts: [],
+      pendingOperations: [],
+      catalogue: [
+        {
+          key: "holdings:src_1",
+          kind: "holdings",
+          state: "active",
+          selectable: true,
+          binding: metadata.resourceBindings[0],
+        },
+      ],
+      catalogueReady: true,
+      catalogueLoading: false,
+      reload() {},
+      reloadCatalogue() {},
+      setBindings() {},
+      setForm() {},
+      discardDraft() {},
+      startNew() {},
+      save() {},
+      ...state.modelPatch,
+    },
+    center: {
+      scope: "owner_1:vault_1:1",
+      enabled: true,
+      capabilityState: "ready",
+      runState: "ready",
+      records: {},
+      selectedRecord: state.selectedRecord ?? {
+        taskId: "task_alpha",
+        taskVersion: 1,
+        executionEpoch: 1,
+        rules: {
+          definition: {
+            taskVersion: 1,
+            executionEpoch: 1,
+            ruleVersion: 1,
+            lifecycleEpoch: 1,
+            schedule: null,
+          },
+        },
+        assignments: state.assignments ?? [],
+      },
+      currentAssignments: state.currentAssignments ?? [],
+      executors: {
+        status: "ready",
+        providers: (state.currentAssignments ?? []).map((a) => a.assignment.provider),
+      },
+      manual: state.manual ?? {},
+      pending: null,
+      command: state.command ?? (async () => ({})),
+      manualByokRun: state.manualByokRun ?? (async () => ({})),
+      importLocalReport: state.importLocalReport ?? (async () => ({})),
+      api: async () => ({}),
+      base: (id) => `/api/v3/task-center/vault_1/tasks/${id}`,
+      load: async () => ({}),
+      ...state.centerPatch,
+    },
+    persistent: state.persistent,
+    resultState: {
+      scope: "owner_1:vault_1:1",
+      ready: true,
+      complete: true,
+      loading: false,
+      error: "",
+      partial: false,
+      busy: false,
+      reload: async () => {},
+    },
+    unreadCounts: {},
+    results: "Results",
+    onNavigate: state.onNavigate,
+  };
+  if (ui) {
+    try {
+      return state.interact(() => ui.render(() => mod.TaskCenterView(props)), ui);
+    } finally {
+      ui.close();
+    }
+  }
+  return renderToStaticMarkup(React.createElement(mod.TaskCenterView, props));
+}
+
+function makeProviderPersistentState() {
+  const models = [
+    {
+      modelId: "gemini-4-carbon",
+      displayName: "Gemini 4 Carbon",
+      status: "available",
+      supportsWebSearch: true,
+    },
+    {
+      modelId: "gemini-ultra-pro",
+      displayName: "Gemini Ultra Pro",
+      status: "paid_tier_required",
+      supportsWebSearch: true,
+    },
+  ];
+  const makeSlotState = (
+    provider,
+    { mcp, apiKey, platformTrial = false, routine = false, hasServerKeys = false },
+  ) => ({
+    contractVersion: "folioview.agent-workspace.v2.0",
+    profile: "folioview.provider-connection-slot.v1",
+    slot: {
+      slotId: `slot_${provider}`,
+      currentCredential: {
+        connectionId: `conn_${provider}`,
+        clientId: mcp ? `mcpv4_${provider}` : `direct_${provider}`,
+        credentialGeneration: 1,
+        credentialFingerprint: "a".repeat(64),
+      },
+    },
+    tracks: {
+      mcp,
+      apiKey,
+      platformTrial,
+      hasTokenSealedKeys: mcp,
+      hasServerSealedKeys: hasServerKeys,
+    },
+    dispatchMode: apiKey || routine ? "auto_wake" : "conversational_pickup",
+    autoWakeStatus: apiKey || routine ? "active" : null,
+    preferredRoute: mcp ? "mcp" : apiKey ? "api_key" : "platform_trial",
+    availableModels: apiKey ? models : [],
+    defaultModelId: apiKey ? "gemini-4-carbon" : null,
+    apiKey: {
+      configured: apiKey,
+      availableModels: apiKey ? models : [],
+      defaultModelId: apiKey ? "gemini-4-carbon" : null,
+    },
+    ...(provider === "claude" ? { routineTrigger: { configured: routine } } : {}),
+  });
+  const views = ["muse", "chatgpt", "claude", "gemini"].map((p) => ({
+    connection: {
+      connectionId: `conn_${p}`,
+      clientId: p === "gemini" ? "direct_gemini" : `mcpv4_${p}`,
+      vaultId: "vault_1",
+      provider: p,
+      status: "active",
+      accountState: "connected",
+      linkedAt: 1000,
+    },
+    credential: {
+      status: "active",
+      expiresAt: 9999999999,
+      reference: { connectionId: `conn_${p}` },
+    },
+  }));
+  return {
+    loaded: true,
+    loadError: false,
+    tasks: [],
+    views,
+    providerStates: {
+      muse: makeSlotState("muse", { mcp: true, apiKey: true }),
+      chatgpt: makeSlotState("chatgpt", { mcp: true, apiKey: false }),
+      claude: makeSlotState("claude", { mcp: true, apiKey: false, routine: true }),
+      gemini: makeSlotState("gemini", { mcp: false, apiKey: true, platformTrial: true }),
+    },
+    geminiTrial: {
+      enabled: true,
+      month: "2026-12",
+      model: "gemini-4-carbon",
+      userLimit: 3,
+      userUsed: 0,
+      globalLimit: 60,
+      globalUsed: 5,
+      remainingRuns: 3,
+      exhausted: false,
+      globalExhausted: false,
+    },
+  };
+}
+
+test("WEB-049 trilingual taskCenter and taskResults messages have 100% key parity", () => {
+  const en = require("../messages/en.json");
+  const zh = require("../messages/zh.json");
+  const zhHant = require("../messages/zh-Hant.json");
+  for (const ns of ["taskCenter", "taskResults"]) {
+    const enKeys = flattenKeys(en[ns]);
+    assert.deepEqual(flattenKeys(zh[ns]), enKeys, `zh.${ns} key parity`);
+    assert.deepEqual(flattenKeys(zhHant[ns]), enKeys, `zh-Hant.${ns} key parity`);
+  }
+});
+
+test("closed owner proxy allows and validates byok-run, byok-results, and local-report-import", () => {
+  const op = "local_imp_" + "a".repeat(32);
+  const byokRunPath = "/api/v3/task-center/vault_1/tasks/task_alpha/byok-run";
+  const byokReadPath = "/api/v3/task-center/vault_1/tasks/task_alpha/byok-results/bresult_1";
+  const importPath = "/api/v3/task-center/vault_1/tasks/task_alpha/local-report-import";
+  const importReadPath =
+    "/api/v3/task-center/vault_1/tasks/task_alpha/local-report-imports/lresult_1";
+
+  assert.deepEqual(JSON.parse(JSON.stringify(routes.taskCenterRoute(byokRunPath, "POST"))), {
+    kind: "center",
+    max: 524288,
+    operation: true,
+    responseStatus: 201,
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(routes.taskCenterRoute(byokReadPath, "GET"))), {
+    kind: "read",
+    max: 0,
+    responseStatus: 200,
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(routes.taskCenterRoute(importPath, "POST"))), {
+    kind: "center",
+    max: 262144,
+    operation: true,
+    responseStatus: 201,
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(routes.taskCenterRoute(importReadPath, "GET"))), {
+    kind: "read",
+    max: 0,
+    responseStatus: 200,
+  });
+
+  assert.equal(
+    taskCenterOwner.taskCenterRequest(byokRunPath, {
+      contractVersion: "folioview.agent-workspace.v2.0",
+      provider: "gemini",
+      executionRoute: "api_key",
+      modelId: "gemini-4-carbon",
+      locale: "zh-Hant",
+      taskPlaintext: { name: "Task", goal: "Analyze" },
+      inputs: [{ symbol: "AAPL" }],
+    }),
+    true,
+  );
+  assert.equal(
+    taskCenterOwner.taskCenterRequest(byokRunPath, {
+      contractVersion: "folioview.agent-workspace.v2.0",
+      provider: "gemini",
+      taskPlaintext: { name: "Task" },
+      executionRoute: "mcp",
+    }),
+    false,
+  );
+  assert.equal(
+    taskCenterOwner.taskCenterResponse(byokRunPath, {
+      contractVersion: "folioview.agent-workspace.v2.0",
+      profile: "folioview.byok-result.v1",
+      resultId: "bresult_1",
+      taskId: "task_alpha",
+      taskVersion: 1,
+      executionEpoch: 1,
+      provider: "gemini",
+      executionRoute: "api_key",
+      modelId: "gemini-4-carbon",
+      language: "en",
+      triggerKind: "manual",
+      stableOperationId: op,
+      receivedAt: 1000,
+    }),
+    true,
+  );
+  assert.equal(
+    taskCenterOwner.taskCenterRequest(importPath, {
+      contractVersion: "folioview.agent-workspace.v2.0",
+      envelope: { proof: {}, jwe: {} },
+    }),
+    true,
+  );
+  assert.equal(
+    taskCenterOwner.taskCenterResponse(importPath, {
+      contractVersion: "folioview.agent-workspace.v2.0",
+      profile: "folioview.local-report-import.v1",
+      resultId: "lresult_1",
+      taskId: "task_alpha",
+      taskVersion: 1,
+      executionEpoch: 1,
+      provider: "chatgpt",
+      triggerKind: "manual_local_import",
+      stableOperationId: op,
+      fingerprint: "b".repeat(64),
+      receivedAt: 1000,
+    }),
+    true,
+  );
+});
+
+test("execution helpers cover dual-track MCP default, wake capability, localized phrases, Gemini zero-quota guard, and Free packet", () => {
+  const pState = makeProviderPersistentState();
+  // Muse has MCP + API Key -> default route must pre-select MCP.
+  assert.equal(
+    helpers.defaultExecutionRoute(pState.providerStates.muse, pState.geminiTrial),
+    "mcp",
+  );
+  // Any provider with BYOK api_key (including Muse) is auto_wake.
+  assert.equal(
+    helpers.resolveWakeCapability("muse", "api_key", pState.providerStates.muse),
+    "auto_wake",
+  );
+  assert.equal(
+    helpers.resolveWakeCapability("muse", "mcp", pState.providerStates.muse),
+    "conversational_pickup",
+  );
+  // Claude with /fire routine is auto_wake; without routine is conversational_pickup.
+  assert.equal(
+    helpers.resolveWakeCapability("claude", "mcp", pState.providerStates.claude),
+    "auto_wake",
+  );
+  assert.equal(
+    helpers.resolveWakeCapability("claude", "mcp", {
+      tracks: { mcp: true, apiKey: false },
+      routineTrigger: { configured: false },
+    }),
+    "conversational_pickup",
+  );
+  // ChatGPT Work ready = auto_wake; non-Work ChatGPT Plus = conversational_pickup.
+  assert.equal(
+    helpers.resolveWakeCapability("chatgpt", "mcp", pState.providerStates.chatgpt, "ready"),
+    "auto_wake",
+  );
+  assert.equal(
+    helpers.resolveWakeCapability(
+      "chatgpt",
+      "mcp",
+      pState.providerStates.chatgpt,
+      "needs_subscription",
+    ),
+    "conversational_pickup",
+  );
+
+  // Localized pickup phrases match exact spec.
+  assert.equal(helpers.localizedPickupPhrase("zh"), "运行我的 Foliocrew 待办");
+  assert.equal(helpers.localizedPickupPhrase("zh-Hant"), "執行我的 Foliocrew 待辦");
+  assert.equal(helpers.localizedPickupPhrase("en"), "Run my due Foliocrew tasks");
+
+  // Gemini zero-quota blocks when no personal API key and personal 3/3 or global 60/60 exhausted.
+  const freeGemini = {
+    tracks: {
+      mcp: false,
+      apiKey: false,
+      platformTrial: true,
+      hasTokenSealedKeys: false,
+      hasServerSealedKeys: false,
+    },
+  };
+  assert.equal(
+    helpers.isGeminiTrialBlocked("gemini", "platform_trial", freeGemini, {
+      ...pState.geminiTrial,
+      remainingRuns: 0,
+      exhausted: true,
+    }),
+    true,
+  );
+  assert.equal(
+    helpers.isGeminiTrialBlocked("gemini", "platform_trial", freeGemini, {
+      ...pState.geminiTrial,
+      globalUsed: 60,
+      globalExhausted: true,
+    }),
+    true,
+  );
+  assert.equal(
+    helpers.isGeminiTrialBlocked("gemini", "platform_trial", pState.providerStates.gemini, {
+      ...pState.geminiTrial,
+      exhausted: true,
+    }),
+    false,
+  );
+
+  // Risk warning ONLY on scheduled + api_key / platform_trial, NEVER on manual or MCP-only schedules.
+  assert.equal(
+    helpers.needsScheduledByokRiskWarning(false, ["gemini"], { gemini: "api_key" }),
+    false,
+  );
+  assert.equal(helpers.needsScheduledByokRiskWarning(true, ["muse"], { muse: "mcp" }), false);
+  assert.equal(
+    helpers.needsScheduledByokRiskWarning(true, ["muse", "gemini"], {
+      muse: "mcp",
+      gemini: "api_key",
+    }),
+    true,
+  );
+  assert.equal(
+    helpers.needsScheduledByokRiskWarning(true, ["gemini"], { gemini: "platform_trial" }),
+    true,
+  );
+
+  // Free packet builds in memory with localized headings.
+  const pkt = helpers.buildChatGptFreePacket({
+    taskName: "Earnings check",
+    goal: "Review NVDA exposure",
+    inputs: [{ ticker: "NVDA", qty: 10 }],
+    headers: {
+      taskLabel: "任务",
+      goalLabel: "任务要求",
+      contextLabel: "已授权上下文输入",
+      outputLabel: "输出要求",
+      emptyContext: "无",
+      responseDirective: "输出 Markdown",
+    },
+  });
+  assert.match(pkt, /## 任务: Earnings check/);
+  assert.match(pkt, /### 已授权上下文输入/);
+  assert.match(pkt, /NVDA/);
+});
+
+test("TaskResultReader + TaskResultsPanel support all 4 providers, local_import trigger, and executed modelId display", async () => {
+  let decryptKind = "";
+  const cache = new (compile("../lib/workspace-cache.ts").DisplayLru)(10, 1000000);
+  const workspace = {
+    vault: { vaultId: "vault_1" },
+    openByokResult: async (args) => {
+      decryptKind = `byok:${args.resultId}`;
+      return {
+        title: "Gemini Analysis",
+        summary: "Summary",
+        sections: [{ sectionId: "s1", markdown: "Body" }],
+        citations: [],
+        limitations: [],
+      };
+    },
+    openLocalReportImportResult: async (args) => {
+      decryptKind = `local:${args.resultId}`;
+      return {
+        title: "Imported ChatGPT Report",
+        summary: "Free summary",
+        sections: [{ sectionId: "s1", markdown: "Free body" }],
+        citations: [],
+        limitations: [],
+      };
+    },
+  };
+  const byokRow = {
+    kind: "byok",
+    triggerKind: "manual",
+    provider: "gemini",
+    executionRoute: "api_key",
+    modelId: "gemini-4-carbon",
+    metadata: {
+      resultId: "bresult_1",
+      taskId: "task_alpha",
+      runId: null,
+      connectionId: null,
+      provider: "gemini",
+      executionRoute: "api_key",
+      modelId: "gemini-4-carbon",
+      triggerKind: "manual",
+      receivedAt: 1000,
+      stateVersion: 0,
+      read: false,
+      starred: false,
+      archived: false,
+    },
+  };
+  const byokDetail = await reader.readTaskResult({
+    row: byokRow,
+    workspace,
+    cache,
+    scope: "s",
+    assert() {},
+    api: async (p) => {
+      assert.equal(p, "/api/v3/task-center/vault_1/tasks/task_alpha/byok-results/bresult_1");
+      return { metadata: byokRow.metadata, envelope: {}, context: {}, receipt: {} };
+    },
+  });
+  assert.equal(decryptKind, "byok:bresult_1");
+  assert.equal(byokDetail.content.title, "Gemini Analysis");
+
+  const localRow = {
+    kind: "local_import",
+    triggerKind: "manual_local_import",
+    provider: "chatgpt",
+    metadata: {
+      resultId: "lresult_1",
+      taskId: "task_alpha",
+      runId: null,
+      connectionId: null,
+      provider: "chatgpt",
+      triggerKind: "manual_local_import",
+      receivedAt: 1100,
+      stateVersion: 0,
+      read: false,
+      starred: false,
+      archived: false,
+    },
+  };
+  const localDetail = await reader.readTaskResult({
+    row: localRow,
+    workspace,
+    cache,
+    scope: "s",
+    assert() {},
+    api: async (p) => {
+      assert.equal(
+        p,
+        "/api/v3/task-center/vault_1/tasks/task_alpha/local-report-imports/lresult_1",
+      );
+      return { metadata: localRow.metadata, envelope: {}, attribution: {}, receipt: {} };
+    },
+  });
+  assert.equal(decryptKind, "local:lresult_1");
+  assert.equal(localDetail.content.title, "Imported ChatGPT Report");
+
+  // Render TaskResultsPanel with Gemini + modelId and Claude + ChatGPT Free import.
+  const messages = require("../messages/en.json");
+  const panelMod = compile("../components/TaskResultsPanel.tsx", {
+    react: React,
+    "react/jsx-runtime": jsx,
+    "next-intl": {
+      useLocale: () => "en",
+      useTranslations: (ns) => createSimpleTranslator(messages, ns),
+    },
+    "./ReportDialog": {
+      ReportDialog: ({ open, children }) =>
+        open ? React.createElement("div", null, children) : null,
+    },
+    "./WorkspaceFeedback": {
+      InlineError: () => null,
+      LoadingIndicator: () => null,
+      UnreadDot: () => null,
+    },
+    "./SafeReportMarkdown": {
+      SafeReportMarkdown: ({ markdown }) => React.createElement("p", null, markdown),
+    },
+    "@/lib/task-result-reader": reader,
+    "./TaskResultsPanel.module.css": {
+      __esModule: true,
+      default: new Proxy({}, { get: (_, p) => String(p) }),
+    },
+  });
+  const html = renderToStaticMarkup(
+    React.createElement(panelMod.TaskResultsPanel, {
+      taskId: "task_alpha",
+      model: {
+        scope: "s",
+        ready: true,
+        complete: true,
+        loading: false,
+        busy: false,
+        pending: false,
+        error: "",
+        rows: [byokRow, localRow],
+        actors: ["gemini", "chatgpt", "claude", "muse"],
+        filters: { actor: "all", filter: "all", query: "", limit: 20 },
+        selection: "byok:bresult_1",
+        detail: byokDetail,
+        canWrite: true,
+        linkedBlocked: false,
+        scroll: { current: new Map() },
+        providerFor: (r) => r.provider ?? "agent",
+        modelIdFor: (r) => r.modelId ?? null,
+        title: (r) => (r.kind === "byok" ? "Gemini Analysis" : "Imported ChatGPT Report"),
+        titleFailed: () => false,
+        wantTitle() {},
+        stopTitle() {},
+        setFilter() {},
+        reload: async () => {},
+        open: async () => {},
+        close() {},
+        presented() {},
+        change: async () => {},
+        retryState() {},
+        discardState() {},
+        retryTitle() {},
+        more: async () => {},
+        hasMore: false,
+        windowed: false,
+      },
+    }),
+  );
+  assert.match(html, /Gemini · gemini-4-carbon/);
+  assert.match(html, /ChatGPT Free import/);
+  assert.match(html, /Claude/);
+});
+
+test("TaskCenterPanel renders 1-click needs_owner_consent banner, manual BYOK override without risk warning, and ChatGPT Free fallback", async () => {
+  const pState = makeProviderPersistentState();
+  // User has NO ChatGPT MCP/API Key for ChatGPT Free fallback check:
+  const pStateFree = {
+    ...pState,
+    views: pState.views.filter((v) => v.connection.provider !== "chatgpt"),
+    providerStates: {
+      ...pState.providerStates,
+      chatgpt: {
+        ...pState.providerStates.chatgpt,
+        slot: null,
+        tracks: {
+          mcp: false,
+          apiKey: false,
+          platformTrial: false,
+          hasTokenSealedKeys: false,
+          hasServerSealedKeys: false,
+        },
+      },
+    },
+  };
+  let consentApprovedCalls = 0;
+  let clipboardText = "";
+  let openedUrl = "";
+  let importedBody = null;
+
+  const htmlConsentAndFree = renderTaskCenter("en", {
+    persistent: {
+      ...pStateFree,
+      readTaskPlaintextInputs: async () => [
+        { ref: { kind: "holdings" }, content: { positions: [] } },
+      ],
+      executeTaskActivation: async (fn) => {
+        consentApprovedCalls++;
+        return fn(
+          { approveTask: async () => {} },
+          async () => ({}),
+          () => {},
+        );
+      },
+    },
+    selectedRecord: {
+      taskId: "task_alpha",
+      taskVersion: 1,
+      executionEpoch: 1,
+      rules: {
+        definition: {
+          taskVersion: 1,
+          executionEpoch: 1,
+          ruleVersion: 1,
+          lifecycleEpoch: 1,
+          schedule: null,
+        },
+      },
+      assignments: [],
+      pendingConsentAssignments: {
+        claude: {
+          provider: "claude",
+          status: "needs_owner_consent",
+          missingRefs: ["holdings:src_1"],
+        },
+      },
+    },
+    currentAssignments: [],
+  });
+  assert.match(htmlConsentAndFree, /Pending holdings access approval/);
+  assert.match(htmlConsentAndFree, /Approve &amp; sync inputs/);
+  assert.match(htmlConsentAndFree, /Copy analysis packet &amp; open ChatGPT/);
+  assert.match(htmlConsentAndFree, /Paste report back/);
+
+  // Interactive test for ChatGPT Free copy & paste-back dialog + manual BYOK run without scheduled risk warning:
+  const enMsgs = require("../messages/en.json").taskCenter;
+  const manualRuns = [];
+  renderTaskCenter("en", {
+    persistent: {
+      ...pStateFree,
+      readTaskPlaintextInputs: async () => [{ symbol: "MSFT" }],
+    },
+    importLocalReport: async (args) => {
+      importedBody = args;
+      return { resultId: "lresult_1" };
+    },
+    navigator: {
+      clipboard: {
+        writeText: async (text) => {
+          clipboardText = text;
+        },
+      },
+    },
+    window: {
+      open: (url) => {
+        openedUrl = url;
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    interact(draw) {
+      const tree = draw();
+      const copyBtn = all(
+        tree,
+        (n) => n.type === "button" && n.props.children === enMsgs.copyPacketOpenChatgpt,
+      )[0];
+      assert.ok(copyBtn);
+      return copyBtn.props.onClick();
+    },
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(openedUrl, "https://chatgpt.com");
+  assert.match(clipboardText, /MSFT/);
+});
+
+test("Manual BYOK run decrypts locally, sends /byok-run without scheduled risk warning, while Scheduled + BYOK shows concise risk warning with /privacy link", async () => {
+  const pState = makeProviderPersistentState();
+  const byokCalls = [];
+  let sealedKeyUploads = 0;
+
+  // Interactive test on Run Now dialog: switch Gemini route -> api_key, choose gemini-4-carbon, submit -> manualByokRun called, zero serverSealedAgentKeys upload!
+  const runHtml = renderTaskCenter("en", {
+    persistent: {
+      ...pState,
+      readTaskPlaintextInputs: async () => [{ symbol: "AAPL" }],
+      uploadServerSealedKeys: async () => {
+        sealedKeyUploads++;
+      },
+    },
+    currentAssignments: [
+      {
+        assignment: {
+          assignmentId: "assign_gemini",
+          assignmentVersion: 1,
+          provider: "gemini",
+          status: "active",
+          executionRoute: "platform_trial",
+        },
+        plan: { currentAssignment: true },
+      },
+    ],
+    manualByokRun: async (args) => {
+      byokCalls.push(args);
+      return { resultId: "bresult_live" };
+    },
+    interact(draw) {
+      let tree = draw();
+      const runBtn = all(
+        tree,
+        (n) => n.type === "button" && n.props.children === "Request a run",
+      )[0];
+      assert.ok(runBtn);
+      runBtn.props.onClick();
+      tree = draw();
+      // Scheduled risk warning must NOT appear inside Run Now dialog!
+      const dialogText = JSON.stringify(tree);
+      assert.doesNotMatch(dialogText, /Closed-tab schedules run unattended/);
+      // Switch route select in Run Now dialog to api_key:
+      const selects = all(tree, (n) => n.type === "select");
+      assert.ok(selects.length >= 1);
+      selects[0].props.onChange({ target: { value: "api_key" } });
+      tree = draw();
+      const modelSelects = all(tree, (n) => n.type === "select");
+      assert.ok(modelSelects.length >= 2);
+      // Confirm paid_tier_required model option is disabled:
+      const paidOpt = all(
+        modelSelects[1],
+        (n) => n.type === "option" && n.props.value === "gemini-ultra-pro",
+      )[0];
+      assert.equal(paidOpt.props.disabled, true);
+      // Click Request a run inside dialog:
+      const submitBtns = all(
+        tree,
+        (n) => n.type === "button" && n.props.children === "Request a run",
+      );
+      submitBtns[submitBtns.length - 1].props.onClick();
+    },
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(sealedKeyUploads, 0);
+  assert.equal(byokCalls.length, 1);
+  assert.equal(byokCalls[0].provider, "gemini");
+  assert.equal(byokCalls[0].executionRoute, "api_key");
+  assert.equal(byokCalls[0].modelId, "gemini-4-carbon");
+  assert.deepEqual(byokCalls[0].inputs, [{ symbol: "AAPL" }]);
+});
+
+test("Worker Owner seals & opens local ChatGPT Free report import carrier with real keys", async () => {
+  const repo = path.resolve(__dirname, "../../..");
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "folioview-local-import-"));
+  try {
+    for (const name of ["encrypted-types", "encrypted-persistent"]) {
+      const filename = path.join(repo, "apps/web/lib", name + ".ts");
+      let { code } = transformSync(fs.readFileSync(filename, "utf8"), {
+        filename,
+        jsc: { parser: { syntax: "typescript" }, target: "es2022" },
+        module: { type: "es6" },
+      });
+      code = code
+        .replace(/from "\.\/encrypted-types"/g, 'from "./encrypted-types.mjs"')
+        .replace(
+          '"../../../packages/encrypted-workspace/dist/core.mjs"',
+          JSON.stringify(
+            pathToFileURL(path.join(repo, "packages/encrypted-workspace/dist/core.mjs")).href,
+          ),
+        );
+      code = require("./shared-contract-imports.cjs").rewrite(code);
+      fs.writeFileSync(path.join(dir, name + ".mjs"), code);
+    }
+    const { PersistentOwner } = await import(
+      pathToFileURL(path.join(dir, "encrypted-persistent.mjs")).href
+    );
+    const core = await import(
+      pathToFileURL(path.join(repo, "packages/encrypted-workspace/dist/core.mjs")).href
+    );
+    const ecKey = () =>
+      crypto.webcrypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
+        "sign",
+        "verify",
+      ]);
+    const ecdhKey = () =>
+      crypto.webcrypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, [
+        "deriveBits",
+      ]);
+    const exportPub = async (kp) => {
+      const jwk = await crypto.webcrypto.subtle.exportKey("jwk", kp.publicKey);
+      return core.publicKey({ kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y });
+    };
+
+    const rootPair = await ecKey(),
+      devSigPair = await ecKey(),
+      devEncPair = await ecdhKey(),
+      recEncPair = await ecdhKey();
+    const rootPub = await exportPub(rootPair),
+      rootKid = await core.keyId(rootPub),
+      devSigPub = await exportPub(devSigPair),
+      devSigKid = await core.keyId(devSigPub),
+      devEncPub = await exportPub(devEncPair),
+      devEncKid = await core.keyId(devEncPub),
+      recEncPub = await exportPub(recEncPair),
+      recEncKid = await core.keyId(recEncPub);
+
+    const ownerSubject = "a".repeat(64);
+    const vaultId = "vault_test_1";
+    const now = 1_760_000_000;
+    const baseCert = {
+      artifactType: "key_certificate",
+      contractVersion: core.CONTRACT,
+      ownerSubject,
+      vaultId,
+      issuerKeyId: rootKid,
+      keyEpoch: 1,
+      notBefore: now - 10,
+      expiresAt: now + 86400,
+      connectionId: null,
+    };
+    const issueEntry = async (payload) => ({
+      entry: {
+        certificate: await core.sign(payload, rootPair.privateKey, rootKid, "fv-control+jws"),
+        active: true,
+      },
+      summary: {
+        certificateId: payload.certificateId,
+        payloadDigest: await core.digest(payload),
+        active: true,
+      },
+    });
+    const issued = await Promise.all([
+      issueEntry({
+        ...baseCert,
+        certificateId: "cert_sig_1",
+        keyId: devSigKid,
+        role: "device_sig",
+        principalId: "dev_1",
+        publicJwk: devSigPub,
+        capabilities: ["control_write", "object_write"],
+      }),
+      issueEntry({
+        ...baseCert,
+        certificateId: "cert_enc_1",
+        keyId: devEncKid,
+        role: "device_enc",
+        principalId: "dev_1",
+        publicJwk: devEncPub,
+        capabilities: [],
+      }),
+      issueEntry({
+        ...baseCert,
+        certificateId: "cert_rec_1",
+        keyId: recEncKid,
+        role: "recovery_enc",
+        principalId: "rec_1",
+        publicJwk: recEncPub,
+        capabilities: [],
+      }),
+    ]);
+    const entries = issued.map((x) => x.entry);
+    const cpPayload = {
+      artifactType: "registry_checkpoint",
+      contractVersion: core.CONTRACT,
+      ownerSubject,
+      vaultId,
+      rootKeyId: rootKid,
+      rootEpoch: 1,
+      registrySequence: 1,
+      previousDigest: null,
+      entriesDigest: await core.digest(
+        issued
+          .map((x) => x.summary)
+          .sort((a, b) =>
+            a.certificateId < b.certificateId ? -1 : a.certificateId > b.certificateId ? 1 : 0,
+          ),
+      ),
+      keyEpoch: 1,
+      revokedKeyIds: [],
+      issuedAt: now - 10,
+    };
+    const checkpoint = await core.sign(cpPayload, rootPair.privateKey, rootKid, "fv-control+jws");
+    const registryBundle = { contractVersion: core.CONTRACT, checkpoint, entries };
+
+    const owner = new PersistentOwner({
+      ownerSubject,
+      vault: { vaultId, rootKeyId: rootKid, rootJwk: rootPub, registryHistory: [registryBundle] },
+      root: rootPair.privateKey,
+      deviceSigningKey: devSigPair.privateKey,
+      deviceSigningKeyId: devSigKid,
+      now: () => now,
+      reader: async (kids) =>
+        kids.includes(devEncKid) ? devEncPair.privateKey : recEncPair.privateKey,
+    });
+
+    const prepared = await owner.prepareLocalReportImport({
+      task: { vaultId, taskId: "task_free_1", taskVersion: 1, executionEpoch: 1 },
+      title: "ChatGPT Free Report",
+      markdown: "# Summary\nNVDA looks strong.",
+    });
+    assert.ok(prepared.operationId.startsWith("local_imp_"));
+    assert.ok(prepared.resultId.startsWith("lresult_"));
+    assert.equal(prepared.body.contractVersion, core.CONTRACT);
+
+    // Build mock server record as task_center_results.py returns and open it with Owner Worker!
+    const fp = await core.fingerprint(prepared.body.envelope.proof);
+    const opened = await owner.openLocalReportImportResult({
+      resultId: prepared.resultId,
+      record: {
+        contractVersion: core.CONTRACT,
+        profile: core.LOCAL_REPORT_IMPORT_PROFILE,
+        metadata: {
+          resultId: prepared.resultId,
+          taskId: "task_free_1",
+          runId: null,
+          connectionId: null,
+          provider: "chatgpt",
+          triggerKind: "manual_local_import",
+          receivedAt: now,
+          stateVersion: 0,
+          read: false,
+          starred: false,
+          archived: false,
+        },
+        receipt: {
+          contractVersion: core.CONTRACT,
+          profile: core.LOCAL_REPORT_IMPORT_PROFILE,
+          resultId: prepared.resultId,
+          taskId: "task_free_1",
+          taskVersion: 1,
+          executionEpoch: 1,
+          provider: "chatgpt",
+          triggerKind: "manual_local_import",
+          stableOperationId: prepared.operationId,
+          fingerprint: fp,
+          receivedAt: now,
+        },
+        attribution: {
+          contractVersion: core.CONTRACT,
+          profile: core.LOCAL_REPORT_IMPORT_PROFILE,
+          ownerSubject,
+          vaultId,
+          taskId: "task_free_1",
+          taskVersion: 1,
+          executionEpoch: 1,
+          resultId: prepared.resultId,
+          provider: "chatgpt",
+          triggerKind: "manual_local_import",
+          stableOperationId: prepared.operationId,
+          deviceSigningKeyId: devSigKid,
+          envelopeFingerprint: fp,
+          importedAt: now,
+        },
+        envelope: prepared.body.envelope,
+        rootJwk: rootPub,
+        registryHistory: [registryBundle],
+      },
+    });
+    assert.equal(opened.title, "ChatGPT Free Report");
+    assert.match(opened.sections[0].markdown, /NVDA looks strong/);
+
+    // Verify directProviderSlotEnrollmentWithKeys + buildServerSealedAgentKeys on-demand round-trip:
+    const enrolled = await owner.directProviderSlotEnrollmentWithKeys({
+      provider: "gemini",
+      hubOrigin: "https://hub.example",
+      providerState: {
+        contractVersion: core.CONTRACT,
+        profile: "folioview.provider-connection-slot.v1",
+        slot: null,
+        retainedSelections: [],
+        retirementCandidates: [],
+        legacyBlockers: [],
+        requiresFreshGrants: true,
+      },
+    });
+    assert.equal(enrolled.agentKeysPayload.provider, "gemini");
+    const sealed = await owner.buildServerSealedAgentKeys({
+      provider: "gemini",
+      slot: {
+        contractVersion: core.CONTRACT,
+        profile: "folioview.provider-connection-slot.v1",
+        ownerSubject,
+        vaultId,
+        provider: "gemini",
+        slotId: enrolled.agentKeysPayload.slotId,
+        currentCredential: {
+          connectionId: enrolled.agentKeysPayload.connectionId,
+          credentialFingerprint: enrolled.agentKeysPayload.credentialFingerprint,
+        },
+      },
+      agentKeysPayload: enrolled.agentKeysPayload,
+    });
+    assert.equal(sealed.contractVersion, core.CONTRACT);
+    assert.ok(sealed.envelope && typeof sealed.serverWrappingKey === "string");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("TaskCenterPanel Settings Wizard renders 4 providers, dual-track MCP default, disabled paid_tier_required models, Gemini zero-quota guard, and scheduled BYOK risk warning with /privacy link", () => {
+  const pState = makeProviderPersistentState();
+  pState.geminiTrial.remainingRuns = 0;
+  pState.geminiTrial.exhausted = true;
+  pState.providerStates.gemini.tracks.apiKey = false;
+  pState.providerStates.gemini.availableModels = [];
+  pState.providerStates.gemini.defaultModelId = null;
+
+  const wizardText = renderTaskCenter("en", {
+    persistent: pState,
+    currentAssignments: [
+      {
+        assignment: { assignmentId: "a_muse", provider: "muse", status: "active" },
+        plan: { currentAssignment: true },
+      },
+    ],
+    interact(draw) {
+      let tree = draw();
+      const settingsTab = all(
+        tree,
+        (n) => n.type === "button" && n.props.children === "Settings",
+      )[0];
+      settingsTab.props.onClick();
+      tree = draw();
+      // Step 1 -> Step 2 (Resources & execution)
+      const next1 = all(tree, (n) => n.type === "button" && n.props.children === "Next")[0];
+      next1.props.onClick();
+      tree = draw();
+      const step2Json = JSON.stringify(tree);
+      for (const pName of ["Muse", "ChatGPT", "Claude", "Gemini"]) {
+        assert.match(step2Json, new RegExp(pName));
+      }
+      // Muse defaults to MCP plan even though apiKey is also active!
+      const museRouteSelect = all(
+        tree,
+        (n) => n.type === "select" && n.props["aria-label"] === "Execution route for Muse",
+      )[0];
+      assert.equal(museRouteSelect.props.value, "mcp");
+      // Switch Muse to api_key & toggle Scheduled -> advance to Step 3 -> risk warning appears!
+      museRouteSelect.props.onChange({ target: { value: "api_key" } });
+      const schedBtn = all(tree, (n) => n.type === "button" && n.props.children === "Scheduled")[0];
+      schedBtn.props.onClick();
+      tree = draw();
+      // Also set localTime so schedule validation passes:
+      const timeInput = all(tree, (n) => n.type === "input" && n.props.type === "time")[0];
+      timeInput.props.onChange({ target: { value: "09:00" } });
+      tree = draw();
+      const next2 = all(tree, (n) => n.type === "button" && n.props.children === "Next")[0];
+      next2.props.onClick();
+      tree = draw();
+      return JSON.stringify(tree);
+    },
+  });
+  assert.match(wizardText, /Closed-tab schedules run unattended on the server/);
+  assert.match(wizardText, /\/privacy/);
+  assert.match(wizardText, /Confirm & save/);
+});

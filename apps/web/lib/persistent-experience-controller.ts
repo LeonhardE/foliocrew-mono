@@ -10,6 +10,7 @@ import type {
   AgentPreparationSource,
   ChannelFollowsAgentSync,
   HoldingsAgentSync,
+  ResourceBindingMetadata,
   TaskMetadata,
 } from "./encrypted-types";
 import {
@@ -1495,5 +1496,90 @@ export class PersistentExperienceController {
   async readGeminiTrialQuota() {
     const v = this.vault();
     return this.request(`/api/v3/provider-connections/${v.vaultId}/gemini/trial-quota`);
+  }
+  async readPlaintextInputs(bindings: ResourceBindingMetadata[]): Promise<Json[]> {
+    if (!bindings.length) return [];
+    const catalogue = await this.catalogue();
+    const items = catalogue.groups.flatMap((g) => g.items);
+    const results: Json[] = [];
+    for (const b of bindings) {
+      const item = items.find((i) => i.ref && sourceKey(i.ref) === sourceKey(b.ref));
+      if (
+        !item ||
+        item.sourceEpoch !== b.sourceEpoch ||
+        item.revision === null ||
+        !["active", "ready", "empty"].includes(item.state)
+      ) {
+        return fail("source_unavailable");
+      }
+      const source = await this.readPublicationSource(item, b.ref.kind === "watchlist");
+      this.assert();
+      if (!source) return fail("source_unavailable");
+      if (source.kind === "holdings") {
+        const opened = await this.workspace().openHoldingsSnapshot(source.snapshot, {
+          resourceRef: source.ref as any,
+          sourceEpoch: source.sourceEpoch,
+        });
+        this.assert();
+        results.push({
+          ref: source.ref,
+          sourceEpoch: source.sourceEpoch,
+          revision: source.revision,
+          content: opened,
+        });
+      } else {
+        results.push({
+          ref: source.ref,
+          sourceEpoch: source.sourceEpoch,
+          revision: source.revision,
+          fetchedAt: source.fetchedAt,
+          data: {
+            kind: source.kind,
+            items: source.response?.items ?? [],
+          },
+        });
+      }
+    }
+    return results;
+  }
+  async uploadServerSealedKeys(provider: ProviderId, slot?: Json, allowReenroll = false) {
+    const v = this.vault();
+    const currentSlot =
+      slot ?? (await this.request(`/api/v3/provider-connections/${v.vaultId}/${provider}`)).slot;
+    if (!currentSlot?.currentCredential) fail("connection_unavailable");
+    let packet: Json;
+    try {
+      packet = await this.workspace().prepareServerSealedAgentKeys({
+        provider,
+        slot: currentSlot,
+      });
+    } catch (error) {
+      const code = (error as { code?: string })?.code ?? (error as Error)?.message;
+      if (!allowReenroll || code !== "agent_keys_unavailable") throw error;
+      await this.directEnrollProvider(provider);
+      const fresh = await this.request(`/api/v3/provider-connections/${v.vaultId}/${provider}`);
+      if (!fresh.slot?.currentCredential) fail("connection_unavailable");
+      packet = await this.workspace().prepareServerSealedAgentKeys({
+        provider,
+        slot: fresh.slot,
+      });
+    }
+    this.assert();
+    return this.request(
+      `/api/v3/provider-connections/${v.vaultId}/${provider}/server-sealed-keys`,
+      {
+        method: "PUT",
+        json: packet,
+      },
+    );
+  }
+  async deleteServerSealedKeys(provider: ProviderId) {
+    const v = this.vault();
+    return this.request(
+      `/api/v3/provider-connections/${v.vaultId}/${provider}/server-sealed-keys`,
+      {
+        method: "DELETE",
+      },
+    );
   }
 }
