@@ -62,13 +62,13 @@ variable "gemini_trial_model" {
 }
 
 variable "vertex_ai_location" {
-  description = "Regional Vertex AI endpoint location used only when the bounded Gemini starter trial runs."
+  description = "Vertex AI endpoint location used only when the bounded Gemini starter trial runs."
   type        = string
   default     = "northamerica-northeast1"
   nullable    = false
   validation {
-    condition     = can(regex("^[a-z]+(-[a-z0-9]+)+[0-9]$", var.vertex_ai_location))
-    error_message = "Use a canonical lowercase Google Cloud region for Vertex AI requests."
+    condition     = var.vertex_ai_location == "global" || can(regex("^[a-z]+(-[a-z0-9]+)+[0-9]$", var.vertex_ai_location))
+    error_message = "Use \"global\" or a canonical lowercase Google Cloud region for Vertex AI requests."
   }
 }
 
