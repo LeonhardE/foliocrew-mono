@@ -23,6 +23,15 @@ const nextConfig: NextConfig = {
   async rewrites() {
     return [{ source: "/favicon.ico", destination: "/icon.svg" }];
   },
+  async redirects() {
+    return [
+      {
+        source: "/privacy",
+        destination: "https://foliocrew.app/privacy/",
+        permanent: false,
+      },
+    ];
+  },
   async headers() {
     return [
       {
