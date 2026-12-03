@@ -144,6 +144,11 @@ class NativeMCPTests(unittest.IsolatedAsyncioTestCase):
                 "client.sha256",
                 "Never auto-update silently",
                 "requires no reauthorization",
+                "2 hours",
+                "Call the local client input operation",
+                "do not skip input",
+                "never submit a receipt-only",
+                "regardless of fetch age",
             ):
                 self.assertIn(snippet, result.structured_content["hostInstructions"])
             self.assertEqual(result.structured_content["provider"], "muse")
