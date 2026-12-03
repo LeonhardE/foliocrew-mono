@@ -1547,7 +1547,7 @@
     "museConnectionPrompt": "请帮我添加 Foliocrew 连接。连接地址：\n{address}\n请打开 Foliocrew 账号确认页面。我确认回来后，请沿用这条连接继续设置，把最后的 Foliocrew 授权链接发给我，并在我授权后确认连接可用。",
     "museConnectionPromptWithClient": "请帮我添加 Foliocrew 连接。连接地址：\n{address}\n使用 OAuth，Client ID 填 {clientId}，Client Secret 留空。请打开 Foliocrew 账号确认页面。我确认回来后，请沿用这条连接继续设置，把最后的 Foliocrew 授权链接发给我，并在我授权后确认连接可用。",
     "chatgptConnectHelp": "在 ChatGPT 的插件页面点加号，添加名为 Foliocrew 的自定义 MCP 服务器。填写下方地址并选择 OAuth。首次设置时，请向 Foliocrew 管理员获取已登记的 ChatGPT Client ID。已有连接也可直接重新授权。 在 ChatGPT Work 首次确认任务订阅后，即可后台接收报告。",
-    "chatgptConnectionPrompt": "请帮我在 ChatGPT 连接 Foliocrew。使用 OAuth。连接地址：\n{address}\n如果我的工作区已有 Foliocrew，请引导我打开原来的连接并重新授权。如果是首次添加，请提示我联系 Foliocrew 管理员获取已登记的 ChatGPT 专用 Client ID。\n\n请使用我已连接的 Foliocrew 应用，订阅 foliocrew.task_due。收到事件后，使用本环境中的 Foliocrew 私有客户端，只处理事件指定的 taskId 和 triggerId。手动请求用 pendingManual 核对，再以该 requestId 调用 beginManual。定时运行用 dueAssigned 核对，再以该 baseTriggerId 调用 beginAssigned。读取本次已授权的最新资料，生成报告并写回原运行，核实 Foliocrew 保存回执。跳过重复事件。请确认订阅成功，如果私有客户端无法执行，请告诉我。",
+    "chatgptConnectionPrompt": "请帮我在 ChatGPT 连接 Foliocrew。使用 OAuth。连接地址：\n{address}\n如果我的工作区已有 Foliocrew，请引导我打开原来的连接并重新授权。如果是首次添加，请提示我联系 Foliocrew 管理员获取已登记的 ChatGPT 专用 Client ID。\n\n请使用我已连接的 Foliocrew 应用，订阅 foliocrew.task_due。收到事件后，使用本环境中的 Foliocrew 私有客户端，只处理事件指定的 taskId 和 triggerId。手动请求用 pendingManual 核对，再以该 requestId 调用 beginManual（启动后有 2 小时执行窗口）。定时运行用 dueAssigned 核对，再以该 baseTriggerId 调用 beginAssigned。随后必须对返回的每一份输入调用客户端的 input 操作（传入 runId 和 publicationId）解密读取最新的已授权资料，不要跳过 input。严格按任务目标完成真实分析与必要的外部检索，不要只提交回执占位文本。完成后通过 submit 将加密报告写回原运行并用 receipt 核对回执（聊天中不输出具体持仓明细）。跳过重复事件。请确认订阅成功，如果私有客户端无法执行，请告诉我。",
     "copied": "已复制",
     "close": "关闭",
     "notReady": "连接暂不可用。",
@@ -1600,7 +1600,7 @@
     },
     "workSetup": "设置后台报告",
     "workSubscriptionHelp": "在 ChatGPT Work 发送下面的指令并确认订阅。回到此页点「刷新」即可查看状态。",
-    "workSubscriptionPrompt": "请使用我已连接的 Foliocrew 应用，订阅 foliocrew.task_due。收到事件后，使用本环境中的 Foliocrew 私有客户端，只处理事件指定的 taskId 和 triggerId。手动请求用 pendingManual 核对，再以该 requestId 调用 beginManual。定时运行用 dueAssigned 核对，再以该 baseTriggerId 调用 beginAssigned。读取本次已授权的最新资料，生成报告并写回原运行，核实 Foliocrew 保存回执。跳过重复事件。请确认订阅成功，如果私有客户端无法执行，请告诉我。"
+    "workSubscriptionPrompt": "请使用我已连接的 Foliocrew 应用，订阅 foliocrew.task_due。收到事件后，使用本环境中的 Foliocrew 私有客户端，只处理事件指定的 taskId 和 triggerId。手动请求用 pendingManual 核对，再以该 requestId 调用 beginManual（启动后有 2 小时执行窗口）。定时运行用 dueAssigned 核对，再以该 baseTriggerId 调用 beginAssigned。随后必须对返回的每一份输入调用客户端的 input 操作（传入 runId 和 publicationId）解密读取最新的已授权资料，不要跳过 input。严格按任务目标完成真实分析与必要的外部检索，不要只提交回执占位文本。完成后通过 submit 将加密报告写回原运行并用 receipt 核对回执（聊天中不输出具体持仓明细）。跳过重复事件。请确认订阅成功，如果私有客户端无法执行，请告诉我。"
   },
   "taskCenter": {
     "retiredReportLink": "此旧报告已退役。",
@@ -1697,8 +1697,8 @@
     "museSetSchedule": "在任务设置中保存运行时间后，这里会显示定时指令。",
     "copyPrompt": "复制指令",
     "selectToCopy": "已选中指令，请使用设备的复制功能。",
-    "museManualPrompt": "请使用我已连接的 Foliocrew，执行任务 {task} 的手动请求 {request}。先用 agent_connection 核对连接和最新版客户端；如果本地客户端版本低于返回的已审阅版本，请从同一 Foliocrew 地址下载该版本并校验 SHA-256，复用现有凭证升级（无需重新授权）。再用 pendingManual 找到这次请求，并用 beginManual 启动它。读取本次任务要求和执行时最新的已授权资料，完成报告后提交到 Foliocrew 的这次运行，并核对回执。如果已经完成，返回原回执；如果请求已过期或权限有变，请告诉我。请把报告写回原任务，仅在聊天里回复无法交付报告。",
-    "museSchedulePrompt": "请使用我已连接的 Foliocrew，为任务 {task} 设置定时执行。已保存的时间为 {schedule}。先核对当前任务设置，在 Muse 中创建或更新这项任务的唯一定时计划，设置成功后用 reportPlanAssigned 确认。每次到点，用 dueAssigned 查找该任务本次应执行的记录，带上其 baseTriggerId 调用 beginAssigned，读取执行时最新的已授权资料。完成后将报告写回 Foliocrew 的这次运行并核对回执。已完成的时段跳过；任务暂停或权限撤销时停止。如果设置计划或交付报告需要我操作，请说明原因。",
+    "museManualPrompt": "请使用我已连接的 Foliocrew，执行任务 {task} 的手动请求 {request}。先用 agent_connection 核对连接和最新版客户端；如果本地客户端版本低于返回的已审阅版本，请从同一 Foliocrew 地址下载该版本并校验 SHA-256，复用现有凭证升级（无需重新授权）。再用 pendingManual 找到这次请求，并立即用 beginManual 启动它（启动后有 2 小时执行窗口）。随后必须对 beginManual 返回的每一份输入调用客户端的 input 操作（传入 runId 和 publicationId），在本地解密读取最新的已授权资料，不要跳过 input。严格按任务目标和输出要求完成真实分析与必要的外部检索（如当日新闻、已关注频道最新内容等），在既有章节内用 Markdown 小标题组织完整内容并附来源链接，不要仅提交“已收到/客户端核验”之类的回执占位文本。将完整报告通过 submit 加密写回 Foliocrew 的这次运行，并用 receipt 核对回执。聊天回复中只需说明完成状态和回执，不要输出具体持仓明细。如果已经完成，返回原回执；如果请求已过期或权限有变，请告诉我。仅在聊天里回复无法交付报告。",
+    "museSchedulePrompt": "请使用我已连接的 Foliocrew，为任务 {task} 设置定时执行。已保存的时间为 {schedule}。先核对当前任务设置，在 Muse 中创建或更新这项任务的唯一定时计划，设置成功后用 reportPlanAssigned 确认。每次到点，用 dueAssigned 查找该任务本次应执行的记录，带上其 baseTriggerId 调用 beginAssigned，并对返回的每一份输入调用客户端的 input 操作（传入 runId 和 publicationId）解密读取最新已授权资料，不要跳过 input。按任务目标完成真实分析与必要的外部检索，不要只提交回执占位文本。完成后通过 submit 将加密报告写回 Foliocrew 的这次运行并用 receipt 核对回执（聊天中不输出具体持仓明细）。已完成的时段跳过；任务暂停或权限撤销时停止。如果设置计划或交付报告需要我操作，请说明原因。",
     "planUnconfirmed": "已保存排程，等待 Agent 确认启用。",
     "agentReportedPlan": "Agent 已报告排程，自动运行仍待验证。",
     "schedulePreview": "排程预览：{date}",
