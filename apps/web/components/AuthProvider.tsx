@@ -224,6 +224,13 @@ function hubOwnerRule(path: string, method: PrivateMethod): EncryptedRule | null
         return { keys: ["contractVersion", "envelope"], optionalKeys: ["serverWrappingKey"] };
       if (pathname.endsWith("/claude/routine-trigger"))
         return { keys: ["contractVersion"], optionalKeys: ["curlCommand", "url", "token"] };
+      if (pathname.endsWith("/byok-run"))
+        return {
+          keys: ["contractVersion", "provider", "taskPlaintext"],
+          optionalKeys: ["executionRoute", "modelId", "locale", "inputs"],
+        };
+      if (pathname.endsWith("/local-report-import"))
+        return { keys: ["contractVersion", "envelope"] };
       if (pathname.endsWith("/trash/query")) return { keys: ["contractVersion", "cursor"] };
       if (/\/operations\/[^/]+\/cancel$/.test(pathname))
         return { keys: ["contractVersion", "fingerprint"] };

@@ -62,6 +62,10 @@ function compile(file, imports = {}, globals = {}) {
       if (name === "@/lib/workspace-invitations") return compile("../lib/workspace-invitations.ts");
       if (name === "@/lib/persistent-owner-routes" && !Object.hasOwn(imports, name))
         return compile("../lib/persistent-owner-routes.ts");
+      if (name === "@/lib/provider-groups" && !Object.hasOwn(imports, name))
+        return compile("../lib/provider-groups.ts");
+      if (name === "@/lib/task-execution-helpers" && !Object.hasOwn(imports, name))
+        return compile("../lib/task-execution-helpers.ts");
       if (name === "@/lib/workspace-cache") return compile("../lib/workspace-cache.ts");
       if (name === "@/lib/account-preference-reads")
         return compile("../lib/account-preference-reads.ts", {

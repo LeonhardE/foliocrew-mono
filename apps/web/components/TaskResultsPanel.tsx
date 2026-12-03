@@ -7,7 +7,16 @@ import { SafeReportMarkdown } from "./SafeReportMarkdown";
 import type { TaskResultsModel } from "./useTaskResults";
 import type { ResultRow } from "@/lib/task-result-reader";
 import styles from "./TaskResultsPanel.module.css";
-const agentName = (p: string) => (p === "muse" ? "Muse" : p === "chatgpt" ? "ChatGPT" : "Agent");
+const agentName = (p: string) =>
+  p === "muse"
+    ? "Muse"
+    : p === "chatgpt"
+      ? "ChatGPT"
+      : p === "claude"
+        ? "Claude"
+        : p === "gemini"
+          ? "Gemini"
+          : "Agent";
 export function TaskResultsPanel({
   model,
   taskId,
@@ -163,7 +172,10 @@ export function TaskResultsPanel({
         {detail && (
           <article className={styles.report}>
             <div className={styles.meta}>
-              <span>{agentName(model.providerFor(detail.row))}</span>
+              <span>
+                {agentName(model.providerFor(detail.row))}
+                {model.modelIdFor?.(detail.row) ? ` · ${model.modelIdFor(detail.row)}` : ""}
+              </span>
               {(!model.loading || detail.row.triggerKind !== "legacy_unknown") && (
                 <span>{t(`trigger.${detail.row.triggerKind}`)}</span>
               )}
@@ -265,7 +277,10 @@ function ResultCard({
             ))}
         </strong>
         <span className={styles.meta}>
-          <span>{agentName(model.providerFor(row))}</span>
+          <span>
+            {agentName(model.providerFor(row))}
+            {model.modelIdFor?.(row) ? ` · ${model.modelIdFor(row)}` : ""}
+          </span>
           {(!model.loading || row.triggerKind !== "legacy_unknown") && (
             <span>{t(`trigger.${row.triggerKind}`)}</span>
           )}

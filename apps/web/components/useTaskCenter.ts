@@ -561,13 +561,22 @@ export function useTaskCenter(
           // Another client may have started this task since its detail was opened.
           const active = items.filter((item: J) => item.aggregate?.hasActiveExecutors);
           if (active.length) {
+            const targetIds = Array.isArray(value)
+              ? value.map((item: unknown) =>
+                  typeof item === "string"
+                    ? item
+                    : item && typeof item === "object"
+                      ? (item as J).assignmentId
+                      : "",
+                )
+              : [];
             const matching = active.find(
               ({ snapshot }: J) =>
                 snapshot?.taskId === task &&
                 Array.isArray(value) &&
                 Array.isArray(snapshot.executors) &&
                 snapshot.executors.length === value.length &&
-                snapshot.executors.every((entry: J) => value.includes(entry.assignmentId)),
+                snapshot.executors.every((entry: J) => targetIds.includes(entry.assignmentId)),
             );
             if (!matching) {
               update({ error: "manual_other_active" }, start.scope);
@@ -1240,6 +1249,121 @@ export function useTaskCenter(
     else if (!needsLegacy) executors = ready();
     else if (legacy?.key === selectedKey && legacy.record === record) executors = legacy.value;
   }
+  const manualByokRun = useCallback(
+    async (args: {
+      taskId: string;
+      provider: string;
+      executionRoute: "api_key" | "platform_trial";
+      modelId?: string | null;
+      taskPlaintext: Record<string, any>;
+      inputs?: unknown[];
+      locale?: string;
+    }) => {
+      const start = live.current;
+      if (!start.scope || !start.workspace.canWriteState) throw Error("unlock_required");
+      const vaultId = start.workspace.vault!.vaultId;
+      const operationId = `byok_${crypto.randomUUID().replaceAll("-", "")}`;
+      update({ error: "" }, start.scope);
+      const receipt = await api(base(args.taskId) + "/byok-run", {
+        method: "POST",
+        json: {
+          contractVersion: CONTRACT,
+          provider: args.provider,
+          taskPlaintext: args.taskPlaintext,
+          executionRoute: args.executionRoute,
+          ...(args.modelId ? { modelId: args.modelId } : {}),
+          ...(args.locale ? { locale: args.locale } : {}),
+          ...(args.inputs?.length ? { inputs: args.inputs } : {}),
+        },
+        operation: operationId,
+      });
+      if (live.current.scope === start.scope && typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent("folioview-task-results-created", {
+            detail: {
+              vaultId,
+              taskId: args.taskId,
+              receipt,
+              row: {
+                kind: "byok",
+                triggerKind: "manual",
+                provider: receipt.provider,
+                executionRoute: receipt.executionRoute,
+                modelId: receipt.modelId,
+                metadata: {
+                  resultId: receipt.resultId,
+                  taskId: receipt.taskId,
+                  runId: null,
+                  connectionId: null,
+                  provider: receipt.provider,
+                  executionRoute: receipt.executionRoute,
+                  modelId: receipt.modelId,
+                  triggerKind: "manual",
+                  receivedAt: receipt.receivedAt,
+                  stateVersion: 0,
+                  read: false,
+                  starred: false,
+                  archived: false,
+                },
+              },
+            },
+          }),
+        );
+      }
+      return receipt;
+    },
+    [api, base, update],
+  );
+  const importLocalReport = useCallback(
+    async (args: { task: TaskMetadata; title: string; markdown: string }) => {
+      const start = live.current;
+      if (!start.scope || !start.workspace.canWriteState) throw Error("unlock_required");
+      const vaultId = start.workspace.vault!.vaultId;
+      update({ busy: true, error: "" }, start.scope);
+      try {
+        const packet = await start.workspace.prepareLocalReportImport(args);
+        if (live.current.scope !== start.scope) throw Error("cancelled");
+        const receipt = await api(base(args.task.taskId) + "/local-report-import", {
+          method: "POST",
+          json: packet.body,
+          operation: packet.operationId,
+        });
+        if (live.current.scope === start.scope && typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent("folioview-task-results-created", {
+              detail: {
+                vaultId,
+                taskId: args.task.taskId,
+                receipt,
+                row: {
+                  kind: "local_import",
+                  triggerKind: "manual_local_import",
+                  provider: "chatgpt",
+                  metadata: {
+                    resultId: receipt.resultId,
+                    taskId: receipt.taskId,
+                    runId: null,
+                    connectionId: null,
+                    provider: "chatgpt",
+                    triggerKind: "manual_local_import",
+                    receivedAt: receipt.receivedAt,
+                    stateVersion: 0,
+                    read: false,
+                    starred: false,
+                    archived: false,
+                  },
+                },
+              },
+            }),
+          );
+        }
+        return receipt;
+      } finally {
+        update({ busy: false }, start.scope);
+      }
+    },
+    [api, base, update],
+  );
   const retryExecutors = () => {
     if (!active || !task) return;
     if (
@@ -1295,6 +1419,8 @@ export function useTaskCenter(
     cancel,
     trashList,
     purgeTrashTask,
+    manualByokRun,
+    importLocalReport,
     api,
     base,
   };

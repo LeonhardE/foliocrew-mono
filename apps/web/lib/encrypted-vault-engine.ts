@@ -90,6 +90,18 @@ export function createVaultKernel(
             case "prepareMcpV4Authorization":
               result = await core.prepareMcpV4Authorization(args);
               break;
+            case "prepareServerSealedAgentKeys":
+              result = await core.prepareServerSealedAgentKeys(args);
+              break;
+            case "prepareLocalReportImport":
+              result = await core.prepareLocalReportImport(args);
+              break;
+            case "openLocalReportImportResult":
+              result = await core.openLocalReportImportResult(args);
+              break;
+            case "openByokResult":
+              result = await core.openByokResult(args);
+              break;
             case "verifyHistoricalPolicy":
               result = await core.verifyHistoricalPolicy(args);
               break;

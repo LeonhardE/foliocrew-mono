@@ -6373,14 +6373,76 @@ export class VaultCore {
   }
   async prepareDirectProviderSlot(args: Json) {
     exact(args, ["provider", "hubOrigin", "providerState"]);
-    return (await this.persistentOwner()).directProviderSlotEnrollment(args);
+    if (!this.wrapping || !this.vault) throw new VaultError("locked");
+    const { result, agentKeysPayload } = await (
+      await this.persistentOwner()
+    ).directProviderSlotEnrollmentWithKeys(args);
+    const localAgentKeys = await seal(
+      this.wrapping,
+      {
+        profile: "folioview.provider-agent-keys.v1",
+        ownerSubject: await this.owner,
+        vaultId: this.vault.vaultId,
+        rootKeyId: this.vault.rootKeyId,
+        provider: agentKeysPayload.provider,
+        slotId: agentKeysPayload.slotId,
+        connectionId: agentKeysPayload.connectionId,
+        credentialFingerprint: agentKeysPayload.credentialFingerprint,
+      },
+      agentKeysPayload,
+    );
+    return { ...result, localAgentKeys };
   }
   async prepareMcpV4Authorization(args: Json) {
     exact(args, [
       "pending",
       ...(Object.hasOwn(args ?? {}, "consentSources") ? ["consentSources"] : []),
     ]);
-    return (await this.persistentOwner()).mcpV4Authorization(args);
+    if (!this.wrapping || !this.vault) throw new VaultError("locked");
+    const { result, agentKeysPayload } = await (
+      await this.persistentOwner()
+    ).mcpV4AuthorizationWithKeys(args);
+    const localAgentKeys = await seal(
+      this.wrapping,
+      {
+        profile: "folioview.provider-agent-keys.v1",
+        ownerSubject: await this.owner,
+        vaultId: this.vault.vaultId,
+        rootKeyId: this.vault.rootKeyId,
+        provider: agentKeysPayload.provider,
+        slotId: agentKeysPayload.slotId,
+        connectionId: agentKeysPayload.connectionId,
+        credentialFingerprint: agentKeysPayload.credentialFingerprint,
+      },
+      agentKeysPayload,
+    );
+    return { ...result, localAgentKeys };
+  }
+  async prepareServerSealedAgentKeys(args: Json) {
+    exact(args, ["provider", "slot", "localAgentKeysRecord"]);
+    this.requireOrdinarySession();
+    if (!this.wrapping || !this.vault) throw new VaultError("locked");
+    const r = args.localAgentKeysRecord;
+    const current = args.slot?.currentCredential;
+    if (
+      !r ||
+      !current ||
+      r.profile !== "folioview.provider-agent-keys.v1" ||
+      r.ownerSubject !== (await this.owner) ||
+      r.vaultId !== this.vault.vaultId ||
+      r.rootKeyId !== this.vault.rootKeyId ||
+      r.provider !== args.provider ||
+      r.slotId !== args.slot.slotId ||
+      r.connectionId !== current.connectionId ||
+      r.credentialFingerprint !== current.credentialFingerprint
+    )
+      throw new VaultError("agent_keys_unavailable");
+    const agentKeysPayload = await open(this.wrapping, r);
+    return (await this.persistentOwner(undefined, false)).buildServerSealedAgentKeys({
+      provider: args.provider,
+      slot: args.slot,
+      agentKeysPayload,
+    });
   }
   async verifyHistoricalPolicy(args: Json) {
     exact(args, ["actor", "identityState", "resourceState", "receipts"]);
@@ -6661,6 +6723,76 @@ export class VaultCore {
   async openPersistentResult(args: { record: Json; resultId: string }) {
     exact(args, ["record", "resultId"]);
     return (await this.persistentOwner(undefined, false)).result(args);
+  }
+  async prepareLocalReportImport(args: { task: Json; title: string; markdown: string }) {
+    exact(args, ["task", "title", "markdown"]);
+    return (await this.persistentOwner()).prepareLocalReportImport(args);
+  }
+  async openLocalReportImportResult(args: { record: Json; resultId: string }) {
+    exact(args, ["record", "resultId"]);
+    return (await this.persistentOwner(undefined, false)).openLocalReportImportResult(args);
+  }
+  async openByokResult(args: { record: Json; resultId: string }) {
+    exact(args, ["record", "resultId"]);
+    this.requireOrdinarySession();
+    const { vault } = this.ready();
+    const owner = await this.owner;
+    const { record, resultId } = args;
+    if (
+      !record ||
+      typeof record !== "object" ||
+      record.contractVersion !== CONTRACT ||
+      record.profile !== "folioview.byok-result.v1" ||
+      !record.metadata ||
+      record.metadata.resultId !== resultId ||
+      !record.context ||
+      !record.envelope
+    )
+      throw new VaultError("invalid_data");
+    const c = record.context;
+    if (
+      c.contractVersion !== CONTRACT ||
+      c.profile !== "folioview.byok-result.v1" ||
+      c.ownerSubject !== owner ||
+      c.vaultId !== vault.vaultId ||
+      c.resultId !== resultId ||
+      c.taskId !== record.metadata.taskId ||
+      !Array.isArray(c.recipients) ||
+      !c.recipients.length ||
+      !c.recipients.every((k: unknown) => typeof k === "string" && k.length > 0)
+    )
+      throw new VaultError("binding_mismatch");
+    const selectedKey = await this.reader(c.recipients);
+    let plaintext: Uint8Array | undefined;
+    try {
+      const opened = await generalDecrypt(record.envelope, selectedKey, {
+        keyManagementAlgorithms: ["ECDH-ES+A256KW"],
+        contentEncryptionAlgorithms: ["A256GCM"],
+      });
+      plaintext = opened.plaintext;
+      if (
+        !equal(opened.protectedHeader, {
+          alg: "ECDH-ES+A256KW",
+          enc: "A256GCM",
+          typ: "fv-byok-result+jwe",
+          cty: "application/json",
+        }) ||
+        !equal(
+          Array.from(opened.additionalAuthenticatedData ?? []),
+          Array.from(utf8.encode(canonical(c))),
+        )
+      )
+        throw new VaultError("binding_mismatch");
+      const payload = parsed(plaintext);
+      bounded(payload, 196608);
+      validate("ResultContent", payload);
+      return checkedResultContent(payload);
+    } catch (error) {
+      if (error instanceof VaultError) throw error;
+      throw new VaultError("decryption_failed");
+    } finally {
+      plaintext?.fill(0);
+    }
   }
 
   private async agentResourceContent(

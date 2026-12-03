@@ -265,6 +265,30 @@ export function taskCenterRequest(path: string, body: unknown) {
   }
   if (/\/(commands|manual)$/.test(path))
     return fields(body, ["contractVersion", "command"]) && signedObject(body.command);
+  if (path.endsWith("/byok-run")) {
+    const allowed = [
+      "contractVersion",
+      "provider",
+      "taskPlaintext",
+      "executionRoute",
+      "modelId",
+      "locale",
+      "inputs",
+    ];
+    return (
+      ["contractVersion", "provider", "taskPlaintext"].every((k) => k in body) &&
+      Object.keys(body).every((k) => allowed.includes(k)) &&
+      PROVIDERS.includes(body.provider as (typeof PROVIDERS)[number]) &&
+      record(body.taskPlaintext) &&
+      (!("executionRoute" in body) ||
+        ["api_key", "platform_trial"].includes(String(body.executionRoute))) &&
+      (!("modelId" in body) || nullableStr(body.modelId, 128)) &&
+      (!("locale" in body) || nullableStr(body.locale, 32)) &&
+      (!("inputs" in body) || (Array.isArray(body.inputs) && body.inputs.length <= 32))
+    );
+  }
+  if (path.endsWith("/local-report-import"))
+    return fields(body, ["contractVersion", "envelope"]) && record(body.envelope);
   if (path.endsWith("/trash/query"))
     return fields(body, ["contractVersion", "cursor"]) && (body.cursor === null || id(body.cursor));
   if (/\/operations\/[^/]+\/cancel$/.test(path))
@@ -525,6 +549,113 @@ export function taskCenterResponse(path: string, value: unknown, operation?: str
       nullableInt(value.apiKey.modelsUpdatedAt, 0) &&
       nullableInt(value.apiKey.updatedAt, 0) &&
       (!("routineTrigger" in value) || routineTriggerResponse(value.routineTrigger))
+    );
+  }
+  if (pathname.endsWith("/byok-run")) {
+    return (
+      fields(value, [
+        "contractVersion",
+        "profile",
+        "resultId",
+        "taskId",
+        "taskVersion",
+        "executionEpoch",
+        "provider",
+        "executionRoute",
+        "modelId",
+        "language",
+        "triggerKind",
+        "stableOperationId",
+        "receivedAt",
+      ]) &&
+      value.contractVersion === CONTRACT &&
+      value.profile === "folioview.byok-result.v1" &&
+      [value.resultId, value.taskId].every(id) &&
+      integer(value.taskVersion, 1) &&
+      integer(value.executionEpoch, 1) &&
+      PROVIDERS.includes(value.provider as (typeof PROVIDERS)[number]) &&
+      ["api_key", "platform_trial"].includes(String(value.executionRoute)) &&
+      typeof value.modelId === "string" &&
+      value.modelId.length >= 1 &&
+      value.modelId.length <= 128 &&
+      typeof value.language === "string" &&
+      value.triggerKind === "manual" &&
+      typeof value.stableOperationId === "string" &&
+      new RegExp(`^${OP}$`).test(value.stableOperationId) &&
+      integer(value.receivedAt, 0)
+    );
+  }
+  if (/\/byok-results\/[^/]+$/.test(pathname)) {
+    return (
+      fields(value, [
+        "contractVersion",
+        "profile",
+        "metadata",
+        "receipt",
+        "context",
+        "envelope",
+        "rootJwk",
+        "registryHistory",
+      ]) &&
+      value.contractVersion === CONTRACT &&
+      value.profile === "folioview.byok-result.v1" &&
+      record(value.metadata) &&
+      record(value.receipt) &&
+      record(value.context) &&
+      record(value.envelope) &&
+      record(value.rootJwk) &&
+      Array.isArray(value.registryHistory)
+    );
+  }
+  if (pathname.endsWith("/local-report-import")) {
+    return (
+      fields(value, [
+        "contractVersion",
+        "profile",
+        "resultId",
+        "taskId",
+        "taskVersion",
+        "executionEpoch",
+        "provider",
+        "triggerKind",
+        "stableOperationId",
+        "fingerprint",
+        "receivedAt",
+      ]) &&
+      value.contractVersion === CONTRACT &&
+      value.profile === "folioview.local-report-import.v1" &&
+      [value.resultId, value.taskId].every(id) &&
+      integer(value.taskVersion, 1) &&
+      integer(value.executionEpoch, 1) &&
+      value.provider === "chatgpt" &&
+      value.triggerKind === "manual_local_import" &&
+      typeof value.stableOperationId === "string" &&
+      new RegExp(`^${OP}$`).test(value.stableOperationId) &&
+      typeof value.fingerprint === "string" &&
+      /^[a-f0-9]{64}$/.test(value.fingerprint) &&
+      integer(value.receivedAt, 0)
+    );
+  }
+  if (/\/local-report-imports\/[^/]+$/.test(pathname)) {
+    return (
+      fields(value, [
+        "contractVersion",
+        "profile",
+        "metadata",
+        "receipt",
+        "attribution",
+        "envelope",
+        "rootJwk",
+        "registryHistory",
+      ]) &&
+      value.contractVersion === CONTRACT &&
+      value.profile === "folioview.local-report-import.v1" &&
+      record(value.metadata) &&
+      record(value.receipt) &&
+      record(value.attribution) &&
+      record(value.envelope) &&
+      record(value.rootJwk) &&
+      Array.isArray(value.registryHistory)
     );
   }
   // Ciphertext stays opaque here; trusted Worker verifies original controls.

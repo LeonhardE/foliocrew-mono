@@ -15,12 +15,23 @@ import {
   keyId,
   publicKey,
   providerSlotId,
+  EXECUTION_ROUTES,
   sealTokenAgentKeys,
+  sealServerAgentKeys,
+  LOCAL_REPORT_IMPORT_PROFILE,
+  LOCAL_REPORT_IMPORT_PROVIDER,
+  LOCAL_REPORT_IMPORT_TRIGGER_KIND,
+  localImportResultId,
+  sealLocalReportImport,
+  inspectLocalReportImportCarrier,
+  verifyLocalReportImportCarrier,
+  openLocalReportImport,
   digest,
   fingerprint,
   sign,
   verify,
   validate,
+  resultContent,
   verifyConsentChain,
   applyConsent,
   shape,
@@ -53,7 +64,12 @@ async function generateAgentKeyPair(signing: boolean) {
     signing ? ["sign", "verify"] : ["deriveBits"],
   );
   const exported = (await crypto.subtle.exportKey("jwk", pair.privateKey)) as Json;
-  const pub = await publicKey(exported);
+  const pub = await publicKey({
+    kty: exported.kty,
+    crv: exported.crv,
+    x: exported.x,
+    y: exported.y,
+  });
   const kid = await keyId(pub);
   return { kid, publicJwk: pub, privateJwk: { ...pub, d: exported.d } };
 }
@@ -387,7 +403,21 @@ export class PersistentOwner {
         };
       }
     } else if (args.action === "set_assignment") {
-      exact(args.value, ["slot", "identityState", "authorityFingerprint"]);
+      if (!args.value || typeof args.value !== "object" || Array.isArray(args.value)) fail();
+      const allowedKeys = [
+        "slot",
+        "identityState",
+        "authorityFingerprint",
+        "executionRoute",
+        "modelId",
+      ];
+      if (
+        !["slot", "identityState", "authorityFingerprint"].every((k) =>
+          Object.hasOwn(args.value, k),
+        ) ||
+        Object.keys(args.value).some((k) => !allowedKeys.includes(k))
+      )
+        fail();
       const slot = args.value.slot,
         identity = args.value.identityState.identity;
       if (
@@ -406,6 +436,20 @@ export class PersistentOwner {
         fail();
       await registry.binding(args.value.identityState.binding, identity, identity, now);
       validate("Digest", args.value.authorityFingerprint);
+      const route = args.value.executionRoute;
+      if (
+        route !== undefined &&
+        route !== null &&
+        !EXECUTION_ROUTES.includes(route as (typeof EXECUTION_ROUTES)[number])
+      )
+        fail();
+      const modelId = args.value.modelId;
+      if (
+        modelId !== undefined &&
+        modelId !== null &&
+        (typeof modelId !== "string" || modelId.length < 1 || modelId.length > 128)
+      )
+        fail();
       const context = {
         contractVersion: CONTRACT,
         profile: payload.profile,
@@ -424,6 +468,8 @@ export class PersistentOwner {
         credential: copy(slot.currentCredential),
         agentId: identity.agentId,
         authorityFingerprint: args.value.authorityFingerprint,
+        ...(route !== undefined ? { executionRoute: route } : {}),
+        ...(modelId !== undefined ? { modelId } : {}),
       };
     } else if (args.action === "remove_assignment") {
       const a = state.assignments.find(
@@ -438,22 +484,64 @@ export class PersistentOwner {
         d.status !== "active" ||
         !Array.isArray(args.value) ||
         !args.value.length ||
-        args.value.length > 32 ||
-        new Set(args.value).size !== args.value.length
+        args.value.length > 32
       )
         fail();
-      const refs = [...args.value].sort().map((id: string) => {
-        const a = state.assignments.find((r: Json) => r.assignment.assignmentId === id)?.assignment;
+      const normalized = args.value.map((entry: unknown) => {
+        if (typeof entry === "string") return { assignmentId: entry };
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) fail();
+        const obj = entry as Json;
         if (
-          !a ||
-          a.status !== "active" ||
-          ["taskVersion", "executionEpoch", "ruleVersion", "lifecycleEpoch"].some(
-            (k) => a[k] !== d[k],
-          )
+          typeof obj.assignmentId !== "string" ||
+          Object.keys(obj).some((k) => !["assignmentId", "executionRoute", "modelId"].includes(k))
         )
           fail();
-        return { assignmentId: id, assignmentVersion: a.assignmentVersion };
+        if (
+          obj.executionRoute !== undefined &&
+          obj.executionRoute !== null &&
+          !EXECUTION_ROUTES.includes(obj.executionRoute)
+        )
+          fail();
+        if (
+          obj.modelId !== undefined &&
+          obj.modelId !== null &&
+          (typeof obj.modelId !== "string" || obj.modelId.length < 1 || obj.modelId.length > 128)
+        )
+          fail();
+        return obj as {
+          assignmentId: string;
+          executionRoute?: string | null;
+          modelId?: string | null;
+        };
       });
+      if (
+        new Set(normalized.map((e: { assignmentId: string }) => e.assignmentId)).size !==
+        normalized.length
+      )
+        fail();
+      const refs = [...normalized]
+        .sort((x, y) =>
+          x.assignmentId < y.assignmentId ? -1 : x.assignmentId > y.assignmentId ? 1 : 0,
+        )
+        .map((entry) => {
+          const a = state.assignments.find(
+            (r: Json) => r.assignment.assignmentId === entry.assignmentId,
+          )?.assignment;
+          if (
+            !a ||
+            a.status !== "active" ||
+            ["taskVersion", "executionEpoch", "ruleVersion", "lifecycleEpoch"].some(
+              (k) => a[k] !== d[k],
+            )
+          )
+            fail();
+          return {
+            assignmentId: entry.assignmentId,
+            assignmentVersion: a.assignmentVersion,
+            ...(entry.executionRoute !== undefined ? { executionRoute: entry.executionRoute } : {}),
+            ...(entry.modelId !== undefined ? { modelId: entry.modelId } : {}),
+          };
+        });
       payload.intent = { expiresAt: now + 600, assignments: refs };
     } else if (args.value !== null) fail();
     const command = await sign(
@@ -2420,6 +2508,9 @@ export class PersistentOwner {
     };
   }
   async directProviderSlotEnrollment(args: Json) {
+    return (await this.directProviderSlotEnrollmentWithKeys(args)).result;
+  }
+  async directProviderSlotEnrollmentWithKeys(args: Json) {
     exact(args, ["provider", "hubOrigin", "providerState"]);
     const state = args.providerState;
     if (
@@ -2432,25 +2523,43 @@ export class PersistentOwner {
       !Array.isArray(state.retirementCandidates)
     )
       fail("review_required");
+    const connectionId = randomId("conn_");
     const activation = await this.buildSlotActivation({
       provider: args.provider,
-      connectionId: randomId("conn_"),
+      connectionId,
       clientId: `direct_${args.provider}`,
       audience: args.hubOrigin,
       currentSlot: state.slot ?? null,
       retirementCandidates: state.retirementCandidates,
       opPrefix: "direct_slot_",
     });
+    const slotId = await providerSlotId(this.ctx.ownerSubject, args.provider);
     return {
-      registryUpdate: activation.registryUpdate,
-      operationId: activation.operationId,
-      body: {
-        contractVersion: CONTRACT,
-        command: activation.slotCommand,
+      result: {
+        registryUpdate: activation.registryUpdate,
+        operationId: activation.operationId,
+        body: {
+          contractVersion: CONTRACT,
+          command: activation.slotCommand,
+        },
+      },
+      agentKeysPayload: {
+        privateSchemaVersion: 1,
+        provider: args.provider,
+        slotId,
+        connectionId,
+        credentialFingerprint: activation.lease.credentialFingerprint,
+        agentSigningKeyId: activation.sigPair.kid,
+        agentEncryptionKeyId: activation.encPair.kid,
+        agentSigningPrivateJwk: activation.sigPair.privateJwk,
+        agentEncryptionPrivateJwk: activation.encPair.privateJwk,
       },
     };
   }
   async mcpV4Authorization(args: Json) {
+    return (await this.mcpV4AuthorizationWithKeys(args)).result;
+  }
+  async mcpV4AuthorizationWithKeys(args: Json) {
     exact(args, [
       "pending",
       ...(Object.hasOwn(args ?? {}, "consentSources") ? ["consentSources"] : []),
@@ -2468,22 +2577,20 @@ export class PersistentOwner {
       opPrefix: "mcpv4_slot_",
     });
     const tokenKeyBytes = crypto.getRandomValues(new Uint8Array(32));
-    const tokenSealedAgentKeys = await sealTokenAgentKeys(
-      {
-        privateSchemaVersion: 1,
-        agentSigningKeyId: activation.sigPair.kid,
-        agentEncryptionKeyId: activation.encPair.kid,
-        agentSigningPrivateJwk: activation.sigPair.privateJwk,
-        agentEncryptionPrivateJwk: activation.encPair.privateJwk,
-      },
-      {
-        wrappingKey: tokenKeyBytes,
-        ownerSubject: this.ctx.ownerSubject,
-        vaultId: this.ctx.vault.vaultId,
-        connectionId: p.connectionId,
-        credentialFingerprint: activation.lease.credentialFingerprint,
-      },
-    );
+    const agentKeyBundle = {
+      privateSchemaVersion: 1,
+      agentSigningKeyId: activation.sigPair.kid,
+      agentEncryptionKeyId: activation.encPair.kid,
+      agentSigningPrivateJwk: activation.sigPair.privateJwk,
+      agentEncryptionPrivateJwk: activation.encPair.privateJwk,
+    };
+    const tokenSealedAgentKeys = await sealTokenAgentKeys(agentKeyBundle, {
+      wrappingKey: tokenKeyBytes,
+      ownerSubject: this.ctx.ownerSubject,
+      vaultId: this.ctx.vault.vaultId,
+      connectionId: p.connectionId,
+      credentialFingerprint: activation.lease.credentialFingerprint,
+    });
     let resourceConsent: Json | undefined;
     if (Array.isArray(args.consentSources) && args.consentSources.length > 0) {
       if (args.consentSources.length > 10) fail();
@@ -2532,16 +2639,242 @@ export class PersistentOwner {
         operationId: consentOpId,
       };
     }
+    const slotId = await providerSlotId(this.ctx.ownerSubject, p.provider);
     return {
-      registryUpdate: activation.registryUpdate,
-      operationId: activation.operationId,
-      payload: {
-        vaultId: this.ctx.vault.vaultId,
-        slotCommand: activation.slotCommand,
-        tokenSealedAgentKeys,
-        tokenKey: b64url(tokenKeyBytes),
-        ...(resourceConsent ? { resourceConsent } : {}),
+      result: {
+        registryUpdate: activation.registryUpdate,
+        operationId: activation.operationId,
+        payload: {
+          vaultId: this.ctx.vault.vaultId,
+          slotCommand: activation.slotCommand,
+          tokenSealedAgentKeys,
+          tokenKey: b64url(tokenKeyBytes),
+          ...(resourceConsent ? { resourceConsent } : {}),
+        },
+      },
+      agentKeysPayload: {
+        ...agentKeyBundle,
+        provider: p.provider,
+        slotId,
+        connectionId: p.connectionId,
+        credentialFingerprint: activation.lease.credentialFingerprint,
       },
     };
+  }
+  async buildServerSealedAgentKeys(args: { provider: string; slot: Json; agentKeysPayload: Json }) {
+    exact(args, ["provider", "slot", "agentKeysPayload"]);
+    const provider = args.provider;
+    if (!ALL_PROVIDERS.includes(provider as (typeof ALL_PROVIDERS)[number])) fail();
+    const slot = args.slot;
+    const current = slot?.currentCredential;
+    const keys = args.agentKeysPayload;
+    if (
+      !slot ||
+      !current ||
+      slot.provider !== provider ||
+      slot.ownerSubject !== this.ctx.ownerSubject ||
+      slot.vaultId !== this.ctx.vault.vaultId ||
+      keys?.provider !== provider ||
+      keys.slotId !== slot.slotId ||
+      keys.connectionId !== current.connectionId ||
+      keys.credentialFingerprint !== current.credentialFingerprint
+    )
+      fail("agent_keys_unavailable");
+    const wrappingKey = crypto.getRandomValues(new Uint8Array(32));
+    const envelope = await sealServerAgentKeys(
+      {
+        privateSchemaVersion: 1,
+        agentSigningKeyId: keys.agentSigningKeyId,
+        agentEncryptionKeyId: keys.agentEncryptionKeyId,
+        agentSigningPrivateJwk: keys.agentSigningPrivateJwk,
+        agentEncryptionPrivateJwk: keys.agentEncryptionPrivateJwk,
+      },
+      {
+        wrappingKey,
+        ownerSubject: this.ctx.ownerSubject,
+        vaultId: this.ctx.vault.vaultId,
+        provider,
+        slotId: slot.slotId,
+        credentialFingerprint: current.credentialFingerprint,
+      },
+    );
+    return {
+      contractVersion: CONTRACT,
+      envelope,
+      serverWrappingKey: b64url(wrappingKey),
+    };
+  }
+  async prepareLocalReportImport(args: { task: Json; title: string; markdown: string }) {
+    exact(args, ["task", "title", "markdown"]);
+    const { task, title, markdown } = args;
+    if (
+      !task ||
+      typeof task !== "object" ||
+      typeof title !== "string" ||
+      typeof markdown !== "string"
+    )
+      fail("invalid_data");
+    identifier(task.taskId);
+    integer(task.taskVersion, 1);
+    integer(task.executionEpoch, 1);
+    if (task.vaultId && task.vaultId !== this.ctx.vault.vaultId) fail("binding_mismatch");
+    const cleanText = markdown.trim();
+    if (!cleanText || cleanText.length > 100_000) fail("invalid_data");
+    const sections: { sectionId: string; markdown: string }[] = [];
+    for (let i = 0; i < cleanText.length && sections.length < 8; i += 16000) {
+      sections.push({
+        sectionId: `section_${sections.length + 1}`,
+        markdown: cleanText.slice(i, i + 16000),
+      });
+    }
+    const cleanTitle = title.trim().slice(0, 160) || "ChatGPT Analysis Report";
+    const firstLine =
+      cleanText
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find(Boolean) ?? cleanTitle;
+    const summary =
+      firstLine
+        .replace(/^#+\s*/, "")
+        .trim()
+        .slice(0, 600) || cleanTitle;
+    const payload = {
+      title: cleanTitle,
+      summary,
+      sections,
+      citations: [],
+      limitations: ["Imported locally from ChatGPT Free ($0)."],
+    };
+    resultContent(payload, { sections: payload.sections });
+    const registry = await this.registry();
+    const now = this.ctx.now();
+    const recipients: { keyId: string; role: string }[] = [];
+    const recipientPublicKeys: Record<string, Json> = {};
+    for (const kid of [...registry.current.keys.keys()].sort()) {
+      const c = registry.current.keys.get(kid)!;
+      if (c.connectionId !== null || !["device_enc", "recovery_enc"].includes(c.role)) continue;
+      try {
+        const verified = registry.cert(kid, c.role, null, now);
+        recipients.push({ keyId: verified.keyId, role: verified.role });
+        recipientPublicKeys[verified.keyId] = verified.publicJwk;
+      } catch {
+        /* Skip expired or revoked recipient certificates. */
+      }
+    }
+    if (
+      !recipients.some((r) => r.role === "device_enc") ||
+      !recipients.some((r) => r.role === "recovery_enc") ||
+      recipients.length < 2 ||
+      recipients.length > 8
+    )
+      fail("missing_key");
+    const stableOperationId = randomId("local_imp_");
+    const objectId = await localImportResultId(
+      this.ctx.ownerSubject,
+      this.ctx.vault.vaultId,
+      task.taskId,
+      stableOperationId,
+    );
+    const context = {
+      contractVersion: CONTRACT,
+      profile: LOCAL_REPORT_IMPORT_PROFILE,
+      objectType: "result_revision",
+      purpose: "local_report_import",
+      provider: LOCAL_REPORT_IMPORT_PROVIDER,
+      triggerKind: LOCAL_REPORT_IMPORT_TRIGGER_KIND,
+      ownerSubject: this.ctx.ownerSubject,
+      vaultId: this.ctx.vault.vaultId,
+      taskId: task.taskId,
+      taskVersion: task.taskVersion,
+      executionEpoch: task.executionEpoch,
+      objectId,
+      revision: 1,
+      expectedRevision: 0,
+      rootKeyId: this.ctx.vault.rootKeyId,
+      deviceSigningKeyId: this.ctx.deviceSigningKeyId,
+      registrySequence: registry.sequence,
+      checkpointDigest: registry.current.digest,
+      keyEpoch: registry.current.keyEpoch,
+      stableOperationId,
+      issuedAt: now,
+      recipients,
+    };
+    const envelope = await sealLocalReportImport(
+      payload,
+      context,
+      recipientPublicKeys,
+      this.ctx.deviceSigningKey,
+    );
+    return {
+      operationId: stableOperationId,
+      resultId: objectId,
+      body: {
+        contractVersion: CONTRACT,
+        envelope,
+      },
+    };
+  }
+  async openLocalReportImportResult(args: { record: Json; resultId: string }) {
+    exact(args, ["record", "resultId"]);
+    identifier(args.resultId);
+    const { record } = args;
+    exact(record, [
+      "contractVersion",
+      "profile",
+      "metadata",
+      "receipt",
+      "attribution",
+      "envelope",
+      "rootJwk",
+      "registryHistory",
+    ]);
+    const v = this.ctx.vault;
+    if (
+      record.contractVersion !== CONTRACT ||
+      record.profile !== LOCAL_REPORT_IMPORT_PROFILE ||
+      !same(record.rootJwk, v.rootJwk)
+    )
+      fail();
+    const { context: c } = await inspectLocalReportImportCarrier(record.envelope);
+    const receipt = record.receipt;
+    if (
+      c.objectId !== args.resultId ||
+      record.metadata.resultId !== args.resultId ||
+      receipt.resultId !== args.resultId ||
+      c.ownerSubject !== this.ctx.ownerSubject ||
+      c.vaultId !== v.vaultId ||
+      c.taskId !== record.metadata.taskId ||
+      !Number.isSafeInteger(receipt.receivedAt) ||
+      receipt.receivedAt < c.issuedAt ||
+      receipt.receivedAt > this.ctx.now()
+    )
+      fail();
+    const prefix = this.through(c.registrySequence);
+    if (
+      !Array.isArray(record.registryHistory) ||
+      !same(record.registryHistory.slice(0, prefix.length), prefix)
+    )
+      fail();
+    const registry = await this.registry(prefix, receipt.receivedAt);
+    const verified = await verifyLocalReportImportCarrier(record.envelope, {
+      registry,
+      expected: {
+        ownerSubject: this.ctx.ownerSubject,
+        vaultId: v.vaultId,
+        taskId: c.taskId,
+        taskVersion: c.taskVersion,
+        executionEpoch: c.executionEpoch,
+        recipientKeyIds: c.recipients.map((r: Json) => r.keyId),
+      },
+      now: receipt.receivedAt,
+      purpose: "owner_history",
+    });
+    if (
+      verified.fingerprint !== receipt.fingerprint ||
+      record.metadata.receivedAt !== receipt.receivedAt
+    )
+      fail();
+    const key = await this.ctx.reader(c.recipients.map((r: Json) => r.keyId));
+    return openLocalReportImport(record.envelope, key, c);
   }
 }

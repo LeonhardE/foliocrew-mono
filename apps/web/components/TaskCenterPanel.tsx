@@ -9,6 +9,22 @@ import type { TaskRequest } from "./TasksPanel";
 import { defaultTask } from "@/lib/task-forms";
 import { nextCenterOccurrence } from "@/lib/task-center-schedule";
 import { bindingKey } from "@/lib/task-types";
+import { providerGroups } from "@/lib/provider-groups";
+import type { ExecutionRoute, ProviderId } from "@/lib/connection-summary";
+import {
+  buildChatGptFreePacket,
+  defaultExecutionRoute,
+  detectPendingConsent,
+  effectiveGeminiTrialRemaining,
+  isGeminiTrialBlocked,
+  localizedPickupPhrase,
+  needsScheduledByokRiskWarning,
+  providerDisplayName,
+  resolveAvailableRoutes,
+  resolveDefaultModelId,
+  resolveWakeCapability,
+  type ExecutorGroupView,
+} from "@/lib/task-execution-helpers";
 import { useWorkSubscription } from "./useWorkSubscription";
 import { ReportDialog } from "./ReportDialog";
 import { InlineError, LoadingIndicator } from "./WorkspaceFeedback";
@@ -36,7 +52,36 @@ function taskSchedule(
     cadence === "weekdays" ? [1, 2, 3, 4, 5] : cadence === "weekly" ? [weekday || 7] : [];
   return { frequency: cadence === "daily" ? "daily" : "weekly", days, localTime, timeZone };
 }
-const providerName = (p: string) => (p === "muse" ? "Muse" : p === "chatgpt" ? "ChatGPT" : "Agent");
+const providerName = providerDisplayName;
+function PickupPhraseCard({ provider, phrase }: { provider: string; phrase: string }) {
+  const t = useTranslations("taskCenter");
+  const [feedback, setFeedback] = useState<"copied" | "clipboard_unavailable" | null>(null);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(phrase);
+      setFeedback("copied");
+    } catch {
+      setFeedback("clipboard_unavailable");
+    }
+  };
+  return (
+    <div className={styles.pickupBox}>
+      <strong>{t("pickupInstructionTitle")}</strong>
+      <small>{t("pickupHint", { provider })}</small>
+      <div className={styles.pickupRow}>
+        <code>{phrase}</code>
+        <button type="button" onClick={() => void copy()}>
+          {t("copyPickupPhrase")}
+        </button>
+        {feedback && (
+          <small role="status">
+            {t(feedback === "copied" ? "copied" : "errors.clipboard_unavailable")}
+          </small>
+        )}
+      </div>
+    </div>
+  );
+}
 function MusePrompt({ label, text }: { label: string; text: string }) {
   const t = useTranslations("taskCenter");
   const field = useRef<HTMLTextAreaElement>(null);
@@ -140,7 +185,20 @@ export function TaskCenterView({
     } | null>(null),
     [localBusy, setLocalBusy] = useState(false),
     [localError, setLocalError] = useState(""),
-    [activation, setActivation] = useState<"schedule" | "prepare" | null>(null);
+    [activation, setActivation] = useState<"schedule" | "prepare" | null>(null),
+    [taskRoutes, setTaskRoutes] = useState<Record<string, ExecutionRoute>>({}),
+    [taskModels, setTaskModels] = useState<Record<string, string>>({}),
+    [scheduledRiskConfirmed, setScheduledRiskConfirmed] = useState(false),
+    [runRoutes, setRunRoutes] = useState<Record<string, ExecutionRoute>>({}),
+    [runModels, setRunModels] = useState<Record<string, string>>({}),
+    [byokRunNotice, setByokRunNotice] = useState<{ provider: string; done: boolean } | null>(null),
+    [approvingConsent, setApprovingConsent] = useState(false),
+    [consentNotice, setConsentNotice] = useState(false),
+    [packetCopyNotice, setPacketCopyNotice] = useState<"copied" | "error" | null>(null),
+    [importingFreeReport, setImportingFreeReport] = useState(false),
+    [localImportTitle, setLocalImportTitle] = useState(""),
+    [localImportMarkdown, setLocalImportMarkdown] = useState(""),
+    [localImportSaved, setLocalImportSaved] = useState(false);
   const finishing = useRef(false),
     creatingNew = useRef(false),
     openedRecord = useRef<TaskCenterModel["selectedRecord"]>(undefined),
@@ -163,9 +221,77 @@ export function TaskCenterView({
     chatgpt?.credential?.connectionId,
     (path, signal) => center.api(path, { signal }),
   );
-  const directRun = currentAssignments.filter(
-    ({ assignment }) => assignment.provider === "chatgpt" && work.state === "ready",
+  const allGroups = persistent
+    ? providerGroups(
+        persistent.views ?? [],
+        persistent.providerStates ?? {},
+        Math.floor(Date.now() / 1000),
+      )
+    : [];
+  const groupByProvider = Object.fromEntries(allGroups.map((g) => [g.provider, g])) as Record<
+    string,
+    ExecutorGroupView
+  >;
+  const availableGroups = allGroups.filter((g) => {
+    const routes = resolveAvailableRoutes(g, persistent?.geminiTrial);
+    if (!routes.length) return false;
+    const activeConn =
+      g.current &&
+      g.current.connection.status === "active" &&
+      ["active", "expiring"].includes(g.current.credential?.status ?? "");
+    return Boolean(
+      activeConn || g.tracks.apiKey || (g.provider === "gemini" && g.tracks.platformTrial),
+    );
+  });
+  const muse = currentAssignments.find((row) => row.assignment.provider === "muse")?.assignment;
+  const museHasApiKey = Boolean(groupByProvider.muse?.tracks.apiKey);
+  const directRun = currentAssignments.filter(({ assignment }) => {
+    const p = assignment.provider;
+    if (p === "chatgpt") {
+      return (
+        work.state === "ready" ||
+        Boolean(groupByProvider.chatgpt?.tracks.apiKey) ||
+        Boolean(groupByProvider.chatgpt?.tracks.mcp)
+      );
+    }
+    if (p === "claude" || p === "gemini") return true;
+    if (p === "muse") return museHasApiKey || currentAssignments.length > 1;
+    return false;
+  });
+  const resolvedTaskRoute = (provider: string): ExecutionRoute => {
+    if (taskRoutes[provider]) return taskRoutes[provider];
+    const assigned = currentAssignments.find((r) => r.assignment.provider === provider)?.assignment;
+    const g = groupByProvider[provider];
+    if (g) return defaultExecutionRoute(g, persistent?.geminiTrial, assigned?.executionRoute);
+    return (assigned?.executionRoute as ExecutionRoute) ?? "mcp";
+  };
+  const resolvedTaskModel = (provider: string, route: ExecutionRoute): string | null => {
+    if (route !== "api_key") return null;
+    if (taskModels[provider]) return taskModels[provider];
+    const assigned = currentAssignments.find((r) => r.assignment.provider === provider)?.assignment;
+    const g = groupByProvider[provider];
+    if (g) return resolveDefaultModelId(g, route, assigned?.modelId);
+    return assigned?.modelId ?? null;
+  };
+  const resolvedTaskRoutesMap = Object.fromEntries(providers.map((p) => [p, resolvedTaskRoute(p)]));
+  const hasGeminiQuotaBlock = providers.some((p) =>
+    isGeminiTrialBlocked(p, resolvedTaskRoute(p), groupByProvider[p], persistent?.geminiTrial),
   );
+  const scheduledByokWarning = needsScheduledByokRiskWarning(
+    scheduled,
+    providers,
+    resolvedTaskRoutesMap,
+  );
+  const autoWakeCount = currentAssignments.filter(({ assignment }) => {
+    const g = groupByProvider[assignment.provider];
+    const r = g
+      ? defaultExecutionRoute(g, persistent?.geminiTrial, assignment.executionRoute)
+      : (assignment.executionRoute ?? "mcp");
+    return (
+      resolveWakeCapability(assignment.provider, r, g, work.state, persistent?.geminiTrial) ===
+      "auto_wake"
+    );
+  }).length;
   const expectation = form?.deliveryExpectation;
   const savedRules = record?.rules?.definition;
   const savedSchedule = taskSchedule(savedRules, expectation);
@@ -237,7 +363,7 @@ export function TaskCenterView({
     onEditingChange?.(mode === "edit");
     return () => onEditingChange?.(false);
   }, [mode, onEditingChange]);
-  const available = ["muse", "chatgpt"].flatMap((provider) => {
+  const available = ["muse", "chatgpt", "claude", "gemini"].flatMap((provider) => {
     const rows =
       persistent?.views.filter(
         (v) =>
@@ -245,7 +371,13 @@ export function TaskCenterView({
           v.connection.status === "active" &&
           ["active", "expiring"].includes(v.credential?.status ?? ""),
       ) ?? [];
-    return rows.length === 1 ? rows : [];
+    if (rows.length === 1) return rows;
+    const g = groupByProvider[provider];
+    return g?.current &&
+      g.current.connection.status === "active" &&
+      ["active", "expiring"].includes(g.current.credential?.status ?? "")
+      ? [g.current]
+      : [];
   });
   useEffect(() => {
     setPurgeReview(null);
@@ -255,6 +387,14 @@ export function TaskCenterView({
       setMode("browse");
       setDeleting(false);
       setProviders([]);
+      setTaskRoutes({});
+      setTaskModels({});
+      setScheduledRiskConfirmed(false);
+      setByokRunNotice(null);
+      setConsentNotice(false);
+      setPacketCopyNotice(null);
+      setImportingFreeReport(false);
+      setLocalImportSaved(false);
       setLocalError("");
       setLocalBusy(false);
       setActivation(null);
@@ -285,6 +425,9 @@ export function TaskCenterView({
     model.startNew(seed, content);
     removals.current.clear();
     setProviders([]);
+    setTaskRoutes({});
+    setTaskModels({});
+    setScheduledRiskConfirmed(false);
     setScheduled(false);
     setSchedule((s) => ({ ...s, localTime: "", days: [], frequency: "daily" }));
     setStep(1);
@@ -406,15 +549,40 @@ export function TaskCenterView({
               state,
               false,
             );
+            const removedGroup = groupByProvider[row.assignment.provider];
+            if (removedGroup?.tracks.hasServerSealedKeys) {
+              await persistent?.deleteServerSealedKeys?.(row.assignment.provider as ProviderId);
+            }
           }
         }
         for (const provider of providers) {
           assertScope();
+          const group = groupByProvider[provider];
+          const desiredRoute = resolvedTaskRoute(provider);
+          const desiredModel = resolvedTaskModel(provider, desiredRoute);
+          if (isGeminiTrialBlocked(provider, desiredRoute, group, persistent?.geminiTrial))
+            throw Error("gemini_trial_exhausted");
+          if (
+            scheduled &&
+            (desiredRoute === "api_key" || desiredRoute === "platform_trial") &&
+            !scheduledRiskConfirmed
+          )
+            throw Error("byok_risk_unconfirmed");
           const view = available.find((v) => v.connection.provider === provider);
           if (!view || !persistent) throw Error("connection_unavailable");
           const reviewed = state.assignments.find(
             (row: J) => row.assignment.provider === provider,
           )?.assignment;
+          const multiTrack =
+            Boolean(group && resolveAvailableRoutes(group, persistent.geminiTrial).length > 1) ||
+            desiredRoute !== "mcp" ||
+            reviewed?.executionRoute !== undefined;
+          const includeModel =
+            (desiredRoute === "api_key" && desiredModel !== null) ||
+            (reviewed?.modelId !== undefined && desiredModel !== reviewed.modelId);
+          const routeChanged = multiTrack && (reviewed?.executionRoute ?? "mcp") !== desiredRoute;
+          const modelChanged =
+            includeModel && (reviewed?.modelId ?? null) !== (desiredModel ?? null);
           setActivation("prepare");
           const result = await persistent.executeTaskActivation(async (controller, api, assert) => {
             const slotPromise = api(
@@ -440,7 +608,9 @@ export function TaskCenterView({
                   !reviewed ||
                   reviewed.status !== "active" ||
                   reviewed.credential.connectionId !== view.connection.connectionId ||
-                  reviewed.ruleVersion !== state.rules?.definition.ruleVersion;
+                  reviewed.ruleVersion !== state.rules?.definition.ruleVersion ||
+                  routeChanged ||
+                  modelChanged;
                 const [current, prefetchedSlot] = await Promise.all([
                   center.api(center.base(selected.taskId)),
                   willAssign ? loadSlot() : null,
@@ -465,7 +635,7 @@ export function TaskCenterView({
                   throw Error("version_conflict");
                 const fingerprint =
                   packet.kind === "no_change" ? packet.authority.fingerprint : packet.fingerprint;
-                if (packet.kind === "no_change") {
+                if (packet.kind === "no_change" && !routeChanged && !modelChanged) {
                   const credential = view.credential?.reference;
                   if (
                     credential &&
@@ -500,6 +670,8 @@ export function TaskCenterView({
                     slot: slot.slot,
                     identityState: context.identityState,
                     authorityFingerprint: fingerprint,
+                    ...(multiTrack ? { executionRoute: desiredRoute } : {}),
+                    ...(includeModel ? { modelId: desiredModel } : {}),
                   },
                   current,
                   false,
@@ -511,6 +683,15 @@ export function TaskCenterView({
             return true;
           });
           if (result !== true) throw Error("task_activation_unconfirmed");
+          if (scheduled && (desiredRoute === "api_key" || desiredRoute === "platform_trial")) {
+            await persistent.uploadServerSealedKeys?.(
+              provider as ProviderId,
+              undefined,
+              !group?.tracks.mcp,
+            );
+          } else if (group?.tracks.hasServerSealedKeys) {
+            await persistent.deleteServerSealedKeys?.(provider as ProviderId);
+          }
         }
         assertScope();
         await (
@@ -558,6 +739,10 @@ export function TaskCenterView({
       setLocalError("");
       return;
     }
+    if (hasGeminiQuotaBlock) {
+      setLocalError("gemini_trial_exhausted");
+      return;
+    }
     if (scheduled && center.enabled) {
       try {
         new Intl.DateTimeFormat("en", { timeZone: schedule.timeZone });
@@ -602,6 +787,18 @@ export function TaskCenterView({
       const row = currentAssignments.find((entry) => entry.assignment.provider === provider);
       const view = available.find((entry) => entry.connection.provider === provider);
       const credential = view?.credential?.reference;
+      const g = groupByProvider[provider];
+      const desiredRoute = resolvedTaskRoute(provider);
+      const desiredModel = resolvedTaskModel(provider, desiredRoute);
+      const savedRoute = g
+        ? defaultExecutionRoute(g, persistent?.geminiTrial, row?.assignment.executionRoute)
+        : (row?.assignment.executionRoute ?? "mcp");
+      const savedModel = row?.assignment.modelId ?? null;
+      const needsServerKeys =
+        scheduled && (desiredRoute === "api_key" || desiredRoute === "platform_trial");
+      const serverKeysReady = !needsServerKeys || Boolean(g?.tracks.hasServerSealedKeys);
+      const needsServerKeyWipe =
+        (!scheduled || desiredRoute === "mcp") && Boolean(g?.tracks.hasServerSealedKeys);
       return (
         row &&
         credential &&
@@ -609,11 +806,23 @@ export function TaskCenterView({
         !view.error &&
         row.authority?.fingerprint &&
         row.authority?.fingerprint === row.assignment.authorityFingerprint &&
+        savedRoute === desiredRoute &&
+        (desiredRoute !== "api_key" || savedModel === desiredModel) &&
+        serverKeysReady &&
+        !needsServerKeyWipe &&
         Object.entries(credential).every(([key, value]) => row.assignment.credential[key] === value)
       );
     }),
   );
   const confirm = async () => {
+    if (scheduledByokWarning && !scheduledRiskConfirmed) {
+      setLocalError("byok_risk_unconfirmed");
+      return;
+    }
+    if (hasGeminiQuotaBlock) {
+      setLocalError("gemini_trial_exhausted");
+      return;
+    }
     if (unchanged) {
       const reviewed = live.current;
       setLocalBusy(true);
@@ -650,14 +859,206 @@ export function TaskCenterView({
       void configure();
     }
   };
+  const resolvedRunRoute = (assignment: J): ExecutionRoute => {
+    if (runRoutes[assignment.assignmentId]) return runRoutes[assignment.assignmentId];
+    const g = groupByProvider[assignment.provider];
+    return g
+      ? defaultExecutionRoute(g, persistent?.geminiTrial, assignment.executionRoute)
+      : (assignment.executionRoute ?? "mcp");
+  };
+  const resolvedRunModel = (assignment: J, route: ExecutionRoute): string | null => {
+    if (route !== "api_key") return null;
+    if (runModels[assignment.assignmentId]) return runModels[assignment.assignmentId];
+    const g = groupByProvider[assignment.provider];
+    return g ? resolveDefaultModelId(g, route, assignment.modelId) : (assignment.modelId ?? null);
+  };
   const run = async () => {
-    if (!task || busy || !canStartRun || !chosenAgentsCurrent) return;
+    if (!task || !selected || !form || busy || !canStartRun || !chosenAgentsCurrent) return;
+    const selectedRows = directRun.filter((row) => runAgents.includes(row.assignment.assignmentId));
+    const byokTargets = selectedRows.filter(({ assignment }) => {
+      const r = resolvedRunRoute(assignment);
+      return r === "api_key" || r === "platform_trial";
+    });
+    const mcpTargets = selectedRows.filter(
+      ({ assignment }) => resolvedRunRoute(assignment) === "mcp",
+    );
+    for (const { assignment } of byokTargets) {
+      const r = resolvedRunRoute(assignment);
+      if (
+        isGeminiTrialBlocked(
+          assignment.provider,
+          r,
+          groupByProvider[assignment.provider],
+          persistent?.geminiTrial,
+        )
+      ) {
+        setLocalError("gemini_trial_exhausted");
+        return;
+      }
+    }
     setChoosingRun(false);
+    setLocalError("");
     try {
-      const confirmed = await center.command(task, "manual_intent", runAgents);
-      if (confirmed?.taskId === task) showProgress(confirmed.requestId);
+      if (byokTargets.length > 0) {
+        setLocalBusy(true);
+        const inputs =
+          selected.resourceBindings?.length && persistent?.readTaskPlaintextInputs
+            ? ((await persistent.readTaskPlaintextInputs(selected.resourceBindings)) ?? [])
+            : [];
+        for (const { assignment } of byokTargets) {
+          const r = resolvedRunRoute(assignment) as "api_key" | "platform_trial";
+          const m = r === "api_key" ? resolvedRunModel(assignment, r) : undefined;
+          setByokRunNotice({ provider: assignment.provider, done: false });
+          await center.manualByokRun({
+            taskId: task,
+            provider: assignment.provider,
+            executionRoute: r,
+            modelId: m,
+            taskPlaintext: { name: form.name, goal: form.goal, outputSpec: form.outputSpec },
+            inputs,
+            locale,
+          });
+          setByokRunNotice({ provider: assignment.provider, done: true });
+        }
+      }
+      if (mcpTargets.length > 0) {
+        const hasOverride = mcpTargets.some(({ assignment }) => {
+          const m = runModels[assignment.assignmentId];
+          return (
+            Boolean(
+              runRoutes[assignment.assignmentId] &&
+              assignment.executionRoute &&
+              runRoutes[assignment.assignmentId] !== assignment.executionRoute,
+            ) || Boolean(m && m !== assignment.modelId)
+          );
+        });
+        const intentPayload = hasOverride
+          ? mcpTargets.map(({ assignment }) => ({
+              assignmentId: assignment.assignmentId,
+              executionRoute: "mcp" as const,
+              ...(runModels[assignment.assignmentId]
+                ? { modelId: runModels[assignment.assignmentId] }
+                : {}),
+            }))
+          : mcpTargets.map(({ assignment }) => assignment.assignmentId);
+        const confirmed = await center.command(task, "manual_intent", intentPayload);
+        if (confirmed?.taskId === task) showProgress(confirmed.requestId);
+      }
+    } catch (e) {
+      setByokRunNotice(null);
+      if (e instanceof Error && e.message) setLocalError(e.message);
+    } finally {
+      setLocalBusy(false);
+    }
+  };
+  const pendingConsent = detectPendingConsent({
+    record,
+    resourceBindings: model.bindings,
+  });
+  const approvePendingConsent = async (targetProviders: ProviderId[]) => {
+    if (!selected || !record || !persistent || busy) return;
+    setApprovingConsent(true);
+    setLocalError("");
+    try {
+      const state = await center.api(center.base(selected.taskId));
+      const previous = persistent.tasks.find((v) => v.taskId === selected.taskId)?.authority;
+      for (const provider of targetProviders) {
+        const view = available.find((v) => v.connection.provider === provider);
+        if (!view) continue;
+        await persistent.executeTaskActivation(async (controller, api) => {
+          await controller.approveTask(view.connection, selected, {
+            state,
+            previous,
+            packet: model.selectedPacket ?? undefined,
+            beforePublish: async (packet, context) => {
+              const current = await center.api(center.base(selected.taskId));
+              const slot = await api(
+                `/api/v3/provider-connections/${selected.vaultId}/${provider}`,
+              );
+              if (!slot.slot?.currentCredential) throw Error("connection_unavailable");
+              const fp =
+                packet.kind === "no_change" ? packet.authority.fingerprint : packet.fingerprint;
+              await center.command(
+                selected.taskId,
+                "set_assignment",
+                {
+                  slot: slot.slot,
+                  identityState: context.identityState,
+                  authorityFingerprint: fp,
+                },
+                current,
+                false,
+              );
+            },
+          });
+          return true;
+        });
+      }
+      await (
+        center.load as (task: string, force?: boolean, preferCombined?: boolean) => Promise<unknown>
+      )(selected.taskId, true, true);
+      setConsentNotice(true);
+    } catch (e) {
+      setLocalError(e instanceof Error ? e.message : "request_failed");
+    } finally {
+      setApprovingConsent(false);
+    }
+  };
+  const hasChatGptPaidOrMcp = Boolean(
+    groupByProvider.chatgpt?.tracks.apiKey ||
+    groupByProvider.chatgpt?.tracks.mcp ||
+    currentAssignments.some((row) => row.assignment.provider === "chatgpt"),
+  );
+  const copyFreePacketAndOpen = async () => {
+    if (!selected || !form || busy) return;
+    setLocalBusy(true);
+    setLocalError("");
+    setPacketCopyNotice(null);
+    try {
+      const inputs =
+        model.bindings.length && persistent?.readTaskPlaintextInputs
+          ? ((await persistent.readTaskPlaintextInputs(model.bindings)) ?? [])
+          : [];
+      const packetText = buildChatGptFreePacket({
+        taskName: form.name,
+        goal: form.goal,
+        inputs,
+        headers: {
+          taskLabel: t("freePacket.taskLabel"),
+          goalLabel: t("freePacket.goalLabel"),
+          contextLabel: t("freePacket.contextLabel"),
+          outputLabel: t("freePacket.outputLabel"),
+          emptyContext: t("freePacket.emptyContext"),
+          responseDirective: t("freePacket.responseDirective"),
+        },
+      });
+      await navigator.clipboard.writeText(packetText);
+      setPacketCopyNotice("copied");
+      window.open("https://chatgpt.com", "_blank", "noopener,noreferrer");
     } catch {
-      // The command exposes preflight errors and recoverable submissions in the task overview.
+      setPacketCopyNotice("error");
+      setLocalError("clipboard_unavailable");
+    } finally {
+      setLocalBusy(false);
+    }
+  };
+  const submitLocalReport = async () => {
+    if (!selected || !localImportMarkdown.trim() || busy) return;
+    setLocalBusy(true);
+    setLocalError("");
+    try {
+      await center.importLocalReport({
+        task: selected,
+        title: localImportTitle.trim() || form?.name || "ChatGPT Analysis",
+        markdown: localImportMarkdown,
+      });
+      setImportingFreeReport(false);
+      setLocalImportMarkdown("");
+      setLocalImportSaved(true);
+    } catch (e) {
+      setLocalError(e instanceof Error ? e.message : "request_failed");
+    } finally {
+      setLocalBusy(false);
     }
   };
   const remove = async () => {
@@ -721,7 +1122,6 @@ export function TaskCenterView({
       if (live.current.scope === review.scope) setLocalBusy(false);
     }
   };
-  const muse = currentAssignments.find((row) => row.assignment.provider === "muse")?.assignment;
   const waitingForMuse = (request?: J | null) =>
     Boolean(
       muse &&
@@ -1240,35 +1640,171 @@ export function TaskCenterView({
                     </fieldset>
                     <fieldset>
                       <legend>{t("executors")}</legend>
-                      {available.map((v) => (
-                        <label className={styles.check} key={v.connection.provider}>
-                          <input
-                            type="checkbox"
-                            disabled={!center.enabled || !model.bindings.length}
-                            checked={providers.includes(v.connection.provider)}
-                            onChange={(e) => {
-                              const checked = e.target.checked;
-                              const row = assignments.find(
-                                ({ assignment }) =>
-                                  assignment.status === "active" &&
-                                  assignment.provider === v.connection.provider,
-                              );
-                              if (row) {
-                                const { assignmentId, assignmentVersion } = row.assignment;
-                                if (checked) removals.current.delete(assignmentId);
-                                else removals.current.set(assignmentId, assignmentVersion);
-                              }
-                              setProviders((p) =>
-                                checked
-                                  ? [...p, v.connection.provider]
-                                  : p.filter((x) => x !== v.connection.provider),
-                              );
-                            }}
-                          />
-                          {providerName(v.connection.provider)}
-                        </label>
-                      ))}
-                      {providers.includes("muse") && (
+                      {available.map((v) => {
+                        const provider = v.connection.provider;
+                        const checked = providers.includes(provider);
+                        const group = groupByProvider[provider];
+                        const routes = group
+                          ? resolveAvailableRoutes(group, persistent?.geminiTrial)
+                          : (["mcp"] as ExecutionRoute[]);
+                        const route = resolvedTaskRoute(provider);
+                        const modelId = resolvedTaskModel(provider, route);
+                        const models = group?.availableModels?.length
+                          ? group.availableModels
+                          : (group?.apiKey?.availableModels ?? []);
+                        const quotaBlocked = isGeminiTrialBlocked(
+                          provider,
+                          route,
+                          group,
+                          persistent?.geminiTrial,
+                        );
+                        return (
+                          <div className={styles.executorItem} key={provider}>
+                            <label className={styles.check}>
+                              <input
+                                type="checkbox"
+                                disabled={!center.enabled || !model.bindings.length}
+                                checked={checked}
+                                onChange={(e) => {
+                                  const isChecked = e.target.checked;
+                                  const row = assignments.find(
+                                    ({ assignment }) =>
+                                      assignment.status === "active" &&
+                                      assignment.provider === provider,
+                                  );
+                                  if (row) {
+                                    const { assignmentId, assignmentVersion } = row.assignment;
+                                    if (isChecked) removals.current.delete(assignmentId);
+                                    else removals.current.set(assignmentId, assignmentVersion);
+                                  }
+                                  if (isChecked && group) {
+                                    const defRoute = defaultExecutionRoute(
+                                      group,
+                                      persistent?.geminiTrial,
+                                      row?.assignment.executionRoute,
+                                    );
+                                    setTaskRoutes((r) => ({ ...r, [provider]: defRoute }));
+                                    const defModel = resolveDefaultModelId(
+                                      group,
+                                      defRoute,
+                                      row?.assignment.modelId,
+                                    );
+                                    if (defModel) {
+                                      setTaskModels((m) => ({ ...m, [provider]: defModel }));
+                                    }
+                                  }
+                                  setScheduledRiskConfirmed(false);
+                                  setProviders((p) =>
+                                    isChecked ? [...p, provider] : p.filter((x) => x !== provider),
+                                  );
+                                }}
+                              />
+                              {providerName(provider)}
+                            </label>
+                            {checked &&
+                              (routes.length > 1 ||
+                                route !== "mcp" ||
+                                group?.tracks.apiKey ||
+                                group?.tracks.platformTrial ||
+                                provider === "gemini") && (
+                                <div className={styles.executorConfig}>
+                                  <label>
+                                    {t("executionRouteFor", {
+                                      provider: providerName(provider),
+                                    })}
+                                    <select
+                                      aria-label={t("executionRouteFor", {
+                                        provider: providerName(provider),
+                                      })}
+                                      disabled={!center.enabled}
+                                      value={route}
+                                      onChange={(e) => {
+                                        const nextRoute = e.target.value as ExecutionRoute;
+                                        setScheduledRiskConfirmed(false);
+                                        setTaskRoutes((r) => ({ ...r, [provider]: nextRoute }));
+                                        if (nextRoute === "api_key" && group) {
+                                          const defModel = resolveDefaultModelId(group, nextRoute);
+                                          if (defModel) {
+                                            setTaskModels((m) => ({ ...m, [provider]: defModel }));
+                                          }
+                                        }
+                                      }}
+                                    >
+                                      {routes.map((r) => (
+                                        <option key={r} value={r}>
+                                          {r === "platform_trial"
+                                            ? t("routes.platform_trial", {
+                                                remaining: effectiveGeminiTrialRemaining(
+                                                  persistent?.geminiTrial,
+                                                ),
+                                              })
+                                            : t(`routes.${r}`)}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </label>
+                                  {route === "api_key" && (
+                                    <>
+                                      {models.length > 0 && (
+                                        <label>
+                                          {t("modelSelectFor", {
+                                            provider: providerName(provider),
+                                          })}
+                                          <select
+                                            aria-label={t("modelSelectFor", {
+                                              provider: providerName(provider),
+                                            })}
+                                            disabled={!center.enabled}
+                                            value={modelId ?? ""}
+                                            onChange={(e) =>
+                                              setTaskModels((m) => ({
+                                                ...m,
+                                                [provider]: e.target.value,
+                                              }))
+                                            }
+                                          >
+                                            {models.map((m) => (
+                                              <option
+                                                key={m.modelId}
+                                                value={m.modelId}
+                                                disabled={m.status === "paid_tier_required"}
+                                              >
+                                                {m.displayName}
+                                                {m.status === "paid_tier_required"
+                                                  ? ` (${t("paidTierRequired")})`
+                                                  : ""}
+                                              </option>
+                                            ))}
+                                          </select>
+                                        </label>
+                                      )}
+                                      <small className={styles.hint}>
+                                        {t("byokBillingReminder")}
+                                      </small>
+                                    </>
+                                  )}
+                                  {quotaBlocked && (
+                                    <p role="alert" className={styles.hint}>
+                                      {t("geminiTrialExhaustedBlock")}{" "}
+                                      <a
+                                        href="/agents"
+                                        onClick={(e) => {
+                                          if (onNavigate) {
+                                            e.preventDefault();
+                                            onNavigate("agents");
+                                          }
+                                        }}
+                                      >
+                                        {t("goToAgents")}
+                                      </a>
+                                    </p>
+                                  )}
+                                </div>
+                              )}
+                          </div>
+                        );
+                      })}
+                      {providers.includes("muse") && resolvedTaskRoute("muse") === "mcp" && (
                         <p className={styles.hint}>{t("museSaveHint")}</p>
                       )}
                       {persistent?.loadError ? (
@@ -1409,10 +1945,37 @@ export function TaskCenterView({
                           t("none")}
                       </dd>
                       <dt>{t("executors")}</dt>
-                      <dd>{providers.map(providerName).join("、") || t("noExecutor")}</dd>
+                      <dd>
+                        {providers.length
+                          ? providers
+                              .map((p) => {
+                                const r = resolvedTaskRoute(p);
+                                const m = resolvedTaskModel(p, r);
+                                const label = providerName(p);
+                                return m ? `${label} · ${m}` : label;
+                              })
+                              .join("、")
+                          : t("noExecutor")}
+                      </dd>
                       <dt>{t("runMode")}</dt>
                       <dd>{formatSchedule(scheduled ? schedule : null)}</dd>
                     </dl>
+                    {scheduledByokWarning && (
+                      <div className={styles.riskWarning} role="note">
+                        <p>
+                          {t("scheduledByokRiskNotice")}{" "}
+                          <a href="/privacy">{t("privacyPolicyLink")}</a>
+                        </p>
+                        <label className={styles.check}>
+                          <input
+                            type="checkbox"
+                            checked={scheduledRiskConfirmed}
+                            onChange={(e) => setScheduledRiskConfirmed(e.target.checked)}
+                          />
+                          {t("scheduledByokRiskConfirm")}
+                        </label>
+                      </div>
+                    )}
                     {model.preview && !model.preview.valid && (
                       <InlineError message={t("errors.validation_failed")} />
                     )}
@@ -1445,8 +2008,14 @@ export function TaskCenterView({
                     disabled={
                       busy ||
                       Boolean(model.pending) ||
+                      (step === 2 && hasGeminiQuotaBlock) ||
                       (step === 3 &&
-                        Boolean(center.pending || (model.dirty && !model.confirmation)))
+                        Boolean(
+                          center.pending ||
+                          (model.dirty && !model.confirmation) ||
+                          (scheduledByokWarning && !scheduledRiskConfirmed) ||
+                          hasGeminiQuotaBlock,
+                        ))
                     }
                     onClick={step === 3 ? confirm : next}
                   >
@@ -1511,6 +2080,28 @@ export function TaskCenterView({
                     onClick={() => {
                       openedRecord.current = record;
                       removals.current.clear();
+                      const initialRoutes: Record<string, ExecutionRoute> = {};
+                      const initialModels: Record<string, string> = {};
+                      for (const { assignment } of currentAssignments) {
+                        const g = groupByProvider[assignment.provider];
+                        const r = g
+                          ? defaultExecutionRoute(
+                              g,
+                              persistent?.geminiTrial,
+                              assignment.executionRoute,
+                            )
+                          : ((assignment.executionRoute as ExecutionRoute) ?? "mcp");
+                        initialRoutes[
+                          assignment.assignmentId ? assignment.provider : assignment.provider
+                        ] = r;
+                        const m = g
+                          ? resolveDefaultModelId(g, r, assignment.modelId)
+                          : (assignment.modelId ?? null);
+                        if (m) initialModels[assignment.provider] = m;
+                      }
+                      setTaskRoutes(initialRoutes);
+                      setTaskModels(initialModels);
+                      setScheduledRiskConfirmed(false);
                       setProviders(center.executors.providers);
                       setMode("edit");
                       setStep(1);
@@ -1523,6 +2114,47 @@ export function TaskCenterView({
                   results
                 ) : (
                   <div className={styles.transition} key="overview">
+                    {pendingConsent.needed && writable && selected.status === "active" && (
+                      <div
+                        className={styles.consentBanner}
+                        role="region"
+                        aria-label={t("pendingConsentTitle")}
+                      >
+                        <strong>{t("pendingConsentTitle")}</strong>
+                        <p>
+                          {t("pendingConsentBody", {
+                            providers: pendingConsent.providers.map(providerName).join("、"),
+                          })}
+                        </p>
+                        <div>
+                          <button
+                            type="button"
+                            className={styles.primary}
+                            disabled={busy || approvingConsent}
+                            onClick={() => void approvePendingConsent(pendingConsent.providers)}
+                          >
+                            {approvingConsent ? t("approvingConsent") : t("approveConsentAction")}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    {consentNotice && (
+                      <p className={styles.notice} role="status">
+                        {t("consentApprovedNotice")}
+                      </p>
+                    )}
+                    {byokRunNotice && (
+                      <p className={styles.notice} role="status">
+                        {t(byokRunNotice.done ? "byokComplete" : "byokRunning", {
+                          provider: providerName(byokRunNotice.provider),
+                        })}
+                      </p>
+                    )}
+                    {localImportSaved && (
+                      <p className={styles.notice} role="status">
+                        {t("localImportSaved")}
+                      </p>
+                    )}
                     <p className={styles.goal}>{form.goal}</p>
                     <dl>
                       <dt>{t("resources")}</dt>
@@ -1549,7 +2181,7 @@ export function TaskCenterView({
                         {formatSchedule(savedSchedule)}
                         {savedSchedule && (
                           <small className={styles.hint}>
-                            {directRun.length
+                            {autoWakeCount > 0 || (directRun.length > 0 && work.state === "ready")
                               ? t("workSchedule")
                               : hasReportedPlan
                                 ? t("agentReportedPlan")
@@ -1569,43 +2201,48 @@ export function TaskCenterView({
                         )}
                       </dd>
                     </dl>
-                    {task && muse && center.enabled && writable && selected.status === "active" && (
-                      <section
-                        className={styles.museInstructions}
-                        aria-label={t("museInstructions")}
-                      >
-                        <h3>{t("museInstructions")}</h3>
-                        <p>{t("museSendHint")}</p>
-                        {waitingForMuse(currentRequest) ? (
-                          <MusePrompt
-                            key={currentRequest!.snapshot.requestId + locale}
-                            label={t("manualInstruction")}
-                            text={manualPrompt(currentRequest!.snapshot.requestId)}
-                          />
-                        ) : (
-                          <div>
-                            <button
-                              disabled={busy || !canStartRun}
-                              onClick={() => void prepareMuseRun()}
-                            >
-                              {t("prepareManualPrompt")}
-                            </button>
-                          </div>
-                        )}
-                        {savedRules?.schedule && savedSchedule ? (
-                          <MusePrompt
-                            key={task + JSON.stringify(savedSchedule) + locale}
-                            label={t("scheduleInstruction")}
-                            text={t("museSchedulePrompt", {
-                              task,
-                              schedule: formatSchedule(savedSchedule),
-                            })}
-                          />
-                        ) : (
-                          <small>{t("museSetSchedule")}</small>
-                        )}
-                      </section>
-                    )}
+                    {task &&
+                      muse &&
+                      (!museHasApiKey || (muse.executionRoute ?? "mcp") === "mcp") &&
+                      center.enabled &&
+                      writable &&
+                      selected.status === "active" && (
+                        <section
+                          className={styles.museInstructions}
+                          aria-label={t("museInstructions")}
+                        >
+                          <h3>{t("museInstructions")}</h3>
+                          <p>{t("museSendHint")}</p>
+                          {waitingForMuse(currentRequest) ? (
+                            <MusePrompt
+                              key={currentRequest!.snapshot.requestId + locale}
+                              label={t("manualInstruction")}
+                              text={manualPrompt(currentRequest!.snapshot.requestId)}
+                            />
+                          ) : (
+                            <div>
+                              <button
+                                disabled={busy || !canStartRun}
+                                onClick={() => void prepareMuseRun()}
+                              >
+                                {t("prepareManualPrompt")}
+                              </button>
+                            </div>
+                          )}
+                          {savedRules?.schedule && savedSchedule ? (
+                            <MusePrompt
+                              key={task + JSON.stringify(savedSchedule) + locale}
+                              label={t("scheduleInstruction")}
+                              text={t("museSchedulePrompt", {
+                                task,
+                                schedule: formatSchedule(savedSchedule),
+                              })}
+                            />
+                          ) : (
+                            <small>{t("museSetSchedule")}</small>
+                          )}
+                        </section>
+                      )}
                     {center.runState === "error" && (
                       <InlineError
                         message={t("runStatusFailed")}
@@ -1649,6 +2286,41 @@ export function TaskCenterView({
                         )}
                       </p>
                     )}
+                    {!running &&
+                      writable &&
+                      selected.status === "active" &&
+                      center.enabled &&
+                      Boolean(persistent) &&
+                      !hasChatGptPaidOrMcp && (
+                        <section className={styles.freeFallback} aria-label={t("chatgptFreeTitle")}>
+                          <strong>{t("chatgptFreeTitle")}</strong>
+                          <small className={styles.hint}>{t("chatgptFreeHint")}</small>
+                          <div className={styles.freeActions}>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void copyFreePacketAndOpen()}
+                            >
+                              {t("copyPacketOpenChatgpt")}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                setLocalImportTitle(form.name);
+                                setLocalImportMarkdown("");
+                                setLocalImportSaved(false);
+                                setImportingFreeReport(true);
+                              }}
+                            >
+                              {t("pasteReportBack")}
+                            </button>
+                          </div>
+                          {packetCopyNotice === "copied" && (
+                            <small role="status">{t("packetCopiedOpenHint")}</small>
+                          )}
+                        </section>
+                      )}
                     <footer className={styles.footer}>
                       <button
                         className={styles.textButton}
@@ -1657,7 +2329,7 @@ export function TaskCenterView({
                       >
                         {t("delete")}
                       </button>
-                      {(!muse || currentAssignments.length > 1 || running) && (
+                      {(!muse || museHasApiKey || currentAssignments.length > 1 || running) && (
                         <button
                           className={styles.primary}
                           aria-busy={!running && center.runState === "loading"}
@@ -1671,6 +2343,26 @@ export function TaskCenterView({
                           onClick={() => {
                             if (running) showProgress(currentRequest?.snapshot?.requestId);
                             else {
+                              const nextRunRoutes: Record<string, ExecutionRoute> = {};
+                              const nextRunModels: Record<string, string> = {};
+                              for (const row of directRun) {
+                                const a = row.assignment;
+                                const g = groupByProvider[a.provider];
+                                const r = g
+                                  ? defaultExecutionRoute(
+                                      g,
+                                      persistent?.geminiTrial,
+                                      a.executionRoute,
+                                    )
+                                  : ((a.executionRoute as ExecutionRoute) ?? "mcp");
+                                nextRunRoutes[a.assignmentId] = r;
+                                const m = g
+                                  ? resolveDefaultModelId(g, r, a.modelId)
+                                  : (a.modelId ?? null);
+                                if (m) nextRunModels[a.assignmentId] = m;
+                              }
+                              setRunRoutes(nextRunRoutes);
+                              setRunModels(nextRunModels);
                               setRunAgents(directRun.map((a) => a.assignment.assignmentId));
                               setChoosingRun(true);
                             }
@@ -1709,26 +2401,143 @@ export function TaskCenterView({
           <p className={styles.hint}>{t("workRunHint")}</p>
           <fieldset>
             <legend>{t("executors")}</legend>
-            {directRun.map((a) => (
-              <label className={styles.check} key={a.assignment.assignmentId}>
-                <input
-                  type="checkbox"
-                  checked={runAgents.includes(a.assignment.assignmentId)}
-                  onChange={(e) =>
-                    setRunAgents((v) =>
-                      e.target.checked
-                        ? [...v, a.assignment.assignmentId]
-                        : v.filter((id) => id !== a.assignment.assignmentId),
-                    )
-                  }
-                />
-                {providerName(a.assignment.provider)}
-              </label>
-            ))}
+            {directRun.map((a) => {
+              const aid = a.assignment.assignmentId;
+              const provider = a.assignment.provider;
+              const g = groupByProvider[provider];
+              const checked = runAgents.includes(aid);
+              const routes = g
+                ? resolveAvailableRoutes(g, persistent?.geminiTrial)
+                : (["mcp"] as ExecutionRoute[]);
+              const r = resolvedRunRoute(a.assignment);
+              const m = resolvedRunModel(a.assignment, r);
+              const models = g?.availableModels?.length
+                ? g.availableModels
+                : (g?.apiKey?.availableModels ?? []);
+              const quotaBlocked = isGeminiTrialBlocked(provider, r, g, persistent?.geminiTrial);
+              return (
+                <div className={styles.executorItem} key={aid}>
+                  <label className={styles.check}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) =>
+                        setRunAgents((v) =>
+                          e.target.checked ? [...v, aid] : v.filter((id) => id !== aid),
+                        )
+                      }
+                    />
+                    {providerName(provider)}
+                  </label>
+                  {checked &&
+                    (routes.length > 1 ||
+                      r !== "mcp" ||
+                      g?.tracks.apiKey ||
+                      g?.tracks.platformTrial ||
+                      provider === "gemini") && (
+                      <div className={styles.executorConfig}>
+                        <label>
+                          {t("executionRouteFor", { provider: providerName(provider) })}
+                          <select
+                            aria-label={t("executionRouteFor", {
+                              provider: providerName(provider),
+                            })}
+                            value={r}
+                            onChange={(e) => {
+                              const nextRoute = e.target.value as ExecutionRoute;
+                              setRunRoutes((prev) => ({ ...prev, [aid]: nextRoute }));
+                              if (nextRoute === "api_key" && g) {
+                                const defModel = resolveDefaultModelId(g, nextRoute);
+                                if (defModel) {
+                                  setRunModels((prev) => ({ ...prev, [aid]: defModel }));
+                                }
+                              }
+                            }}
+                          >
+                            {routes.map((opt) => (
+                              <option key={opt} value={opt}>
+                                {opt === "platform_trial"
+                                  ? t("routes.platform_trial", {
+                                      remaining: effectiveGeminiTrialRemaining(
+                                        persistent?.geminiTrial,
+                                      ),
+                                    })
+                                  : t(`routes.${opt}`)}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        {r === "api_key" && (
+                          <>
+                            {models.length > 0 && (
+                              <label>
+                                {t("modelSelectFor", { provider: providerName(provider) })}
+                                <select
+                                  aria-label={t("modelSelectFor", {
+                                    provider: providerName(provider),
+                                  })}
+                                  value={m ?? ""}
+                                  onChange={(e) =>
+                                    setRunModels((prev) => ({ ...prev, [aid]: e.target.value }))
+                                  }
+                                >
+                                  {models.map((item) => (
+                                    <option
+                                      key={item.modelId}
+                                      value={item.modelId}
+                                      disabled={item.status === "paid_tier_required"}
+                                    >
+                                      {item.displayName}
+                                      {item.status === "paid_tier_required"
+                                        ? ` (${t("paidTierRequired")})`
+                                        : ""}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            )}
+                            <small className={styles.hint}>{t("byokBillingReminder")}</small>
+                          </>
+                        )}
+                        {quotaBlocked && (
+                          <p role="alert" className={styles.hint}>
+                            {t("geminiTrialExhaustedBlock")}{" "}
+                            <a
+                              href="/agents"
+                              onClick={(e) => {
+                                if (onNavigate) {
+                                  e.preventDefault();
+                                  onNavigate("agents");
+                                }
+                              }}
+                            >
+                              {t("goToAgents")}
+                            </a>
+                          </p>
+                        )}
+                      </div>
+                    )}
+                </div>
+              );
+            })}
           </fieldset>
           <button
             className={styles.primary}
-            disabled={busy || !canStartRun || !chosenAgentsCurrent}
+            disabled={
+              busy ||
+              !canStartRun ||
+              !chosenAgentsCurrent ||
+              directRun.some(
+                (a) =>
+                  runAgents.includes(a.assignment.assignmentId) &&
+                  isGeminiTrialBlocked(
+                    a.assignment.provider,
+                    resolvedRunRoute(a.assignment),
+                    groupByProvider[a.assignment.provider],
+                    persistent?.geminiTrial,
+                  ),
+              )
+            }
             onClick={() => void run()}
           >
             {t("requestRun")}
@@ -1745,9 +2554,18 @@ export function TaskCenterView({
       >
         <div className={styles.progress}>
           {progressRequest?.snapshot?.executors.map((e: J) => {
-            const provider =
-              assignments.find((a) => a.assignment.assignmentId === e.assignmentId)?.assignment
-                .provider ?? "agent";
+            const matched = assignments.find(
+              (a) => a.assignment.assignmentId === e.assignmentId,
+            )?.assignment;
+            const provider = matched?.provider ?? "agent";
+            const r = (e.executionRoute ?? matched?.executionRoute ?? "mcp") as ExecutionRoute;
+            const wakeCap = resolveWakeCapability(
+              provider,
+              r,
+              groupByProvider[provider],
+              work.state,
+              persistent?.geminiTrial,
+            );
             return (
               <div className={styles.progressRow} key={e.assignmentId}>
                 <strong>{providerName(provider)}</strong>
@@ -1758,14 +2576,20 @@ export function TaskCenterView({
                   {t(`stages.${e.stage}`)}
                 </span>
                 {provider === "muse" &&
-                  e.stage === "waiting" &&
-                  waitingForMuse(progressRequest) && (
-                    <MusePrompt
-                      key={progressRequest!.snapshot.requestId + locale}
-                      label={t("manualInstruction")}
-                      text={manualPrompt(progressRequest!.snapshot.requestId)}
-                    />
-                  )}
+                r === "mcp" &&
+                e.stage === "waiting" &&
+                waitingForMuse(progressRequest) ? (
+                  <MusePrompt
+                    key={progressRequest!.snapshot.requestId + locale}
+                    label={t("manualInstruction")}
+                    text={manualPrompt(progressRequest!.snapshot.requestId)}
+                  />
+                ) : e.stage === "waiting" && wakeCap === "conversational_pickup" ? (
+                  <PickupPhraseCard
+                    provider={providerName(provider)}
+                    phrase={localizedPickupPhrase(locale)}
+                  />
+                ) : null}
               </div>
             );
           })}
@@ -1824,6 +2648,48 @@ export function TaskCenterView({
             </div>
           </>
         )}
+      </ReportDialog>
+      <ReportDialog
+        id="chatgpt-free-import"
+        identity={`${center.scope}:${task}:free-import`}
+        open={importingFreeReport && Boolean(center.scope) && Boolean(task)}
+        title={t("localImportTitle")}
+        closeLabel={t("close")}
+        onClose={() => setImportingFreeReport(false)}
+      >
+        <div className={styles.form}>
+          <label>
+            {t("localImportReportTitle")}
+            <input
+              type="text"
+              maxLength={160}
+              value={localImportTitle}
+              onChange={(e) => setLocalImportTitle(e.target.value)}
+            />
+          </label>
+          <label>
+            {t("localImportMarkdown")}
+            <textarea
+              rows={8}
+              value={localImportMarkdown}
+              placeholder={t("localImportMarkdownPlaceholder")}
+              onChange={(e) => setLocalImportMarkdown(e.target.value)}
+            />
+          </label>
+          <div className={styles.footer}>
+            <button type="button" onClick={() => setImportingFreeReport(false)}>
+              {t("cancel")}
+            </button>
+            <button
+              type="button"
+              className={styles.primary}
+              disabled={busy || !localImportMarkdown.trim()}
+              onClick={() => void submitLocalReport()}
+            >
+              {t("saveEncryptedReport")}
+            </button>
+          </div>
+        </div>
       </ReportDialog>
       <ReportDialog
         id="delete-task"

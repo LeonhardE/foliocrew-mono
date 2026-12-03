@@ -14,6 +14,8 @@ import {
   resultPage,
   resultKey,
   persistentResultMetadata,
+  byokResultMetadata,
+  localImportResultMetadata,
   readTaskResult,
   resultRecordPath,
   stateReceipt,
@@ -545,6 +547,11 @@ export function useTaskResults(
       update({ busy: true, error: "" }, scope);
       try {
         if (pending.current && mode !== "retry") throw Error("state_pending");
+        if (row.kind !== "persistent") {
+          assertCurrent();
+          publishState({ ...row, metadata: { ...row.metadata, ...changes } }, scope);
+          return;
+        }
         const path = resultRecordPath(start.workspace.vault!.vaultId, row.metadata.resultId);
         const readMetadata = async () => {
           const raw = await api(path, { fresh: true }, scope);
@@ -689,12 +696,29 @@ export function useTaskResults(
   const providerFor = (row: ResultRow) => {
     if (!scope || live.current.scope !== scope || !live.current.active || !live.current.visible)
       return "agent";
-    const declared = attributions.current.get(resultKey(row))?.provider;
+    const declared =
+      attributions.current.get(resultKey(row))?.provider ?? row.provider ?? row.metadata?.provider;
     if (declared !== undefined)
       return ["muse", "chatgpt", "claude", "gemini"].includes(declared) ? declared : "agent";
     return Object.hasOwn(sourceProviders.providers, row.metadata.connectionId)
       ? sourceProviders.providers[row.metadata.connectionId]
       : "agent";
+  };
+  const modelIdFor = (row: ResultRow): string | null => {
+    if (!scope || live.current.scope !== scope || !live.current.active || !live.current.visible)
+      return null;
+    const m =
+      attributions.current.get(resultKey(row))?.modelId ?? row.modelId ?? row.metadata?.modelId;
+    return typeof m === "string" && m.length > 0 ? m : null;
+  };
+  const executionRouteFor = (row: ResultRow): string | null => {
+    if (!scope || live.current.scope !== scope || !live.current.active || !live.current.visible)
+      return null;
+    const r =
+      attributions.current.get(resultKey(row))?.executionRoute ??
+      row.executionRoute ??
+      row.metadata?.executionRoute;
+    return typeof r === "string" && r.length > 0 ? r : null;
   };
   const taskRows = current.rows
     .filter((r) => r.metadata.taskId === task)
@@ -908,6 +932,33 @@ export function useTaskResults(
         const parsed: ResultRow[] = [];
         for (const item of page.items) {
           if (item.kind === "foreground") continue;
+          if (item.kind === "byok") {
+            if (!["manual", "scheduled"].includes(item.triggerKind))
+              throw Error("invalid_response");
+            const metadata = byokResultMetadata(item.metadata);
+            if (metadata.taskId !== target) throw Error("invalid_response");
+            parsed.push({
+              kind: "byok",
+              metadata,
+              triggerKind: item.triggerKind,
+              provider: metadata.provider,
+              executionRoute: metadata.executionRoute,
+              modelId: metadata.modelId,
+            });
+            continue;
+          }
+          if (item.kind === "local_import") {
+            if (item.triggerKind !== "manual_local_import") throw Error("invalid_response");
+            const metadata = localImportResultMetadata(item.metadata);
+            if (metadata.taskId !== target) throw Error("invalid_response");
+            parsed.push({
+              kind: "local_import",
+              metadata,
+              triggerKind: "manual_local_import",
+              provider: "chatgpt",
+            });
+            continue;
+          }
           if (
             item.kind !== "persistent" ||
             !["manual", "scheduled", "legacy_unknown"].includes(item.triggerKind)
@@ -920,12 +971,27 @@ export function useTaskResults(
         }
         if (new Set(parsed.map(resultKey)).size !== parsed.length) throw Error("invalid_response");
         for (const item of page.items) {
-          if (item.kind !== "persistent") continue;
-          attributions.current.set(`persistent:${item.metadata.resultId}`, {
-            triggerKind: item.triggerKind,
-            provider: item.attribution?.provider,
-            taskId: target,
-          });
+          if (item.kind === "byok") {
+            attributions.current.set(`byok:${item.metadata.resultId}`, {
+              triggerKind: item.triggerKind,
+              provider: item.metadata.provider,
+              executionRoute: item.metadata.executionRoute,
+              modelId: item.metadata.modelId,
+              taskId: target,
+            });
+          } else if (item.kind === "local_import") {
+            attributions.current.set(`local_import:${item.metadata.resultId}`, {
+              triggerKind: "manual_local_import",
+              provider: "chatgpt",
+              taskId: target,
+            });
+          } else if (item.kind === "persistent") {
+            attributions.current.set(`persistent:${item.metadata.resultId}`, {
+              triggerKind: item.triggerKind,
+              provider: item.attribution?.provider,
+              taskId: target,
+            });
+          }
         }
         pageState.cursor = page.nextCursor;
         pageState.done = page.nextCursor === null;
@@ -1079,7 +1145,26 @@ export function useTaskResults(
       void live.current.model.reloadTasks();
     };
     const event = (e: Event) => invalidate((e as CustomEvent).detail ?? {}, true);
+    const createdEvent = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      const v = live.current.workspace.vault;
+      if (!v || !detail || detail.vaultId !== v.vaultId) return;
+      if (detail.taskId) taskPages.current.delete(detail.taskId);
+      if (detail.row && typeof detail.row === "object") {
+        attributions.current.set(resultKey(detail.row), {
+          triggerKind: detail.row.triggerKind,
+          provider: detail.row.provider ?? detail.row.metadata?.provider,
+          executionRoute: detail.row.executionRoute ?? detail.row.metadata?.executionRoute,
+          modelId: detail.row.modelId ?? detail.row.metadata?.modelId,
+          taskId: detail.taskId,
+        });
+        merge([detail.row], scope);
+      } else if (detail.taskId && live.current.model.selected?.taskId === detail.taskId) {
+        void loadTaskPage(detail.taskId, true, true);
+      }
+    };
     window.addEventListener("folioview-task-lifecycle", event);
+    window.addEventListener("folioview-task-results-created", createdEvent);
     if (typeof BroadcastChannel !== "undefined") {
       const c = new BroadcastChannel("folioview-task-lifecycle");
       channel.current = c;
@@ -1087,10 +1172,11 @@ export function useTaskResults(
     }
     return () => {
       window.removeEventListener("folioview-task-lifecycle", event);
+      window.removeEventListener("folioview-task-results-created", createdEvent);
       channel.current?.close();
       channel.current = null;
     };
-  }, [scope, load, update]);
+  }, [scope, load, update, merge, loadTaskPage]);
   const unreadCounts: Record<string, number> = {};
   for (const row of current.rows)
     if (!row.metadata.read && !row.metadata.archived)
@@ -1146,6 +1232,8 @@ export function useTaskResults(
     filters: f,
     actors: [...new Set(taskRows.map(providerFor))],
     providerFor,
+    modelIdFor,
+    executionRouteFor,
     title: (r: ResultRow) =>
       scope && active && state.scope === scope
         ? titles.current.get(resultKey(r))?.version ===
