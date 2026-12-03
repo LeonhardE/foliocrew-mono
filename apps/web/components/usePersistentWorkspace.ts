@@ -7,8 +7,21 @@ import {
   connectionSummary,
   connectionDisplay,
   type ConnectionDisplay,
+  type ExecutionRoute,
+  type GeminiTrialQuota,
+  type ProviderId,
   type WorkEventsSummary,
 } from "@/lib/connection-summary";
+import {
+  clearPersistedMcpV4Request,
+  parseMcpV4HandoffFromLocation,
+  persistPendingMcpV4Request,
+  readMcpV4CompleteReceipt,
+  readMcpV4PendingState,
+  readPersistedMcpV4Request,
+  stripMcpV4HandoffFromUrl,
+  type McpV4PendingState,
+} from "@/lib/mcp-v4-handoff";
 import {
   PersistentExperienceController,
   PersistentExperienceError,
@@ -54,6 +67,11 @@ type State = {
   tasks: PersistentTask[];
   providerStates: Record<string, Record<string, any>>;
   workEvents: WorkEventsSummary | null;
+  geminiTrial: GeminiTrialQuota | null;
+  mcpV4Pending: McpV4PendingState | null;
+  mcpV4Busy: boolean;
+  mcpV4Error: string;
+  hasQueuedMcpV4: boolean;
   revision: number;
   busy: boolean;
   loading: boolean;
@@ -73,6 +91,11 @@ const initial: State = {
   tasks: [],
   providerStates: {},
   workEvents: null,
+  geminiTrial: null,
+  mcpV4Pending: null,
+  mcpV4Busy: false,
+  mcpV4Error: "",
+  hasQueuedMcpV4: false,
   revision: 0,
   busy: false,
   loading: false,
@@ -317,9 +340,10 @@ export function usePersistentWorkspace(
             assert();
             if (p.done) break;
             size += p.value.length;
-            const maximum = /^\/api\/v3\/provider-connections\/[^/]+\/display$/.test(path)
-              ? 1048576
-              : 4194304;
+            const maximum =
+              /^\/api\/v3\/provider-connections\/[^/]+\/display(?:\?version=2)?$/.test(path)
+                ? 1048576
+                : 4194304;
             if (size > maximum) throw new PersistentExperienceError("invalid_response");
             chunks.push(p.value);
           }
@@ -476,6 +500,19 @@ export function usePersistentWorkspace(
           // resource policy or native-plan scan is needed to show a connection.
           const vaultId = start.workspace.vault!.vaultId;
           const summaryPath = `/api/v3/provider-connections/${vaultId}/summary`;
+          const readVersioned = async (basePath: string) => {
+            try {
+              return await api(`${basePath}?version=2`, { coalesceDisplay: true });
+            } catch (error) {
+              if (
+                error instanceof PersistentExperienceError &&
+                ["not_found", "request_failed"].includes(error.code)
+              ) {
+                return api(basePath, { coalesceDisplay: true });
+              }
+              throw error;
+            }
+          };
           let summary: any;
           let caps: any;
           let native: any;
@@ -487,8 +524,8 @@ export function usePersistentWorkspace(
             summary = prepared.summary;
           } else {
             const [, loadedSummary] = transferred
-              ? await Promise.all([refreshParallel!(), api(summaryPath, { coalesceDisplay: true })])
-              : [null, await api(summaryPath, { coalesceDisplay: true })];
+              ? await Promise.all([refreshParallel!(), readVersioned(summaryPath)])
+              : [null, await readVersioned(summaryPath)];
             assert();
             summary = loadedSummary;
             if (!connectionSummary(summary, vaultId))
@@ -511,7 +548,7 @@ export function usePersistentWorkspace(
             throw new PersistentExperienceError("invalid_response");
           await waitForOrigin?.();
           assert();
-          const { muse, chatgpt } = summary.providers;
+          const providerStates = summary.providers as Record<string, Record<string, any>>;
           const states = new Map(
             summary.credentials.map((item) => [item.connectionId, item.state]),
           );
@@ -539,7 +576,7 @@ export function usePersistentWorkspace(
                 continue;
               // Transport or verification failure makes the snapshot unavailable.
               // Never turn an unread credential into reauthorization/disconnection.
-              const slot = (connection.provider === "muse" ? muse : chatgpt).slot,
+              const slot = providerStates[connection.provider]?.slot,
                 ref = slot?.currentCredential;
               // With a provider slot, only its exact current connection needs
               // credential verification. Legacy ambiguous inventories
@@ -586,8 +623,9 @@ export function usePersistentWorkspace(
               !!native.accountLinkEnabled && !!credentials.enabled && !!caps.resourceConsentEnabled,
             executionEnabled: !!caps.executionEnabled,
             views,
-            providerStates: { muse, chatgpt },
+            providerStates,
             workEvents: summary.workEvents ?? null,
+            geminiTrial: summary.geminiTrial ?? null,
             tasks: [],
             busy: false,
             loaded: true,
@@ -606,9 +644,20 @@ export function usePersistentWorkspace(
           ? undefined
           : async (api, assert) => {
               const vaultId = start.workspace.vault!.vaultId;
-              const value = await api(`/api/v3/provider-connections/${vaultId}/display`, {
-                coalesceDisplay: true,
-              });
+              const baseDisplayPath = `/api/v3/provider-connections/${vaultId}/display`;
+              let value: any;
+              try {
+                value = await api(`${baseDisplayPath}?version=2`, { coalesceDisplay: true });
+              } catch (error) {
+                if (
+                  error instanceof PersistentExperienceError &&
+                  ["not_found", "request_failed"].includes(error.code)
+                ) {
+                  value = await api(baseDisplayPath, { coalesceDisplay: true });
+                } else {
+                  throw error;
+                }
+              }
               assert();
               if (!connectionDisplay(value, vaultId))
                 throw new PersistentExperienceError("invalid_response");
@@ -756,6 +805,120 @@ export function usePersistentWorkspace(
     },
     [execute, reload],
   );
+  const mcpV4FetchedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!active || typeof window === "undefined") return;
+    const fromUrl = parseMcpV4HandoffFromLocation();
+    if (fromUrl) {
+      persistPendingMcpV4Request(fromUrl);
+      stripMcpV4HandoffFromUrl();
+      setState((s) => ({ ...s, hasQueuedMcpV4: true }));
+      return;
+    }
+    const persisted = readPersistedMcpV4Request();
+    if (persisted) {
+      setState((s) => (s.hasQueuedMcpV4 ? s : { ...s, hasQueuedMcpV4: true }));
+    }
+  }, [active]);
+  useEffect(() => {
+    if (!active || !scope || !owner || !auth.agentHubConfigured) return;
+    const persisted = readPersistedMcpV4Request();
+    if (!persisted || mcpV4FetchedRef.current === persisted.requestId) return;
+    mcpV4FetchedRef.current = persisted.requestId;
+    const controller = new AbortController();
+    setState((s) => ({ ...s, mcpV4Busy: true, mcpV4Error: "" }));
+    void auth
+      .requestMcpV4Authorization("pending", persisted.requestId, {}, owner, {
+        signal: controller.signal,
+      })
+      .then((raw) => {
+        const pending = readMcpV4PendingState(raw);
+        if (pending.vaultId && pending.vaultId !== scope) {
+          throw new Error("vault_mismatch");
+        }
+        setState((s) => ({
+          ...s,
+          mcpV4Pending: pending,
+          mcpV4Busy: false,
+          mcpV4Error: "",
+          hasQueuedMcpV4: true,
+        }));
+      })
+      .catch((error) => {
+        if (controller.signal.aborted) return;
+        const message = error instanceof Error ? error.message : "request_failed";
+        if (["not_found", "expired", "already_completed", "vault_mismatch"].includes(message)) {
+          clearPersistedMcpV4Request();
+        }
+        setState((s) => ({
+          ...s,
+          mcpV4Pending: null,
+          mcpV4Busy: false,
+          mcpV4Error: message,
+          hasQueuedMcpV4: false,
+        }));
+      });
+    return () => controller.abort();
+  }, [active, auth, owner, scope]);
+  const approveMcpV4Authorization = useCallback(
+    async (includeHoldings = false) => {
+      const pending = live.current.owner ? state.mcpV4Pending : null;
+      if (!pending || !owner) return null;
+      setState((s) => ({ ...s, mcpV4Busy: true, mcpV4Error: "" }));
+      try {
+        const receipt = await execute(
+          async (c) => {
+            const prepared = await c.prepareMcpV4Completion(pending, includeHoldings);
+            const raw = await auth.requestMcpV4Authorization(
+              "complete",
+              pending.requestId,
+              { payload: prepared.payload },
+              owner,
+              { idempotencyKey: prepared.operationId },
+            );
+            return readMcpV4CompleteReceipt(raw);
+          },
+          true,
+          false,
+          undefined,
+          false,
+          120000,
+          false,
+          true,
+        );
+        if (!receipt) return null;
+        clearPersistedMcpV4Request();
+        mcpV4FetchedRef.current = null;
+        setState((s) => ({
+          ...s,
+          mcpV4Pending: null,
+          mcpV4Busy: false,
+          mcpV4Error: "",
+          hasQueuedMcpV4: false,
+        }));
+        if (typeof window !== "undefined") {
+          window.location.assign(receipt.redirectTo);
+        }
+        return receipt;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "request_failed";
+        setState((s) => ({ ...s, mcpV4Busy: false, mcpV4Error: message }));
+        return null;
+      }
+    },
+    [auth, execute, owner, state.mcpV4Pending],
+  );
+  const dismissMcpV4Authorization = useCallback(() => {
+    clearPersistedMcpV4Request();
+    mcpV4FetchedRef.current = null;
+    setState((s) => ({
+      ...s,
+      mcpV4Pending: null,
+      mcpV4Busy: false,
+      mcpV4Error: "",
+      hasQueuedMcpV4: false,
+    }));
+  }, []);
   const visibleState =
     state.owner === owner &&
     (state.hubOrigin === hubOrigin || state.hubOrigin === null || hubOrigin === null)
@@ -785,10 +948,45 @@ export function usePersistentWorkspace(
     providerStates:
       scope !== null && visibleState.scope === scope ? visibleState.providerStates : {},
     workEvents: scope !== null && visibleState.scope === scope ? visibleState.workEvents : null,
+    geminiTrial: scope !== null && visibleState.scope === scope ? visibleState.geminiTrial : null,
+    mcpV4Pending: visibleState.mcpV4Pending,
+    mcpV4Busy: visibleState.mcpV4Busy,
+    mcpV4Error: visibleState.mcpV4Error,
+    hasQueuedMcpV4: visibleState.hasQueuedMcpV4,
     unlocked: !!scope,
     owner,
     reload,
     expectProviderReturn,
+    approveMcpV4Authorization,
+    dismissMcpV4Authorization,
+    connectByokDirect: (provider: ProviderId, apiKey: string, defaultModelId?: string | null) =>
+      perform(async (c) => {
+        const slot = live.current.owner ? visibleState.providerStates[provider]?.slot : null;
+        if (!slot) {
+          await c.directEnrollProvider(provider, visibleState.providerStates[provider]);
+        }
+        await c.saveByok(provider, apiKey, defaultModelId);
+      }),
+    saveByok: (provider: ProviderId, apiKey: string, defaultModelId?: string | null) =>
+      perform((c) => c.saveByok(provider, apiKey, defaultModelId)),
+    deleteByok: (provider: ProviderId) => perform((c) => c.deleteByok(provider)),
+    refreshByokModels: (provider: ProviderId) => perform((c) => c.refreshByokModels(provider)),
+    setByokDefaultModel: (provider: ProviderId, modelId: string | null) =>
+      perform((c) => c.setByokDefaultModel(provider, modelId)),
+    setRoutePreference: (provider: ProviderId, preferredRoute: ExecutionRoute) =>
+      perform((c) => c.setRoutePreference(provider, preferredRoute)),
+    saveClaudeRoutineTrigger: (input: { curlCommand?: string; url?: string; token?: string }) =>
+      perform((c) => c.saveClaudeRoutineTrigger(input)),
+    deleteClaudeRoutineTrigger: () => perform((c) => c.deleteClaudeRoutineTrigger()),
+    enableGeminiTrial: () =>
+      perform(async (c) => {
+        const slot = visibleState.providerStates.gemini?.slot;
+        if (!slot) {
+          await c.directEnrollProvider("gemini", visibleState.providerStates.gemini);
+        }
+        await c.setRoutePreference("gemini", "platform_trial");
+      }),
+    refreshGeminiTrialQuota: () => perform((c) => c.readGeminiTrialQuota()),
     loadTask,
     invalidateTask: (taskId: string) => {
       displayJob.current?.abort();

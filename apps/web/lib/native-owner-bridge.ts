@@ -102,7 +102,9 @@ export class NativeOwnerBridge {
             v.profile === "folioview.persistent-account.v1" &&
             v.requestId === this.requestId &&
             identifier(v.clientId) &&
-            (!Object.hasOwn(v, "provider") || v.provider === "muse" || v.provider === "chatgpt") &&
+            (!Object.hasOwn(v, "provider") ||
+              (typeof v.provider === "string" &&
+                ["muse", "chatgpt", "claude", "gemini"].includes(v.provider))) &&
             v.scope === "runtime:connect" &&
             ["pending", "authorized", "approved"].includes(v.status) &&
             Number.isSafeInteger(v.expiresAt) &&

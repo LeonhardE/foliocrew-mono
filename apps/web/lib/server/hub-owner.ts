@@ -9,7 +9,12 @@ import {
 } from "../task-detail-read";
 import { taskOverviewRequest, TASK_OVERVIEW_PROXY_MS } from "../task-overview-request";
 import { parseTaskOverview, overviewPacketIds } from "../task-overview";
-import { taskCenterRoute, taskCenterRequest, taskCenterResponse } from "./task-center-owner";
+import {
+  taskCenterRoute,
+  taskCenterRequest,
+  taskCenterResponse,
+  trialQuotaResponse,
+} from "./task-center-owner";
 import { isManualPreflightRead, persistentOwnerRoute } from "../persistent-owner-routes";
 import { connectionSummary, connectionDisplay } from "../connection-summary";
 import {
@@ -88,7 +93,8 @@ function summaryResponse(path: string, body: unknown) {
       )) &&
     (body.capabilities === undefined ||
       (capabilitiesResponse(body.capabilities) &&
-        typeof body.capabilities.providerSlots?.enabled === "boolean"))
+        typeof body.capabilities.providerSlots?.enabled === "boolean")) &&
+    (body.geminiTrial === undefined || trialQuotaResponse(body.geminiTrial))
   );
 }
 function displayResponse(path: string, body: unknown) {
@@ -201,11 +207,12 @@ type Rule = {
     | "stage"
     | "commit";
   max: number;
+  bodyless?: boolean;
   operation?: boolean;
   author?: boolean;
   vaultId?: string;
   responseStatus?: 200 | 201;
-  query?: Record<string, "limit" | "cursor" | "persistent-cursor">;
+  query?: Record<string, "limit" | "cursor" | "persistent-cursor" | "version2">;
   cancel?: { slot: string; id?: string };
 };
 type Config = { origin: string; project: string };
@@ -406,7 +413,9 @@ function route(
         ? !decimal(value, 50)
         : kind === "persistent-cursor"
           ? !/^[A-Za-z0-9_-]{22,128}:[1-9][0-9]{0,2}$/.test(value)
-          : !/^[A-Za-z0-9_-]{1,2048}$/.test(value))
+          : kind === "version2"
+            ? value !== "2"
+            : !/^[A-Za-z0-9_-]{1,2048}$/.test(value))
     )
       fail("unsupported_query");
   }
@@ -593,7 +602,8 @@ async function transport(
   if (request.headers.has("x-folioview-authority-delegation")) fail();
   if (request.headers.has("content-encoding")) fail("unsupported_media_type");
   const raw = await bytes(request.body, rule.max, signal);
-  if (rule.kind === "read") return { headers, raw: undefined, token: auth.slice(7) };
+  if (rule.kind === "read" || rule.bodyless)
+    return { headers, raw: undefined, token: auth.slice(7) };
   if (request.headers.get("content-type")?.split(";", 1)[0].toLowerCase() !== "application/json")
     fail("unsupported_media_type");
   const payload = json(raw);
@@ -678,9 +688,10 @@ export function createHubProxy(options: Options = {}) {
         void response.body?.cancel().catch(() => {});
         fail("authorization_unavailable");
       }
+      const pathname = path.split("?", 1)[0];
       return timeProxyResponse(
         await forwardResponse(response, signal, (body) =>
-          path === RESOURCE_DISPLAY_PATH
+          pathname === RESOURCE_DISPLAY_PATH
             ? (() => {
                 try {
                   const display = readResourceDisplay(body);
@@ -693,20 +704,24 @@ export function createHubProxy(options: Options = {}) {
                 }
               })()
             : rule.kind === "task-overview" || rule.kind === "task-detail"
-              ? taskDisplayResponse(path, body, displayRequest, uid)
-              : /^\/api\/v3\/provider-connections\/[^/]+\/display$/.test(path)
-                ? displayResponse(path, body)
-                : /^\/api\/v3\/provider-connections\/[^/]+\/summary$/.test(path)
-                  ? summaryResponse(path, body)
-                  : taskCenterRoute(path, request.method)
-                    ? taskCenterResponse(path, body, headers.get("idempotency-key") ?? undefined) &&
-                      (!path.startsWith("/api/v3/provider-connections/") ||
+              ? taskDisplayResponse(pathname, body, displayRequest, uid)
+              : /^\/api\/v3\/provider-connections\/[^/]+\/display$/.test(pathname)
+                ? displayResponse(pathname, body)
+                : /^\/api\/v3\/provider-connections\/[^/]+\/summary$/.test(pathname)
+                  ? summaryResponse(pathname, body)
+                  : taskCenterRoute(pathname, request.method)
+                    ? taskCenterResponse(
+                        pathname,
+                        body,
+                        headers.get("idempotency-key") ?? undefined,
+                      ) &&
+                      (!pathname.startsWith("/api/v3/provider-connections/") ||
                         !record(body) ||
                         !("credentialReceipt" in body) ||
                         body.credentialReceipt === null ||
                         credentialReceipt(
                           body.credentialReceipt,
-                          headers.get("idempotency-key") ?? path.split("/operations/")[1],
+                          headers.get("idempotency-key") ?? pathname.split("/operations/")[1],
                         ))
                     : rule.cancel
                       ? cancellationResponse(

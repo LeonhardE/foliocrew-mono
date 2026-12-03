@@ -13,6 +13,9 @@ import {
   integer,
   identifier,
   keyId,
+  publicKey,
+  providerSlotId,
+  sealTokenAgentKeys,
   digest,
   fingerprint,
   sign,
@@ -35,6 +38,25 @@ import {
 } from "../../../packages/encrypted-workspace/dist/core.mjs";
 import { VaultError, type Json, type Vault, type RegistryBundle } from "./encrypted-types";
 import { sealHoldingsFacts } from "../../../packages/encrypted-workspace/valuation/dist/holdings.mjs";
+const ALL_PROVIDERS = ["muse", "chatgpt", "claude", "gemini"] as const;
+const b64url = (value: Uint8Array) =>
+  btoa(String.fromCharCode(...value))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+const randomId = (prefix: string, byteLength = 16) =>
+  prefix + b64url(crypto.getRandomValues(new Uint8Array(byteLength)));
+async function generateAgentKeyPair(signing: boolean) {
+  const pair = await crypto.subtle.generateKey(
+    signing ? { name: "ECDSA", namedCurve: "P-256" } : { name: "ECDH", namedCurve: "P-256" },
+    true,
+    signing ? ["sign", "verify"] : ["deriveBits"],
+  );
+  const exported = (await crypto.subtle.exportKey("jwk", pair.privateKey)) as Json;
+  const pub = await publicKey(exported);
+  const kid = await keyId(pub);
+  return { kid, publicJwk: pub, privateJwk: { ...pub, d: exported.d } };
+}
 const AGENT = "folioview.persistent-agent-identity.v1";
 function fail(code = "binding_mismatch"): never {
   throw new VaultError(code);
@@ -259,7 +281,7 @@ export class PersistentOwner {
         a.ownerSubject !== this.ctx.ownerSubject ||
         a.vaultId !== this.ctx.vault.vaultId ||
         a.taskId !== state.taskId ||
-        !["muse", "chatgpt"].includes(a.provider)
+        !ALL_PROVIDERS.includes(a.provider)
       )
         fail();
       ids.add(a.assignmentId);
@@ -372,7 +394,7 @@ export class PersistentOwner {
         !identity ||
         slot.ownerSubject !== this.ctx.ownerSubject ||
         slot.vaultId !== this.ctx.vault.vaultId ||
-        !["muse", "chatgpt"].includes(slot.provider) ||
+        !ALL_PROVIDERS.includes(slot.provider) ||
         slot.slotId !== "provider_" + (await digest([this.ctx.ownerSubject, slot.provider])) ||
         !slot.currentCredential ||
         slot.currentCredential.connectionId !== identity.connectionId ||
@@ -800,7 +822,7 @@ export class PersistentOwner {
       s.ownerSubject !== this.ctx.ownerSubject ||
       s.vaultId !== h.vaultId ||
       s.setupIntentId !== h.setupIntentId ||
-      !["muse", "chatgpt"].includes(s.provider) ||
+      !ALL_PROVIDERS.includes(s.provider) ||
       !s.offer ||
       s.consumedBy !== null ||
       !Number.isSafeInteger(s.issuedAt) ||
@@ -1108,7 +1130,7 @@ export class PersistentOwner {
         state.legacyBlockers.length ||
         !Array.isArray(state.retirementCandidates) ||
         state.retirementCandidates.length > 32 ||
-        !["muse", "chatgpt"].includes(provider)
+        !ALL_PROVIDERS.includes(provider)
       )
         fail("review_required");
       const scope = {
@@ -2044,7 +2066,7 @@ export class PersistentOwner {
         r.authority !== "agent_statement" ||
         r.nativeScheduleAttested !== false ||
         !["enabled", "paused", "removed", "unconfirmed"].includes(r.reportedStatus) ||
-        !["muse", "chatgpt"].includes(r.provider) ||
+        !ALL_PROVIDERS.includes(r.provider) ||
         !Number.isSafeInteger(r.receivedAt) ||
         r.receivedAt < 0 ||
         r.receivedAt > this.ctx.now() ||
@@ -2252,5 +2274,274 @@ export class PersistentOwner {
       purpose: "owner_history",
     });
     return open(record.envelope, await this.ctx.reader(c.recipients.map((r: Json) => r.keyId)), c);
+  }
+  private async buildSlotActivation(args: {
+    provider: string;
+    connectionId: string;
+    clientId: string;
+    audience: string;
+    currentSlot: Json | null;
+    retirementCandidates: Json[];
+    opPrefix: string;
+  }) {
+    const provider = args.provider;
+    if (!ALL_PROVIDERS.includes(provider as (typeof ALL_PROVIDERS)[number]))
+      fail("review_required");
+    identifier(args.connectionId);
+    identifier(args.clientId);
+    if (typeof args.audience !== "string" || !args.audience) fail("invalid_data");
+    if (!Array.isArray(args.retirementCandidates) || args.retirementCandidates.length > 32) fail();
+    const slotId = await providerSlotId(this.ctx.ownerSubject, provider);
+    const scope = {
+      contractVersion: CONTRACT,
+      profile: "folioview.provider-connection-slot.v1",
+      ownerSubject: this.ctx.ownerSubject,
+      vaultId: this.ctx.vault.vaultId,
+      provider,
+      slotId,
+    };
+    const slot = args.currentSlot;
+    if (slot) {
+      exact(slot, [
+        ...Object.keys(scope),
+        "slotVersion",
+        "slotGeneration",
+        "currentCredential",
+        "lastCredential",
+      ]);
+      if (Object.keys(scope).some((k) => !same(slot[k], (scope as Json)[k]))) fail();
+      integer(slot.slotVersion, 1);
+      integer(slot.slotGeneration, 1);
+    }
+    const candidates = [...args.retirementCandidates].sort((a, b) =>
+      String(a.connectionId) < String(b.connectionId) ? -1 : 1,
+    );
+    for (const r of candidates) {
+      exact(r, ["connectionId", "clientId", "credentialGeneration", "credentialFingerprint"]);
+      validate("Identifier", r.connectionId);
+      validate("Identifier", r.clientId);
+      integer(r.credentialGeneration, 1);
+      validate("Digest", r.credentialFingerprint);
+    }
+    const ids = candidates.map((r) => r.connectionId);
+    if (new Set(ids).size !== ids.length) fail();
+    const setupIntentId = randomId("setup_");
+    const agentId = randomId("agent_");
+    const sigPair = await generateAgentKeyPair(true);
+    const encPair = await generateAgentKeyPair(false);
+    const prepared = await this.certifyAgent({
+      connectionId: args.connectionId,
+      clientId: args.clientId,
+      agentId,
+      intentId: setupIntentId,
+      signingPublicJwk: sigPair.publicJwk,
+      encryptionPublicJwk: encPair.publicJwk,
+    });
+    const binding = prepared.body.command;
+    const accepted = await this.registry(
+      prepared.registryUpdate
+        ? [...this.ctx.vault.registryHistory, prepared.registryUpdate.registryBundle]
+        : this.ctx.vault.registryHistory,
+    );
+    const bindingPayload = parsed(bytes(binding.payload), true);
+    const operationId = await op(args.opPrefix, [
+      this.ctx.ownerSubject,
+      this.ctx.vault.vaultId,
+      provider,
+      args.connectionId,
+      setupIntentId,
+    ]);
+    const credPayload = {
+      ...bindingPayload,
+      profile: "folioview.agent-credential.v1",
+      artifactType: "agent_credential_approve",
+      bindingFingerprint: prepared.identity.bindingFingerprint,
+      generation: 1,
+      previousCredentialFingerprint: null,
+      setupIntentId,
+      stableOperationId: operationId,
+      audience: args.audience,
+      expiresAt: bindingPayload.issuedAt + DEFAULT_CREDENTIAL_SECONDS,
+    };
+    const { sig, enc } = accepted.agent(prepared.identity, this.ctx.now());
+    credPayload.expiresAt = Math.min(credPayload.expiresAt, sig.expiresAt, enc.expiresAt);
+    const credApproval = await sign(
+      credPayload,
+      this.ctx.deviceSigningKey,
+      this.ctx.deviceSigningKeyId,
+      "fv-control+jws",
+    );
+    const lease = await approveCredential(credApproval, {
+      registry: accepted,
+      identity: prepared.identity,
+      currentLease: null,
+      setupIntentId,
+      audience: args.audience,
+      now: this.ctx.now(),
+    });
+    const review = { ...scope, retiredCredentials: copy(candidates), tasks: [] };
+    const slotControl = {
+      ...scope,
+      artifactType: "provider_connection_update",
+      action: "activate",
+      rootKeyId: this.ctx.vault.rootKeyId,
+      expectedSlotVersion: slot?.slotVersion ?? 0,
+      expectedSlotGeneration: slot?.slotGeneration ?? 0,
+      previousCredentialFingerprint: slot?.lastCredential.credentialFingerprint ?? null,
+      candidateCredentialFingerprint: lease.credentialFingerprint,
+      reviewDigest: await digest(review),
+      setupIntentId,
+      deviceSigningKeyId: this.ctx.deviceSigningKeyId,
+      stableOperationId: operationId,
+      registrySequence: accepted.sequence,
+      checkpointDigest: accepted.current.digest,
+      keyEpoch: accepted.current.keyEpoch,
+      issuedAt: this.ctx.now(),
+    };
+    const slotApproval = await sign(
+      slotControl,
+      this.ctx.deviceSigningKey,
+      this.ctx.deviceSigningKeyId,
+      "fv-control+jws",
+    );
+    return {
+      slotCommand: {
+        approval: slotApproval,
+        review,
+        credential: { binding, approval: credApproval },
+      },
+      operationId,
+      registryUpdate: prepared.registryUpdate,
+      accepted,
+      identity: prepared.identity,
+      lease,
+      sigPair,
+      encPair,
+    };
+  }
+  async directProviderSlotEnrollment(args: Json) {
+    exact(args, ["provider", "hubOrigin", "providerState"]);
+    const state = args.providerState;
+    if (
+      !state ||
+      state.contractVersion !== CONTRACT ||
+      state.profile !== "folioview.provider-connection-slot.v1" ||
+      state.requiresFreshGrants !== true ||
+      !Array.isArray(state.legacyBlockers) ||
+      state.legacyBlockers.length ||
+      !Array.isArray(state.retirementCandidates)
+    )
+      fail("review_required");
+    const activation = await this.buildSlotActivation({
+      provider: args.provider,
+      connectionId: randomId("conn_"),
+      clientId: `direct_${args.provider}`,
+      audience: args.hubOrigin,
+      currentSlot: state.slot ?? null,
+      retirementCandidates: state.retirementCandidates,
+      opPrefix: "direct_slot_",
+    });
+    return {
+      registryUpdate: activation.registryUpdate,
+      operationId: activation.operationId,
+      body: {
+        contractVersion: CONTRACT,
+        command: activation.slotCommand,
+      },
+    };
+  }
+  async mcpV4Authorization(args: Json) {
+    exact(args, [
+      "pending",
+      ...(Object.hasOwn(args ?? {}, "consentSources") ? ["consentSources"] : []),
+    ]);
+    const p = args.pending;
+    if (!p || !ALL_PROVIDERS.includes(p.provider) || !Array.isArray(p.retirementCandidates))
+      fail("review_required");
+    const activation = await this.buildSlotActivation({
+      provider: p.provider,
+      connectionId: p.connectionId,
+      clientId: p.clientId,
+      audience: p.audience,
+      currentSlot: p.currentSlot ?? null,
+      retirementCandidates: p.retirementCandidates,
+      opPrefix: "mcpv4_slot_",
+    });
+    const tokenKeyBytes = crypto.getRandomValues(new Uint8Array(32));
+    const tokenSealedAgentKeys = await sealTokenAgentKeys(
+      {
+        privateSchemaVersion: 1,
+        agentSigningKeyId: activation.sigPair.kid,
+        agentEncryptionKeyId: activation.encPair.kid,
+        agentSigningPrivateJwk: activation.sigPair.privateJwk,
+        agentEncryptionPrivateJwk: activation.encPair.privateJwk,
+      },
+      {
+        wrappingKey: tokenKeyBytes,
+        ownerSubject: this.ctx.ownerSubject,
+        vaultId: this.ctx.vault.vaultId,
+        connectionId: p.connectionId,
+        credentialFingerprint: activation.lease.credentialFingerprint,
+      },
+    );
+    let resourceConsent: Json | undefined;
+    if (Array.isArray(args.consentSources) && args.consentSources.length > 0) {
+      if (args.consentSources.length > 10) fail();
+      const proposals = args.consentSources.map((source: Json) => ({
+        ref: source.ref,
+        sourceEpoch: source.sourceEpoch,
+        fromRevision: source.revision,
+        versionPolicy: "current_and_future",
+        selectedHistory: [],
+        expectedPermissionEpoch: 0,
+      }));
+      const consentOpId = await op("consent_op_", [
+        activation.identity.bindingFingerprint,
+        0,
+        proposals,
+      ]);
+      const consentPayload = {
+        contractVersion: CONTRACT,
+        profile: CONSENT_PROFILE,
+        ...Object.fromEntries(BINDING.map((k) => [k, (activation.identity as Json)[k]])),
+        artifactType: "persistent_resource_approval",
+        consentId: await op("consent_", [
+          this.ctx.ownerSubject,
+          this.ctx.vault.vaultId,
+          p.connectionId,
+        ]),
+        purpose: "analysis",
+        authorKeyId: this.ctx.vault.rootKeyId,
+        stableOperationId: consentOpId,
+        expectedVersion: 0,
+        expectedConsentDigest: null,
+        issuedAt: this.ctx.now(),
+        registrySequence: activation.accepted.sequence,
+        checkpointDigest: activation.accepted.current.digest,
+        keyEpoch: activation.accepted.current.keyEpoch,
+        resources: proposals,
+      };
+      validate("PersistentResourceApprovalPayload", consentPayload);
+      resourceConsent = {
+        command: await sign(
+          consentPayload,
+          this.ctx.root,
+          this.ctx.vault.rootKeyId,
+          "fv-control+jws",
+        ),
+        operationId: consentOpId,
+      };
+    }
+    return {
+      registryUpdate: activation.registryUpdate,
+      operationId: activation.operationId,
+      payload: {
+        vaultId: this.ctx.vault.vaultId,
+        slotCommand: activation.slotCommand,
+        tokenSealedAgentKeys,
+        tokenKey: b64url(tokenKeyBytes),
+        ...(resourceConsent ? { resourceConsent } : {}),
+      },
+    };
   }
 }

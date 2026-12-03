@@ -75,7 +75,10 @@ export function isManualPreflightRead(path: string, method: string) {
   return method === "GET" && manualPreflight.test(path);
 }
 
-/** Shared by the browser admission boundary and the server proxy. No query strings. */
+export const OWNER_PROVIDERS = ["muse", "chatgpt", "claude", "gemini"] as const;
+const PROVIDERS_RE = "(?:muse|chatgpt|claude|gemini)";
+
+/** Shared by the browser admission boundary and the server proxy. Only allowlisted query params. */
 export function taskCenterRoute(path: string, method: string) {
   if (
     method === "GET" &&
@@ -91,22 +94,86 @@ export function taskCenterRoute(path: string, method: string) {
     new RegExp(`^/api/v3/private-display-names/${ID}/holdings/${ID}/commands$`).test(path)
   )
     return { kind: "center" as const, max: 16384, operation: true, responseStatus: 201 as const };
-  const providerPath = new RegExp(
-    `^/api/v3/provider-connections/${ID}/(?:muse|chatgpt)(?:/operations/${OP})?$`,
-  );
   if (
     method === "GET" &&
     (path === "/api/v3/provider-connections/capabilities" ||
-      new RegExp(`^/api/v3/provider-connections/${ID}/(?:summary|display)$`).test(path) ||
-      new RegExp(`^/api/v3/provider-connections/${ID}/chatgpt/work-events$`).test(path) ||
+      new RegExp(`^/api/v3/provider-connections/${ID}/(?:summary|display)$`).test(path))
+  )
+    return {
+      kind: "read" as const,
+      max: 0,
+      responseStatus: 200 as const,
+      query: { version: "version2" as const },
+    };
+  const providerPath = new RegExp(
+    `^/api/v3/provider-connections/${ID}/${PROVIDERS_RE}(?:/operations/${OP})?$`,
+  );
+  if (
+    method === "GET" &&
+    (new RegExp(`^/api/v3/provider-connections/${ID}/chatgpt/work-events$`).test(path) ||
+      new RegExp(`^/api/v3/provider-connections/${ID}/gemini/trial-quota$`).test(path) ||
+      new RegExp(`^/api/v3/provider-connections/${ID}/claude/routine-trigger$`).test(path) ||
+      new RegExp(`^/api/v3/provider-connections/${ID}/${PROVIDERS_RE}/byok$`).test(path) ||
       providerPath.test(path))
   )
     return { kind: "read" as const, max: 0, responseStatus: 200 as const };
   if (
     method === "POST" &&
-    new RegExp(`^/api/v3/provider-connections/${ID}/(?:muse|chatgpt)/commands$`).test(path)
+    new RegExp(`^/api/v3/provider-connections/${ID}/${PROVIDERS_RE}/commands$`).test(path)
   )
     return { kind: "center" as const, max: 140000, operation: true, responseStatus: 201 as const };
+  if (
+    method === "POST" &&
+    new RegExp(`^/api/v3/provider-connections/${ID}/${PROVIDERS_RE}/direct-enroll$`).test(path)
+  )
+    return { kind: "center" as const, max: 180000, operation: true, responseStatus: 201 as const };
+  if (
+    method === "PUT" &&
+    new RegExp(`^/api/v3/provider-connections/${ID}/${PROVIDERS_RE}/server-sealed-keys$`).test(path)
+  )
+    return { kind: "center" as const, max: 32768, responseStatus: 200 as const };
+  if (
+    method === "DELETE" &&
+    new RegExp(`^/api/v3/provider-connections/${ID}/${PROVIDERS_RE}/server-sealed-keys$`).test(path)
+  )
+    return { kind: "center" as const, max: 0, bodyless: true, responseStatus: 200 as const };
+  if (
+    method === "PUT" &&
+    new RegExp(`^/api/v3/provider-connections/${ID}/${PROVIDERS_RE}/route-preference$`).test(path)
+  )
+    return { kind: "center" as const, max: 4096, responseStatus: 200 as const };
+  if (
+    method === "PUT" &&
+    new RegExp(`^/api/v3/provider-connections/${ID}/${PROVIDERS_RE}/byok$`).test(path)
+  )
+    return { kind: "center" as const, max: 8192, responseStatus: 200 as const };
+  if (
+    method === "DELETE" &&
+    new RegExp(`^/api/v3/provider-connections/${ID}/${PROVIDERS_RE}/byok$`).test(path)
+  )
+    return { kind: "center" as const, max: 0, bodyless: true, responseStatus: 200 as const };
+  if (
+    method === "POST" &&
+    new RegExp(`^/api/v3/provider-connections/${ID}/${PROVIDERS_RE}/byok/refresh-models$`).test(
+      path,
+    )
+  )
+    return { kind: "center" as const, max: 1024, responseStatus: 200 as const };
+  if (
+    method === "PATCH" &&
+    new RegExp(`^/api/v3/provider-connections/${ID}/${PROVIDERS_RE}/byok/default-model$`).test(path)
+  )
+    return { kind: "center" as const, max: 2048, responseStatus: 200 as const };
+  if (
+    method === "PUT" &&
+    new RegExp(`^/api/v3/provider-connections/${ID}/claude/routine-trigger$`).test(path)
+  )
+    return { kind: "center" as const, max: 8192, responseStatus: 200 as const };
+  if (
+    method === "DELETE" &&
+    new RegExp(`^/api/v3/provider-connections/${ID}/claude/routine-trigger$`).test(path)
+  )
+    return { kind: "center" as const, max: 0, bodyless: true, responseStatus: 200 as const };
   if (
     method === "GET" &&
     (path === "/api/v3/task-center/capabilities" ||

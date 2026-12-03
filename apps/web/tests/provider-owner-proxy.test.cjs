@@ -47,7 +47,15 @@ test("provider activation is a closed Owner command with no transferred task sco
     false,
   );
   assert.equal(
-    dto.taskCenterRoute("/api/v3/provider-connections/vault_A/claude/commands", "POST"),
+    dto.taskCenterRoute("/api/v3/provider-connections/vault_A/claude/commands", "POST").max,
+    140000,
+  );
+  assert.equal(
+    dto.taskCenterRoute("/api/v3/provider-connections/vault_A/gemini/direct-enroll", "POST").max,
+    180000,
+  );
+  assert.equal(
+    dto.taskCenterRoute("/api/v3/provider-connections/vault_A/unknown/commands", "POST"),
     null,
   );
   assert.equal(dto.taskCenterRoute(root + "/agent/run", "POST"), null);

@@ -1,4 +1,13 @@
+import type {
+  ApiKeySummary,
+  ByokModelInfo,
+  ExecutionRoute,
+  ProviderId,
+  ProviderTracks,
+  RoutineTriggerSummary,
+} from "./connection-summary";
 import type { PersistentConnectionView } from "./persistent-experience-controller";
+const ALL_PROVIDERS: readonly ProviderId[] = ["muse", "chatgpt", "claude", "gemini"];
 type J = Record<string, any>;
 // The Hub's native OAuth authorization code expires five minutes after approval.
 const ACCOUNT_EXCHANGE_SECONDS = 300;
@@ -8,7 +17,7 @@ export function providerGroups(
   states: Record<string, J>,
   now: number,
 ) {
-  return ["muse", "chatgpt"].map((provider) => {
+  return ALL_PROVIDERS.map((provider: ProviderId) => {
     const rows = views.filter((v) => v.connection.provider === provider),
       state = states[provider],
       slot = state?.slot;
@@ -74,6 +83,48 @@ export function providerGroups(
       [candidate, current].find(
         (view) => view?.pending && [undefined, "credential", "identity"].includes(view.pendingKind),
       ) ?? null;
-    return { provider, current, history, accountStep, pending, reviewRequired } as const;
+    const dispatchMode = (state?.dispatchMode ?? "unconnected") as
+      "auto_wake" | "conversational_pickup" | "unconnected";
+    const autoWakeStatus = (state?.autoWakeStatus ?? null) as string | null;
+    const preferredRoute = (state?.preferredRoute ?? null) as ExecutionRoute | null;
+    const availableModels = (
+      Array.isArray(state?.availableModels) ? state.availableModels : []
+    ) as ByokModelInfo[];
+    const defaultModelId = (state?.defaultModelId ?? null) as string | null;
+    const tracks = (state?.tracks ?? {
+      mcp: Boolean(current),
+      apiKey: false,
+      platformTrial: false,
+      hasTokenSealedKeys: false,
+      hasServerSealedKeys: false,
+    }) as ProviderTracks;
+    const apiKey = (state?.apiKey ?? {
+      configured: false,
+      keyHint: null,
+      fingerprint: null,
+      encryptionScheme: null,
+      availableModels: [],
+      defaultModelId: null,
+      paidTierConfirmed: null,
+      modelsUpdatedAt: null,
+      updatedAt: null,
+    }) as ApiKeySummary;
+    const routineTrigger = (state?.routineTrigger ?? null) as RoutineTriggerSummary | null;
+    return {
+      provider,
+      current,
+      history,
+      accountStep,
+      pending,
+      reviewRequired,
+      dispatchMode,
+      autoWakeStatus,
+      preferredRoute,
+      availableModels,
+      defaultModelId,
+      tracks,
+      apiKey,
+      routineTrigger,
+    } as const;
   });
 }

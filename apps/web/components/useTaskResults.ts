@@ -118,7 +118,7 @@ export function useTaskResults(
     titleActive = useRef(0);
   const reportProviders = useRef({
     scope: sessionScope,
-    providers: {} as Record<string, "muse" | "chatgpt">,
+    providers: {} as Record<string, "muse" | "chatgpt" | "claude" | "gemini">,
     at: 0,
     ready: false,
     loading: false,
@@ -681,7 +681,7 @@ export function useTaskResults(
     reportProviders.current.scope === scope
       ? reportProviders.current
       : {
-          providers: {} as Record<string, "muse" | "chatgpt">,
+          providers: {} as Record<string, "muse" | "chatgpt" | "claude" | "gemini">,
           ready: false,
           loading: false,
           error: "",
@@ -690,7 +690,8 @@ export function useTaskResults(
     if (!scope || live.current.scope !== scope || !live.current.active || !live.current.visible)
       return "agent";
     const declared = attributions.current.get(resultKey(row))?.provider;
-    if (declared !== undefined) return ["muse", "chatgpt"].includes(declared) ? declared : "agent";
+    if (declared !== undefined)
+      return ["muse", "chatgpt", "claude", "gemini"].includes(declared) ? declared : "agent";
     return Object.hasOwn(sourceProviders.providers, row.metadata.connectionId)
       ? sourceProviders.providers[row.metadata.connectionId]
       : "agent";

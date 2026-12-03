@@ -84,6 +84,12 @@ export function createVaultKernel(
             case "prepareAgentCredential":
               result = await core.prepareAgentCredential(args);
               break;
+            case "prepareDirectProviderSlot":
+              result = await core.prepareDirectProviderSlot(args);
+              break;
+            case "prepareMcpV4Authorization":
+              result = await core.prepareMcpV4Authorization(args);
+              break;
             case "verifyHistoricalPolicy":
               result = await core.verifyHistoricalPolicy(args);
               break;

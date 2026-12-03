@@ -6371,6 +6371,17 @@ export class VaultCore {
     const packet = await (await this.persistentOwner(actor)).credentialEnrollment(value);
     return { ...packet, localPending: await this.persistentLocal(packet) };
   }
+  async prepareDirectProviderSlot(args: Json) {
+    exact(args, ["provider", "hubOrigin", "providerState"]);
+    return (await this.persistentOwner()).directProviderSlotEnrollment(args);
+  }
+  async prepareMcpV4Authorization(args: Json) {
+    exact(args, [
+      "pending",
+      ...(Object.hasOwn(args ?? {}, "consentSources") ? ["consentSources"] : []),
+    ]);
+    return (await this.persistentOwner()).mcpV4Authorization(args);
+  }
   async verifyHistoricalPolicy(args: Json) {
     exact(args, ["actor", "identityState", "resourceState", "receipts"]);
     return (await this.persistentOwner(args.actor, false)).historicalPolicy(

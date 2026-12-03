@@ -679,11 +679,11 @@ test("slow or failed connection reads never render an invented disconnection or 
       assert.ok(buttons.every(([tag]) => tag.includes('disabled=""')));
     }
     const empty = render(locale, true, null, null, null, { model: { views: [] } });
-    assert.equal((empty.match(/Not connected|未连接/g) ?? []).length, 2);
+    assert.equal((empty.match(/Not connected|未连接/g) ?? []).length, 4);
     assert.ok(
       empty
         .match(/<article[^>]*>[\s\S]*?<\/article>/g)
-        .slice(0, 2)
+        .slice(0, 4)
         .every((card) => !card.match(/<button[^>]*>/)[0].includes("disabled")),
     );
   }

@@ -124,3 +124,31 @@
   padding-block: 1.5rem;
   font-size: 0.95rem;
 }
+
+.policy-lang-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.policy-lang-btn {
+  appearance: none;
+  border: 1px solid var(--rule);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.9rem;
+  padding: 0.25rem 0.7rem;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.policy-lang-btn[aria-pressed="true"] {
+  border-color: var(--link);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.policy [data-privacy-lang][hidden] {
+  display: none;
+}
