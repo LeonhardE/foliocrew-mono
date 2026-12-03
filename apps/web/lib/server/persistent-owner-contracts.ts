@@ -101,7 +101,7 @@ function planReceipt(v: unknown) {
     integer(v.version, 1) &&
     hash(v.requestDigest) &&
     hash(v.taskPublicationFingerprint) &&
-    ["muse", "chatgpt"].includes(String(v.provider)) &&
+    ["muse", "chatgpt", "claude", "gemini"].includes(String(v.provider)) &&
     nullable(v.planReferenceHash, hash) &&
     ["enabled", "paused", "removed", "unconfirmed"].includes(String(v.reportedStatus)) &&
     integer(v.reportedAt, 0) &&
@@ -335,7 +335,7 @@ function credentialResponse(
       nullable(v.consumedBy, op) &&
       typeof v.issuer === "string" &&
       /^https:\/\/[^/]+$/.test(v.issuer) &&
-      ["muse", "chatgpt"].includes(String(v.provider)) &&
+      ["muse", "chatgpt", "claude", "gemini"].includes(String(v.provider)) &&
       nullable(v.predecessorConnectionId, id)
     );
   return credentialReceipt(v, method === "GET" ? p[7] : operationId);
@@ -381,7 +381,7 @@ export function persistentResponse(
       id(x.connectionId) &&
       id(x.clientId) &&
       id(x.vaultId) &&
-      ["muse", "chatgpt"].includes(String(x.provider)) &&
+      ["muse", "chatgpt", "claude", "gemini"].includes(String(x.provider)) &&
       ["active", "revoked"].includes(String(x.status)) &&
       ["connected", "revoked", "relogin_required", "connecting"].includes(String(x.accountState)) &&
       integer(x.linkedAt, 0);

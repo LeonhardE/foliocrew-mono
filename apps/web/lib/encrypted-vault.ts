@@ -2039,6 +2039,18 @@ export class EncryptedVaultSession {
   async prepareAgentCredential(args: Json) {
     return this.preparePersistent("prepareAgentCredential", args);
   }
+  async prepareDirectProviderSlot(args: Json) {
+    const g = this.generation,
+      value = await this.rpc("prepareDirectProviderSlot", args);
+    this.assert(g);
+    return value;
+  }
+  async prepareMcpV4Authorization(args: Json) {
+    const g = this.generation,
+      value = await this.rpc("prepareMcpV4Authorization", args);
+    this.assert(g);
+    return value;
+  }
   async inspectAgentCredential(args: Json) {
     const g = this.generation,
       value = await this.rpc("inspectAgentCredential", args);

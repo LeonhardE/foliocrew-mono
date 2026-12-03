@@ -3034,7 +3034,7 @@ test("task-center and provider controls cross the real browser boundary with clo
         headers: { Authorization: "Bearer forged" },
       },
     ],
-    ["/api/v3/provider-connections/vault_A/claude", {}],
+    ["/api/v3/provider-connections/vault_A/unknown", {}],
     ["/api/v3/provider-connections/vault_A/summary?owner=other", {}],
     ["/api/v3/provider-connections/vault_A/display?owner=other", {}],
     ["/api/v3/provider-connections/vault_A/display", { method: "POST", json: {} }],

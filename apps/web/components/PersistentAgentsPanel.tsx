@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { useLocale, useTranslations } from "next-intl";
+import type { ExecutionRoute, ProviderId } from "@/lib/connection-summary";
 import { useAuth } from "./AuthProvider";
 import type { HoldingsWorkspace } from "./useHoldingsWorkspace";
 import type { PersistentWorkspaceModel } from "./usePersistentWorkspace";
@@ -36,7 +37,13 @@ const accountAction = {
   accountRelinkNeeded: "relinkAccount",
 } as const;
 type Json = Record<string, any>;
-const providerName = (provider: string) => (provider === "chatgpt" ? "ChatGPT" : "Muse");
+const PROVIDER_LABELS: Record<string, string> = {
+  muse: "Muse",
+  chatgpt: "ChatGPT",
+  claude: "Claude",
+  gemini: "Gemini",
+};
+const providerName = (provider: string) => PROVIDER_LABELS[provider] ?? "Muse";
 export function AgentConnectionDuration({
   seconds,
   pending,
@@ -102,6 +109,9 @@ export function PersistentAgentsPanel({
     [moreOptionsOpen, setMoreOptionsOpen] = useState(false),
     [approvedProvider, setApprovedProvider] = useState<string | null>(null),
     [actionBusyProvider, setActionBusyProvider] = useState<string | null>(null),
+    [includeHoldingsV4, setIncludeHoldingsV4] = useState(false),
+    [byokInputs, setByokInputs] = useState<Record<string, string>>({}),
+    [claudeCurlInput, setClaudeCurlInput] = useState(""),
     [now, setNow] = useState(() => Date.now() / 1000);
   const handoff = useRef<AgentAuthorizationHandoff | null>(null),
     reviewedHandoff = useRef<{ value: AgentAuthorizationHandoff; scope: string } | null>(null),
@@ -343,7 +353,12 @@ export function PersistentAgentsPanel({
   const helpIsPairing = helpGroup?.accountStep === "pairingNeeded";
   const helpIsRelink = helpGroup?.accountStep === "accountRelinkNeeded";
   const connectorOrigin = brandOrigin ?? origin;
-  const connectorAddress = connectorOrigin && `${connectorOrigin}/mcp/v3`;
+  const connectorAddressFor = (provider: string) =>
+    connectorOrigin &&
+    (provider === "claude" || provider === "gemini"
+      ? `${connectorOrigin}/mcp/v4`
+      : `${connectorOrigin}/mcp/v3`);
+  const connectorAddress = connectorAddressFor(help ?? "muse");
   const museClientId =
     help === "muse" && !helpIsPairing && !helpIsRelink && connectorOrigin === BRANDED_AGENT_ORIGIN
       ? PUBLIC_MUSE_CLIENT_ID
@@ -355,12 +370,16 @@ export function PersistentAgentsPanel({
       : connectorAddress && help
         ? help === "chatgpt"
           ? t("chatgptConnectionPrompt", { address: connectorAddress })
-          : museClientId
-            ? t("museConnectionPromptWithClient", {
-                address: connectorAddress,
-                clientId: museClientId,
-              })
-            : t("museConnectionPrompt", { address: connectorAddress })
+          : help === "claude"
+            ? t("claudeConnectionPrompt", { address: connectorAddress })
+            : help === "gemini"
+              ? t("geminiConnectionPrompt", { address: connectorAddress })
+              : museClientId
+                ? t("museConnectionPromptWithClient", {
+                    address: connectorAddress,
+                    clientId: museClientId,
+                  })
+                : t("museConnectionPrompt", { address: connectorAddress })
         : null;
   const finishConnectionMessage = t("finishConnectionPrompt");
   const copyMessage = async (message: string) => {
@@ -661,6 +680,57 @@ export function PersistentAgentsPanel({
         hasContent={ready}
         label={t(ready ? "refreshing" : "loading")}
       />
+      {!model.unlocked && model.hasQueuedMcpV4 && (
+        <div className={styles.fallbackNotice} role="status">
+          {t("mcpV4UnlockNotice")}
+        </div>
+      )}
+      {model.unlocked && model.mcpV4Busy && !model.mcpV4Pending && (
+        <div className={styles.fallbackNotice} role="status">
+          {t("mcpV4Preparing")}
+        </div>
+      )}
+      {model.unlocked && model.mcpV4Pending && (
+        <div
+          className={styles.mcpV4Card}
+          role="region"
+          aria-label={t("mcpV4Title", { provider: providerName(model.mcpV4Pending.provider) })}
+        >
+          <div className={styles.mcpV4Header}>
+            <ProviderMark provider={model.mcpV4Pending.provider} />
+            <h2>{t("mcpV4Title", { provider: providerName(model.mcpV4Pending.provider) })}</h2>
+          </div>
+          <p>{t("mcpV4ScopeSummary", { provider: providerName(model.mcpV4Pending.provider) })}</p>
+          <label className={styles.mcpV4OptIn}>
+            <input
+              type="checkbox"
+              checked={includeHoldingsV4}
+              disabled={model.mcpV4Busy || !workspace.canWriteState}
+              onChange={(event) => setIncludeHoldingsV4(event.target.checked)}
+            />
+            <span>
+              {t("mcpV4HoldingsOptIn", { provider: providerName(model.mcpV4Pending.provider) })}
+            </span>
+          </label>
+          {model.mcpV4Error && <p className={styles.note}>{model.mcpV4Error}</p>}
+          <div className={styles.actions}>
+            <button
+              className={styles.primary}
+              disabled={model.mcpV4Busy || !workspace.canWriteState}
+              onClick={() => void model.approveMcpV4Authorization?.(includeHoldingsV4)}
+            >
+              {t("mcpV4Confirm", { provider: providerName(model.mcpV4Pending.provider) })}
+            </button>
+            <button
+              className={styles.textButton}
+              disabled={model.mcpV4Busy}
+              onClick={() => model.dismissMcpV4Authorization?.()}
+            >
+              {t("cancel")}
+            </button>
+          </div>
+        </div>
+      )}
       {model.unlocked && readError && (
         <InlineError
           message={t(ready ? "refreshFailed" : "loadFailed")}
@@ -675,11 +745,16 @@ export function PersistentAgentsPanel({
             confirmingLink = relink && currentAccount?.provider === group.provider,
             returningToProvider =
               relink && accountConfirmed && confirmedAccount?.provider === group.provider,
-            connected = view && status(view) === "connected" && !group.accountStep,
+            hasDirectTrack = Boolean(group.tracks.apiKey || group.tracks.platformTrial),
+            connected =
+              (view && status(view) === "connected" && !group.accountStep) ||
+              (!view && !group.accountStep && hasDirectTrack),
             pending = connected || relink ? null : group.pending,
             expiry = credentialExpiry(view, relink),
             action =
-              connected || confirmingLink || returningToProvider
+              (view && status(view) === "connected" && !group.accountStep) ||
+              confirmingLink ||
+              returningToProvider
                 ? null
                 : group.accountStep
                   ? accountAction[group.accountStep]
@@ -694,7 +769,25 @@ export function PersistentAgentsPanel({
                   : "loading"
                 : group.reviewRequired
                   ? "reviewRequired"
-                  : (group.accountStep ?? (view ? status(view) : "notConnected"));
+                  : (group.accountStep ??
+                    (view ? status(view) : hasDirectTrack ? "connected" : "notConnected"));
+          const geminiTrial = group.provider === "gemini" ? (model.geminiTrial ?? null) : null;
+          const effectiveTrialRemaining = geminiTrial
+            ? geminiTrial.globalExhausted
+              ? 0
+              : geminiTrial.remainingRuns
+            : 0;
+          const activeRoute: ExecutionRoute =
+            group.preferredRoute ??
+            (group.tracks.mcp
+              ? "mcp"
+              : group.tracks.platformTrial
+                ? "platform_trial"
+                : group.tracks.apiKey
+                  ? "api_key"
+                  : "mcp");
+          const showProviderDetails =
+            ready && !readError && !confirmingLink && !returningToProvider && model.enabled;
           return (
             <article
               key={group.provider}
@@ -713,8 +806,22 @@ export function PersistentAgentsPanel({
                   {t(checkingPasskey ? "loading" : needsPasskey ? "passkeyRequired" : value)}
                 </span>
               </div>
+              {showProviderDetails &&
+                (group.tracks.mcp || group.tracks.apiKey || group.tracks.platformTrial) && (
+                  <div className={styles.trackMeta}>
+                    {group.tracks.mcp && <span className={styles.trackBadge}>{t("trackMcp")}</span>}
+                    {group.apiKey.configured && (
+                      <span className={styles.trackBadge}>
+                        {t("trackApiKey", { hint: group.apiKey.keyHint ?? "••••" })}
+                      </span>
+                    )}
+                    {group.tracks.platformTrial && (
+                      <span className={styles.trackBadge}>{t("trackPlatformTrial")}</span>
+                    )}
+                  </div>
+                )}
               {expiry && (!group.accountStep || relink) && <p className={styles.note}>{expiry}</p>}
-              {group.provider === "chatgpt" && connected && (
+              {group.provider === "chatgpt" && connected && view && (
                 <p className={styles.note} role="status">
                   {t(`workStatus.${work.state}`)}{" "}
                   {work.state === "needs_subscription" && (
@@ -734,6 +841,41 @@ export function PersistentAgentsPanel({
                     </button>
                   )}
                 </p>
+              )}
+              {group.provider === "claude" &&
+                showProviderDetails &&
+                (group.autoWakeStatus === "quota_limited" ||
+                  group.autoWakeStatus === "needs_relink" ||
+                  group.autoWakeStatus === "needs_subscription") && (
+                  <p className={styles.fallbackNotice} role="status">
+                    {t(
+                      group.autoWakeStatus === "quota_limited"
+                        ? "claudeStatusQuotaLimited"
+                        : group.autoWakeStatus === "needs_relink"
+                          ? "claudeStatusNeedsRelink"
+                          : "claudeStatusNeedsSubscription",
+                    )}
+                  </p>
+                )}
+              {geminiTrial && showProviderDetails && geminiTrial.enabled && (
+                <div className={styles.quotaBox}>
+                  <p className={styles.note}>
+                    {t("geminiTrialQuota", {
+                      remaining: effectiveTrialRemaining,
+                      limit: geminiTrial.userLimit,
+                      model: geminiTrial.model,
+                    })}
+                  </p>
+                  <p className={styles.note}>
+                    {t("geminiTrialGlobalPool", {
+                      used: geminiTrial.globalUsed,
+                      total: geminiTrial.globalLimit,
+                    })}
+                  </p>
+                  {geminiTrial.globalExhausted && (
+                    <p className={styles.fallbackNotice}>{t("geminiTrialGlobalExhausted")}</p>
+                  )}
+                </div>
               )}
               {group.reviewRequired && <p className={styles.note}>{t("reviewConnections")}</p>}
               {group.accountStep && !returningToProvider && (
@@ -761,7 +903,9 @@ export function PersistentAgentsPanel({
                 {action && (
                   <button
                     className={styles.primary}
-                    disabled={!connectorAddress || !model.enabled || !canChangeConnection}
+                    disabled={
+                      !connectorAddressFor(group.provider) || !model.enabled || !canChangeConnection
+                    }
                     onClick={() => {
                       setHelp(group.provider);
                       setCopiedMessage(null);
@@ -801,20 +945,323 @@ export function PersistentAgentsPanel({
                         });
                       }}
                     >
-                      {t(connected ? "revokeAccess" : "disconnect")}
+                      {t(
+                        view && status(view) === "connected" && !group.accountStep
+                          ? "revokeAccess"
+                          : "disconnect",
+                      )}
                     </button>
                   )}
               </div>
+              {geminiTrial && showProviderDetails && geminiTrial.enabled && (
+                <div className={styles.actions}>
+                  {group.preferredRoute === "platform_trial" ? (
+                    <span className={styles.note}>{t("geminiTrialActive")}</span>
+                  ) : (
+                    <button
+                      className={styles.secondary}
+                      disabled={
+                        !canChangeConnection ||
+                        !workspace.canWriteState ||
+                        geminiTrial.exhausted ||
+                        geminiTrial.globalExhausted
+                      }
+                      onClick={() => {
+                        setActionBusyProvider("gemini");
+                        void model.enableGeminiTrial?.().finally(() => {
+                          setActionBusyProvider((current) =>
+                            current === "gemini" ? null : current,
+                          );
+                        });
+                      }}
+                    >
+                      {t("geminiTrialEnable")}
+                    </button>
+                  )}
+                </div>
+              )}
+              {group.provider === "claude" && showProviderDetails && (
+                <details className={styles.providerDrawer}>
+                  <summary>{t("claudeRoutineSummary")}</summary>
+                  <div className={styles.drawerBody}>
+                    <p className={styles.note}>{t("claudeRoutineHelp")}</p>
+                    {group.routineTrigger?.configured && (
+                      <p className={styles.note}>
+                        {t("claudeRoutineActive", {
+                          hint: group.routineTrigger.tokenHint ?? "••••",
+                        })}
+                      </p>
+                    )}
+                    <label className={styles.drawerField}>
+                      {t("claudeRoutineCurlLabel")}
+                      <textarea
+                        rows={2}
+                        value={claudeCurlInput}
+                        disabled={!canChangeConnection || !workspace.canWriteState}
+                        placeholder={t("claudeRoutineCurlPlaceholder")}
+                        onChange={(e) => setClaudeCurlInput(e.target.value)}
+                      />
+                    </label>
+                    <div className={styles.actions}>
+                      <button
+                        className={styles.secondary}
+                        disabled={
+                          !canChangeConnection ||
+                          !workspace.canWriteState ||
+                          !claudeCurlInput.trim()
+                        }
+                        onClick={() => {
+                          const raw = claudeCurlInput.trim();
+                          if (!raw) return;
+                          setActionBusyProvider("claude");
+                          void model
+                            .saveClaudeRoutineTrigger?.({ curlCommand: raw })
+                            .then((ok) => {
+                              if (ok) setClaudeCurlInput("");
+                            })
+                            .finally(() => {
+                              setActionBusyProvider((current) =>
+                                current === "claude" ? null : current,
+                              );
+                            });
+                        }}
+                      >
+                        {t("claudeRoutineSave")}
+                      </button>
+                      {group.routineTrigger?.configured && (
+                        <button
+                          className={styles.textButton}
+                          disabled={!canChangeConnection || !workspace.canWriteState}
+                          onClick={() => {
+                            setActionBusyProvider("claude");
+                            void model.deleteClaudeRoutineTrigger?.().finally(() => {
+                              setActionBusyProvider((current) =>
+                                current === "claude" ? null : current,
+                              );
+                            });
+                          }}
+                        >
+                          {t("claudeRoutineRemove")}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </details>
+              )}
+              {showProviderDetails && (
+                <details className={styles.providerDrawer}>
+                  <summary>{t("byokDrawerSummary")}</summary>
+                  <div className={styles.drawerBody}>
+                    <p className={styles.note}>
+                      {t("byokEncryptionNotice")}{" "}
+                      <a
+                        className={styles.privacyLink}
+                        href={`/privacy?lang=${locale}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {t("byokPrivacyLink")}
+                      </a>
+                    </p>
+                    <p className={styles.note}>
+                      {t("byokBillingNotice", { provider: providerName(group.provider) })}
+                    </p>
+                    {group.provider === "gemini" && (
+                      <div className={styles.disclosureBox}>
+                        <strong>{t("geminiFreeTierTitle")}</strong>
+                        <ul>
+                          <li>{t("geminiFreeTierPoint1")}</li>
+                          <li>
+                            {t("geminiFreeTierPoint2")}{" "}
+                            <a
+                              className={styles.privacyLink}
+                              href="https://ai.google.dev/gemini-api/terms"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              {t("geminiFreeTierLink")}
+                            </a>
+                          </li>
+                          <li>{t("geminiFreeTierPoint3")}</li>
+                        </ul>
+                      </div>
+                    )}
+                    <label className={styles.drawerField}>
+                      {t("byokKeyLabel")}
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        value={byokInputs[group.provider] ?? ""}
+                        disabled={!canChangeConnection || !workspace.canWriteState}
+                        placeholder={t("byokKeyPlaceholder")}
+                        onChange={(e) =>
+                          setByokInputs((prev) => ({ ...prev, [group.provider]: e.target.value }))
+                        }
+                      />
+                    </label>
+                    <div className={styles.actions}>
+                      <button
+                        className={styles.secondary}
+                        disabled={
+                          !canChangeConnection ||
+                          !workspace.canWriteState ||
+                          !(byokInputs[group.provider] ?? "").trim()
+                        }
+                        onClick={() => {
+                          const key = (byokInputs[group.provider] ?? "").trim();
+                          if (!key) return;
+                          setActionBusyProvider(group.provider);
+                          void model
+                            .connectByokDirect?.(
+                              group.provider as ProviderId,
+                              key,
+                              group.defaultModelId,
+                            )
+                            .then((ok) => {
+                              if (ok) setByokInputs((prev) => ({ ...prev, [group.provider]: "" }));
+                            })
+                            .finally(() => {
+                              setActionBusyProvider((current) =>
+                                current === group.provider ? null : current,
+                              );
+                            });
+                        }}
+                      >
+                        {t("byokSave")}
+                      </button>
+                      {group.apiKey.configured && (
+                        <>
+                          <button
+                            className={styles.secondary}
+                            disabled={!canChangeConnection || !workspace.canWriteState}
+                            onClick={() => {
+                              setActionBusyProvider(group.provider);
+                              void model
+                                .refreshByokModels?.(group.provider as ProviderId)
+                                .finally(() => {
+                                  setActionBusyProvider((current) =>
+                                    current === group.provider ? null : current,
+                                  );
+                                });
+                            }}
+                          >
+                            {t("byokRefreshModels")}
+                          </button>
+                          <button
+                            className={styles.textButton}
+                            disabled={!canChangeConnection || !workspace.canWriteState}
+                            onClick={() => {
+                              setActionBusyProvider(group.provider);
+                              void model.deleteByok?.(group.provider as ProviderId).finally(() => {
+                                setActionBusyProvider((current) =>
+                                  current === group.provider ? null : current,
+                                );
+                              });
+                            }}
+                          >
+                            {t("byokRemove")}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                    {group.availableModels.length > 0 && (
+                      <>
+                        <label className={styles.drawerField}>
+                          {t("byokDefaultModel")}
+                          <select
+                            value={group.defaultModelId ?? ""}
+                            disabled={!canChangeConnection || !workspace.canWriteState}
+                            onChange={(e) => {
+                              const nextModel = e.target.value || null;
+                              setActionBusyProvider(group.provider);
+                              void model
+                                .setByokDefaultModel?.(group.provider as ProviderId, nextModel)
+                                .finally(() => {
+                                  setActionBusyProvider((current) =>
+                                    current === group.provider ? null : current,
+                                  );
+                                });
+                            }}
+                          >
+                            {group.availableModels.map((item) => (
+                              <option
+                                key={item.modelId}
+                                value={item.modelId}
+                                disabled={item.status === "paid_tier_required"}
+                              >
+                                {item.displayName} (
+                                {t(
+                                  item.status === "available"
+                                    ? "byokModelAvailable"
+                                    : "byokModelPaidTier",
+                                )}
+                                )
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <ul className={styles.modelList}>
+                          {group.availableModels.map((item) => (
+                            <li key={item.modelId}>
+                              <span>{item.displayName}</span>
+                              <span
+                                className={
+                                  item.status === "available"
+                                    ? styles.modelBadge
+                                    : styles.modelBadgePaid
+                                }
+                              >
+                                {t(
+                                  item.status === "available"
+                                    ? "byokModelAvailable"
+                                    : "byokModelPaidTier",
+                                )}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </>
+                    )}
+                    {(group.tracks.mcp || group.tracks.apiKey || group.tracks.platformTrial) && (
+                      <label className={styles.drawerField}>
+                        {t("routePreferenceLabel")}
+                        <select
+                          value={activeRoute}
+                          disabled={!canChangeConnection || !workspace.canWriteState}
+                          onChange={(e) => {
+                            const route = e.target.value as ExecutionRoute;
+                            setActionBusyProvider(group.provider);
+                            void model
+                              .setRoutePreference?.(group.provider as ProviderId, route)
+                              .finally(() => {
+                                setActionBusyProvider((current) =>
+                                  current === group.provider ? null : current,
+                                );
+                              });
+                          }}
+                        >
+                          {group.tracks.mcp && (
+                            <option value="mcp">{t("routePreferenceMcp")}</option>
+                          )}
+                          {group.tracks.apiKey && (
+                            <option value="api_key">
+                              {t("routePreferenceApiKey", {
+                                provider: providerName(group.provider),
+                              })}
+                            </option>
+                          )}
+                          {group.provider === "gemini" && geminiTrial?.enabled && (
+                            <option value="platform_trial">{t("routePreferenceTrial")}</option>
+                          )}
+                        </select>
+                      </label>
+                    )}
+                  </div>
+                </details>
+              )}
             </article>
           );
         })}
-        {["claude", "gemini"].map((provider) => (
-          <article className={styles.unsupported} key={provider}>
-            <ProviderMark provider={provider} />
-            <strong>{provider === "claude" ? "Claude" : "Gemini"}</strong>
-            <span>{t("notSupported")}</span>
-          </article>
-        ))}
       </div>
       <ReportDialog
         id="connect-agent"
@@ -840,7 +1287,11 @@ export function PersistentAgentsPanel({
                     ? "https://chatgpt.com/"
                     : help === "chatgpt"
                       ? "https://chatgpt.com/plugins"
-                      : "https://muse.ai/"
+                      : help === "claude"
+                        ? "https://claude.ai/"
+                        : help === "gemini"
+                          ? "https://gemini.google.com/"
+                          : "https://muse.ai/"
                 }
                 target="_blank"
                 rel="noopener noreferrer"
@@ -859,9 +1310,13 @@ export function PersistentAgentsPanel({
                       ? "pairingNeededHelp"
                       : help === "chatgpt"
                         ? "chatgptConnectHelp"
-                        : helpHasConnection
-                          ? "reconnectHelp"
-                          : "connectHelp",
+                        : help === "claude"
+                          ? "claudeConnectHelp"
+                          : help === "gemini"
+                            ? "geminiConnectHelp"
+                            : helpHasConnection
+                              ? "reconnectHelp"
+                              : "connectHelp",
                 {
                   provider: providerName(help),
                 },

@@ -9,6 +9,9 @@ const types = compile("../lib/task-types.ts"),
     { Map, Set, Date },
   );
 const tick = () => new Promise((r) => setImmediate(r));
+const stripQuery = (path) => path.split("?", 1)[0];
+const isDisplayPath = (path) => stripQuery(path).endsWith("/display");
+const isSummaryPath = (path) => stripQuery(path).endsWith("/summary");
 async function waitUntil(check, label) {
   const deadline = Date.now() + 5000;
   while (!check()) {
@@ -102,9 +105,9 @@ function harness(authOverride, ownerRequest, readRequest, otherRequest, originCo
     )
       return ownerRequest(path, options);
     return Response.json(
-      path.endsWith("/display")
+      isDisplayPath(path)
         ? displayBody(summaryBody([]))
-        : path.endsWith("/summary")
+        : isSummaryPath(path)
           ? summaryBody([])
           : path.startsWith("/api/v3/provider-connections/")
             ? { profile: "folioview.provider-connection-slot.v1", slot: null }
@@ -156,6 +159,9 @@ function harness(authOverride, ownerRequest, readRequest, otherRequest, originCo
       },
       "@/lib/persistent-experience-controller": controller,
       "@/lib/connection-summary": compile("../lib/connection-summary.ts"),
+      "@/lib/mcp-v4-handoff": compile("../lib/mcp-v4-handoff.ts", {
+        "./connection-summary": compile("../lib/connection-summary.ts"),
+      }),
       "@/lib/agent-connections": compile("../lib/agent-connections.ts"),
     },
     {
@@ -631,7 +637,7 @@ test("initial display remains pending until the single complete snapshot is veri
     assert.equal(model.loaded, false);
     await tick();
     assert.equal(pending.length, 1);
-    assert.ok(pending[0].path.endsWith("/display"));
+    assert.ok(isDisplayPath(pending[0].path));
     assert.equal(pending[0].options.coalesceDisplay, true);
     pending[0].resolve(Response.json(displayBody(summaryBody([]))));
     const complete = await h.settle();
@@ -800,9 +806,9 @@ const discovery =
   (path) =>
     Promise.resolve(
       Response.json(
-        path.endsWith("/display")
+        isDisplayPath(path)
           ? displayBody(summaryBody(connections, generation, slotted))
-          : path.endsWith("/summary")
+          : isSummaryPath(path)
             ? summaryBody(connections, generation, slotted)
             : {
                 accountLinkEnabled: true,
@@ -864,7 +870,7 @@ test("summary verification is bounded to two and never opens task content, polic
     assert.equal(new Set(journals).size, 6, "one pending-journal read per connection");
     assert.equal(m.tasks.length, 0);
     assert.equal(m.providerStates.muse.slot, null);
-    assert.equal(h.calls.filter((c) => c.path.endsWith("/display")).length, 1);
+    assert.equal(h.calls.filter((c) => isDisplayPath(c.path)).length, 1);
     assert.ok(
       !h.calls.some((c) => /persistent-connections|agent-credentials\/vault_A/.test(c.path)),
     );
@@ -877,7 +883,7 @@ test("credential and provider slot refresh publish atomically and transport fail
   let generation = 1,
     fail = false;
   const h = harness(null, null, (path) =>
-    fail && path.endsWith("/display")
+    fail && isDisplayPath(path)
       ? Promise.resolve(Response.json({}, { status: 503 }))
       : discovery([connection(1)], generation)(path),
   );
@@ -1179,7 +1185,7 @@ test("a malformed composition never starts crypto or replaces the prior verified
   let mutate = () => {},
     checks = 0;
   const h = harness(null, null, (path) => {
-    if (!path.endsWith("/display")) return discovery([])(path);
+    if (!isDisplayPath(path)) return discovery([])(path);
     const body = summaryBody([connection(1)]);
     mutate(body);
     return Promise.resolve(Response.json(displayBody(body)));
@@ -1277,7 +1283,7 @@ test("foreign-vault blockers and revoked native history remain visible without c
     foreign = { ...connection(2), vaultId: "foreign_vault" },
     revoked = { ...connection(3), status: "revoked", accountState: "revoked" };
   const h = harness(null, null, (path) => {
-    if (!path.endsWith("/display")) return discovery([])(path);
+    if (!isDisplayPath(path)) return discovery([])(path);
     const body = summaryBody([current, foreign, revoked], 1, false);
     body.providers.chatgpt.legacyBlockers = [foreign.connectionId];
     return Promise.resolve(Response.json(displayBody(body)));
@@ -1298,7 +1304,7 @@ test("foreign-vault blockers and revoked native history remain visible without c
     assert.equal(model.views[1].credential, null);
     assert.equal(model.views[2].credential, null);
     assert.equal(model.providerStates.chatgpt.legacyBlockers[0], foreign.connectionId);
-    assert.equal(h.calls.filter((c) => c.path.endsWith("/display")).length, 1);
+    assert.equal(h.calls.filter((c) => isDisplayPath(c.path)).length, 1);
   } finally {
     h.close();
   }
@@ -1335,7 +1341,7 @@ test("complete display forwards its unchanged vault to the existing refresher be
     assert.equal(model.views[0].credential.expiresAt, 2000000000);
     assert.deepEqual(events, ["vault-refresher", "credential-worker"]);
     assert.equal(h.calls.length, 1);
-    assert.ok(h.calls[0].path.endsWith("/display"));
+    assert.ok(isDisplayPath(h.calls[0].path));
   } finally {
     h.close();
   }
@@ -1346,7 +1352,7 @@ test("separate is only a hint and performs the original fresh vault capabilities
     null,
     () => Promise.resolve(Response.json({ vault: { vaultId: "vault_A" } })),
     (path) =>
-      path.endsWith("/display")
+      isDisplayPath(path)
         ? Promise.resolve(Response.json(displayBody(summaryBody([connection(1)]), "separate")))
         : discovery([connection(1)])(path),
   );
@@ -1367,10 +1373,10 @@ test("separate is only a hint and performs the original fresh vault capabilities
     await h.settle();
     assert.equal(h.render().loaded, true);
     assert.equal(h.calls.length, 6);
-    assert.equal(h.calls.filter((c) => c.path.endsWith("/display")).length, 1);
+    assert.equal(h.calls.filter((c) => isDisplayPath(c.path)).length, 1);
     assert.equal(h.calls.filter((c) => c.path === "/api/v2/vaults/current").length, 1);
     assert.equal(h.calls.filter((c) => c.path.endsWith("/capabilities")).length, 3);
-    assert.equal(h.calls.filter((c) => c.path.endsWith("/summary")).length, 1);
+    assert.equal(h.calls.filter((c) => isSummaryPath(c.path)).length, 1);
   } finally {
     h.close();
   }
@@ -1390,14 +1396,14 @@ test("the transferred Owner display uses the verified resume path only on automa
     await h.settle();
     assert.equal(h.render().loaded, true);
     assert.deepEqual(refreshes, [[false, true]]);
-    assert.equal(h.calls.filter((c) => c.path.endsWith("/display")).length, 0);
-    assert.equal(h.calls.filter((c) => c.path.endsWith("/summary")).length, 1);
+    assert.equal(h.calls.filter((c) => isDisplayPath(c.path)).length, 0);
+    assert.equal(h.calls.filter((c) => isSummaryPath(c.path)).length, 1);
     await h.render().reload();
     assert.deepEqual(refreshes, [
       [false, true],
       [false, false],
     ]);
-    assert.equal(h.calls.filter((c) => c.path.endsWith("/summary")).length, 2);
+    assert.equal(h.calls.filter((c) => isSummaryPath(c.path)).length, 2);
   } finally {
     h.close();
   }
@@ -1407,7 +1413,7 @@ test("vault rejection or partial display never verifies credentials or replaces 
   let fail = false,
     partial = false;
   const h = harness(null, null, (path) => {
-    if (!path.endsWith("/display")) return discovery([])(path);
+    if (!isDisplayPath(path)) return discovery([])(path);
     const value = displayBody(summaryBody([connection(1)]));
     if (partial) value.summary = null;
     return Promise.resolve(Response.json(value));
@@ -1541,7 +1547,7 @@ test("transferred user-vault reload runs vault refresh and summary in parallel, 
   let releaseVault;
   const vaultGate = new Promise((resolve) => (releaseVault = resolve));
   const h = harness(null, null, (path) => {
-    assert.ok(path.endsWith("/summary"), `unexpected extra capability call: ${path}`);
+    assert.ok(isSummaryPath(path), `unexpected extra capability call: ${path}`);
     return Promise.resolve(Response.json(summaryWithCaps));
   });
   h.workspace.vault = { ...h.workspace.vault, userAuthority: {} };
@@ -1564,7 +1570,7 @@ test("transferred user-vault reload runs vault refresh and summary in parallel, 
     await tick();
     assert.equal(vaultStarted, true);
     assert.equal(
-      h.calls.filter((c) => c.path.endsWith("/summary")).length,
+      h.calls.filter((c) => isSummaryPath(c.path)).length,
       1,
       "summary should fly in parallel with refreshVault",
     );
@@ -1634,7 +1640,7 @@ test("transferred reload launched while originPending=true verifies active crede
     null,
     null,
     (path) => {
-      assert.ok(path.endsWith("/summary"));
+      assert.ok(isSummaryPath(path));
       return Promise.resolve(Response.json(summaryWithCaps));
     },
     undefined,
@@ -1655,7 +1661,7 @@ test("transferred reload launched while originPending=true verifies active crede
     h.render();
     await tick();
     assert.equal(
-      h.calls.filter((c) => c.path.endsWith("/summary")).length,
+      h.calls.filter((c) => isSummaryPath(c.path)).length,
       1,
       "/summary should launch while originPending=true",
     );

@@ -181,8 +181,9 @@ async function readOwnerCapabilities(
 }
 
 type EncryptedRule = {
-  method: "GET" | "POST" | "PUT" | "PATCH";
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   keys?: string[];
+  optionalKeys?: string[];
   idempotent?: boolean;
   author?: boolean;
   authority?: boolean;
@@ -207,23 +208,33 @@ function hubOwnerRule(path: string, method: PrivateMethod): EncryptedRule | null
   const center = taskCenterRoute(pathname, method);
   const persistent = persistentOwnerRoute(pathname, method);
   if (center) {
+    queryKeys = Object.keys("query" in center && center.query ? center.query : {});
+    const isBodyless = "bodyless" in center && center.bodyless === true;
+    const centerBodyShape = (() => {
+      if (center.kind !== "center" || isBodyless) return {};
+      if (/\/(commands|manual|direct-enroll)$/.test(pathname))
+        return { keys: ["contractVersion", "command"] };
+      if (pathname.endsWith("/byok"))
+        return { keys: ["contractVersion", "apiKey"], optionalKeys: ["defaultModelId"] };
+      if (pathname.endsWith("/byok/refresh-models")) return { keys: ["contractVersion"] };
+      if (pathname.endsWith("/byok/default-model")) return { keys: ["contractVersion", "modelId"] };
+      if (pathname.endsWith("/route-preference"))
+        return { keys: ["contractVersion", "preferredRoute"] };
+      if (pathname.endsWith("/server-sealed-keys"))
+        return { keys: ["contractVersion", "envelope"], optionalKeys: ["serverWrappingKey"] };
+      if (pathname.endsWith("/claude/routine-trigger"))
+        return { keys: ["contractVersion"], optionalKeys: ["curlCommand", "url", "token"] };
+      if (pathname.endsWith("/trash/query")) return { keys: ["contractVersion", "cursor"] };
+      if (/\/operations\/[^/]+\/cancel$/.test(pathname))
+        return { keys: ["contractVersion", "fingerprint"] };
+      if (/\/(maintenance|cancel)$/.test(pathname)) return { keys: ["contractVersion"] };
+      return { keys: ["contractVersion", "request"] };
+    })();
     rule = {
       method: method as EncryptedRule["method"],
-      ...(center.kind !== "center"
-        ? {}
-        : {
-            keys: /\/(commands|manual)$/.test(pathname)
-              ? ["contractVersion", "command"]
-              : pathname.endsWith("/trash/query")
-                ? ["contractVersion", "cursor"]
-                : /\/operations\/[^/]+\/cancel$/.test(pathname)
-                  ? ["contractVersion", "fingerprint"]
-                  : /\/(maintenance|cancel)$/.test(pathname)
-                    ? ["contractVersion"]
-                    : ["contractVersion", "request"],
-          }),
+      ...centerBodyShape,
       taskDetail: center.kind === "task-detail",
-      idempotent: center.operation,
+      idempotent: "operation" in center ? center.operation : undefined,
       maxBytes: center.max,
       rootCommand:
         center.kind === "center" &&
@@ -429,6 +440,8 @@ function hubOwnerRule(path: string, method: PrivateMethod): EncryptedRule | null
           ).test(value)
         )
           return null;
+      } else if (name === "version") {
+        if (value !== "2") return null;
       } else {
         const number = Number(value);
         if (!/^[1-9][0-9]*$/.test(value) || !Number.isSafeInteger(number) || number > 50)
@@ -501,7 +514,12 @@ function encryptedRequestHeaders(
       !value ||
       typeof value !== "object" ||
       Array.isArray(value) ||
-      Object.keys(value).sort().join("|") !== [...rule.keys].sort().join("|") ||
+      (rule.optionalKeys
+        ? !rule.keys.every((key) => Object.hasOwn(value, key)) ||
+          Object.keys(value).some(
+            (key) => !rule.keys!.includes(key) && !rule.optionalKeys!.includes(key),
+          )
+        : Object.keys(value).sort().join("|") !== [...rule.keys].sort().join("|")) ||
       (value as Record<string, unknown>).contractVersion !== CONTRACT
     )
       throw new Error("Invalid private API request");
@@ -607,6 +625,13 @@ type AuthContextValue = AuthState & {
     json: unknown,
     sessionKey: string,
     signal?: AbortSignal,
+  ) => Promise<unknown>;
+  requestMcpV4Authorization: (
+    action: "pending" | "complete",
+    requestId: string,
+    json: Record<string, unknown>,
+    sessionKey: string,
+    options?: { idempotencyKey?: string; signal?: AbortSignal },
   ) => Promise<unknown>;
   signIn: () => Promise<void>;
   signOut: () => Promise<void>;
@@ -1301,6 +1326,140 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const requestMcpV4Authorization = useCallback(
+    async (
+      action: "pending" | "complete",
+      requestId: string,
+      json: Record<string, unknown>,
+      sessionKey: string,
+      options: { idempotencyKey?: string; signal?: AbortSignal } = {},
+    ) => {
+      if (!/^[A-Za-z0-9_-]{8,128}$/.test(requestId)) {
+        throw new Error("Invalid MCP v4 authorization request.");
+      }
+      if (
+        action === "complete" &&
+        (!options.idempotencyKey || !/^[A-Za-z0-9_-]{22,128}$/.test(options.idempotencyKey))
+      ) {
+        throw new Error("Invalid MCP v4 completion key.");
+      }
+      if (ownerConfigRef.current.status !== "ready" || !ownerConfigRef.current.flags.agentHub) {
+        throw new Error("Agent consent is not configured.");
+      }
+      const session = verifiedSessionRef.current;
+      const ownsSession = () =>
+        session !== null &&
+        session.key === sessionKey &&
+        verifiedSessionRef.current === session &&
+        firebaseUserRef.current === session.user &&
+        authRef.current?.currentUser?.uid === session.user.uid &&
+        !signingOutRef.current &&
+        !options.signal?.aborted &&
+        ownerConfigRef.current.status === "ready" &&
+        ownerConfigRef.current.flags.agentHub;
+      const changed = () => {
+        const error = new Error("Your account session changed. Please try again.");
+        error.name = "SessionChangedError";
+        return error;
+      };
+      if (!session || !ownsSession()) throw changed();
+      let hubBase: string | null = null;
+      try {
+        const configuration = await loadAgentLinkConfiguration(options.signal);
+        if (configuration.enabled) {
+          hubBase =
+            configuration.schemaVersion === 2
+              ? (configuration.preferredOrigin ??
+                configuration.brandOrigin ??
+                configuration.hubOrigin)
+              : configuration.hubOrigin;
+        }
+      } catch {
+        hubBase = developmentEncryptedOrigin("agent-hub");
+      }
+      if (!hubBase) hubBase = developmentEncryptedOrigin("agent-hub");
+      if (!hubBase) throw new Error("Agent consent is not configured.");
+      let parsedOrigin: string;
+      try {
+        const url = new URL(hubBase);
+        if (
+          url.origin !== hubBase ||
+          (url.protocol !== "https:" &&
+            !(url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname)))
+        ) {
+          throw new Error("invalid_origin");
+        }
+        parsedOrigin = url.origin;
+      } catch {
+        throw new Error("Agent consent is not configured.");
+      }
+      if (!ownsSession()) throw changed();
+      let token: string;
+      try {
+        token = await session.user.getIdToken();
+      } catch {
+        if (ownsSession()) {
+          ++generationRef.current;
+          verifiedSessionRef.current = null;
+          requestRef.current?.abort();
+          setState({
+            status: "error",
+            profile: null,
+            error: "Your session could not be verified. Sign out and sign in again.",
+            hasFirebaseUser: true,
+          });
+        }
+        throw changed();
+      }
+      if (!ownsSession()) throw changed();
+      const response = await fetch(
+        `${parsedOrigin}/api/v4/mcp-authorizations/${requestId}/${action}`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "X-FolioView-Contract": CONTRACT,
+            "Content-Type": "application/json",
+            ...(action === "complete" && options.idempotencyKey
+              ? { "Idempotency-Key": options.idempotencyKey }
+              : {}),
+          },
+          body: JSON.stringify({ contractVersion: CONTRACT, ...json }),
+          cache: "no-store",
+          credentials: "include",
+          redirect: "error",
+          signal: options.signal,
+        },
+      );
+      if (!ownsSession()) throw changed();
+      if (response.status === 401) {
+        ++generationRef.current;
+        verifiedSessionRef.current = null;
+        requestRef.current?.abort();
+        setState({
+          status: "error",
+          profile: null,
+          error: "Your session could not be verified. Sign out and sign in again.",
+          hasFirebaseUser: true,
+        });
+        throw changed();
+      }
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        const code =
+          payload &&
+          typeof payload === "object" &&
+          "code" in payload &&
+          typeof payload.code === "string"
+            ? payload.code
+            : `http_${response.status}`;
+        throw new Error(code);
+      }
+      return payload;
+    },
+    [],
+  );
+
   const value = useMemo(
     () => ({
       ...state,
@@ -1319,6 +1478,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         state.status === "authenticated" ? (verifiedSessionRef.current?.key ?? null) : null,
       requestPrivate,
       requestNativeAccount,
+      requestMcpV4Authorization,
       signIn,
       signOut,
       retry,
@@ -1329,6 +1489,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       ownerConfig,
       requestPrivate,
       requestNativeAccount,
+      requestMcpV4Authorization,
       signIn,
       signOut,
       retry,

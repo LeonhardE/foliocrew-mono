@@ -3699,6 +3699,16 @@ export function useHoldingsWorkspace(
       taskCall((instance) => instance.prepareAgentCredential(args)),
     [taskCall],
   );
+  const prepareDirectProviderSlot = useCallback(
+    (args: Parameters<EncryptedVaultSession["prepareDirectProviderSlot"]>[0]) =>
+      taskCall((instance) => instance.prepareDirectProviderSlot(args)),
+    [taskCall],
+  );
+  const prepareMcpV4Authorization = useCallback(
+    (args: Parameters<EncryptedVaultSession["prepareMcpV4Authorization"]>[0]) =>
+      taskCall((instance) => instance.prepareMcpV4Authorization(args)),
+    [taskCall],
+  );
   const openDisplayNames = useCallback(
     (refs: Record<string, any>[], items: Record<string, any>[]) =>
       taskCall((i) => i.openDisplayNames(refs, items)),
@@ -6044,6 +6054,8 @@ export function useHoldingsWorkspace(
     prepareRestoredConsent,
     prepareRestoredTask,
     prepareAgentCredential,
+    prepareDirectProviderSlot,
+    prepareMcpV4Authorization,
     archiveSupersededPersistentPublication,
     archiveExpiredCredentialPending,
     openDisplayNames,

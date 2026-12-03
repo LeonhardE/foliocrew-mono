@@ -1,5 +1,5 @@
 /** Owner display metadata only. These labels never establish an active connection or permission. */
-type Provider = "muse" | "chatgpt";
+type Provider = "muse" | "chatgpt" | "claude" | "gemini";
 const object = (value: unknown): value is Record<string, unknown> =>
   Boolean(value && typeof value === "object" && !Array.isArray(value));
 const exact = (value: Record<string, unknown>, fields: string[]) =>
@@ -33,7 +33,7 @@ export function readReportProviders(value: unknown, vaultId: string): Record<str
       !identifier(row.connectionId) ||
       !identifier(row.clientId) ||
       !identifier(row.vaultId) ||
-      !["muse", "chatgpt"].includes(String(row.provider)) ||
+      !["muse", "chatgpt", "claude", "gemini"].includes(String(row.provider)) ||
       !["active", "revoked"].includes(String(row.status)) ||
       !["connected", "revoked", "relogin_required", "connecting"].includes(
         String(row.accountState),

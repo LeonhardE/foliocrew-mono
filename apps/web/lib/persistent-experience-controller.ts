@@ -12,7 +12,12 @@ import type {
   HoldingsAgentSync,
   TaskMetadata,
 } from "./encrypted-types";
-import { connectionSummary } from "./connection-summary";
+import {
+  ALL_PROVIDERS,
+  connectionSummary,
+  type ExecutionRoute,
+  type ProviderId,
+} from "./connection-summary";
 import type { HoldingsWorkspace } from "../components/useHoldingsWorkspace";
 export const PERSISTENT_CONTRACT = "folioview.agent-workspace.v2.0";
 export const DEFAULT_CONNECTION_SECONDS = 7776000;
@@ -36,7 +41,7 @@ export type PersistentConnection = {
   connectionId: string;
   clientId: string;
   vaultId: string;
-  provider: "muse" | "chatgpt";
+  provider: ProviderId;
   status: "active" | "revoked";
   accountState: string;
   linkedAt: number;
@@ -115,7 +120,7 @@ export type PersistentApi = (
   service: "agent-hub" | "portfolio" | "user",
   path: string,
   options?: {
-    method?: "GET" | "POST" | "PUT" | "PATCH";
+    method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
     json?: unknown;
     headers?: Record<string, string>;
   },
@@ -230,6 +235,46 @@ export class PersistentExperienceController {
     this.assert();
     return { actor, identityState, resourceState, receipts, policy, publishedResources };
   }
+  private async applyRegistryUpdate(
+    registryUpdate: { expectedVersion: number; registryBundle: any },
+    baseOperationId: string,
+  ) {
+    const v = this.vault();
+    const verified = await this.workspace().refreshVault(this.signal, true);
+    this.assert();
+    const userCurrent = v.userAuthority || verified?.userAuthority;
+    if (userCurrent && (!verified?.userAuthority || verified.vaultId !== v.vaultId))
+      fail("verification_failed");
+    const fresh = userCurrent ? verified : (await this.request("/api/v2/vaults/current")).vault;
+    const operationId = "directory_" + baseOperationId;
+    if (fresh.version === registryUpdate.expectedVersion) {
+      if (userCurrent) {
+        await this.workspace().advanceRegistry(
+          fresh,
+          { ...registryUpdate, operationId },
+          this.signal,
+        );
+      } else {
+        await this.request(`/api/v2/vaults/${v.vaultId}/registry`, {
+          method: "PUT",
+          json: { contractVersion: PERSISTENT_CONTRACT, ...registryUpdate },
+          headers: { "Idempotency-Key": operationId },
+        });
+      }
+      this.assert();
+      const confirmed = await this.workspace().refreshVault(this.signal, true);
+      this.assert();
+      if (
+        userCurrent &&
+        (!confirmed?.userAuthority ||
+          confirmed.vaultId !== v.vaultId ||
+          !same(confirmed.registryHistory.at(-1), registryUpdate.registryBundle))
+      )
+        fail("version_conflict");
+    } else if (!same(fresh.registryHistory.at(-1), registryUpdate.registryBundle)) {
+      fail("version_conflict");
+    }
+  }
   async send(connection: PersistentConnection, packet: Json, recoverReceipt = true) {
     if (packet.kind === "no_change") return;
     if (!["credential", "consent", "revocation", "publication"].includes(packet.kind))
@@ -260,37 +305,7 @@ export class PersistentExperienceController {
     }
     if (!receipt) {
       if (credential && packet.registryUpdate) {
-        const verified = await this.workspace().refreshVault(this.signal, true);
-        this.assert();
-        const userCurrent = v.userAuthority || verified?.userAuthority;
-        if (userCurrent && (!verified?.userAuthority || verified.vaultId !== v.vaultId))
-          fail("verification_failed");
-        const fresh = userCurrent ? verified : (await this.request("/api/v2/vaults/current")).vault;
-        const update = packet.registryUpdate;
-        const operationId = "directory_" + packet.operationId;
-        if (fresh.version === update.expectedVersion) {
-          if (userCurrent) {
-            await this.workspace().advanceRegistry(fresh, { ...update, operationId }, this.signal);
-          } else {
-            await this.request(`/api/v2/vaults/${v.vaultId}/registry`, {
-              method: "PUT",
-              json: { contractVersion: PERSISTENT_CONTRACT, ...update },
-              headers: { "Idempotency-Key": operationId },
-            });
-          }
-          this.assert();
-          const confirmed = await this.workspace().refreshVault(this.signal, true);
-          this.assert();
-          if (
-            userCurrent &&
-            (!confirmed?.userAuthority ||
-              confirmed.vaultId !== v.vaultId ||
-              !same(confirmed.registryHistory.at(-1), update.registryBundle))
-          )
-            fail("version_conflict");
-        } else if (!same(fresh.registryHistory.at(-1), update.registryBundle)) {
-          fail("version_conflict");
-        }
+        await this.applyRegistryUpdate(packet.registryUpdate, packet.operationId);
       }
       const publicationRoute =
         publication && packet.context?.ref ? "resource-publications" : "publications";
@@ -438,7 +453,7 @@ export class PersistentExperienceController {
       const connection = list.connections.find(
         (v: PersistentConnection) => v.connectionId === handoff.connectionId,
       ) as PersistentConnection | undefined;
-      if (!connection || !["muse", "chatgpt"].includes(connection.provider))
+      if (!connection || !ALL_PROVIDERS.includes(connection.provider))
         return fail("connection_unavailable");
       this.actor(connection);
       return connection;
@@ -1167,8 +1182,8 @@ export class PersistentExperienceController {
       fail("verification_failed");
     const summary = await this.request(`/api/v3/provider-connections/${vaultId}/summary`);
     if (!connectionSummary(summary, vaultId)) return fail("invalid_response");
-    const connections = (["muse", "chatgpt"] as const).flatMap((provider) => {
-      const slot = summary.providers[provider].slot;
+    const connections = ALL_PROVIDERS.flatMap((provider) => {
+      const slot = summary.providers[provider]?.slot;
       const candidates = summary.connections.filter(
         (connection) =>
           connection.provider === provider &&
@@ -1371,5 +1386,114 @@ export class PersistentExperienceController {
     );
     const identityState = await this.request(this.base(connection));
     return { state, identityState };
+  }
+  async directEnrollProvider(provider: ProviderId, providerState?: Json) {
+    const v = this.vault();
+    const hubOrigin = this.currentBrandOrigin() || this.currentHubOrigin();
+    if (!hubOrigin) fail("verification_failed");
+    const currentState =
+      providerState ??
+      (await this.request(`/api/v3/provider-connections/${v.vaultId}/${provider}`));
+    const prepared = await this.workspace().prepareDirectProviderSlot({
+      provider,
+      hubOrigin,
+      providerState: currentState,
+    });
+    this.assert();
+    if (prepared.registryUpdate) {
+      await this.applyRegistryUpdate(prepared.registryUpdate, prepared.operationId);
+    }
+    return this.request(`/api/v3/provider-connections/${v.vaultId}/${provider}/direct-enroll`, {
+      method: "POST",
+      json: prepared.body,
+      headers: { "Idempotency-Key": prepared.operationId },
+    });
+  }
+  async prepareMcpV4Completion(pending: Json, includeHoldings = false) {
+    const consentSources: Json[] = [];
+    if (includeHoldings) {
+      const catalogue = await this.catalogue();
+      for (const group of catalogue.groups) {
+        if (group.kind !== "holdings") continue;
+        for (const item of group.items) {
+          if (item.ref && item.sourceEpoch && item.revision !== null) {
+            consentSources.push({
+              ref: item.ref,
+              sourceEpoch: item.sourceEpoch,
+              revision: item.revision,
+            });
+          }
+        }
+      }
+    }
+    const prepared = await this.workspace().prepareMcpV4Authorization({
+      pending,
+      ...(consentSources.length ? { consentSources } : {}),
+    });
+    this.assert();
+    if (prepared.registryUpdate) {
+      await this.applyRegistryUpdate(prepared.registryUpdate, prepared.operationId);
+    }
+    return prepared;
+  }
+  async saveByok(provider: ProviderId, apiKey: string, defaultModelId?: string | null) {
+    const v = this.vault();
+    return this.request(`/api/v3/provider-connections/${v.vaultId}/${provider}/byok`, {
+      method: "PUT",
+      json: {
+        contractVersion: PERSISTENT_CONTRACT,
+        apiKey,
+        ...(defaultModelId !== undefined ? { defaultModelId } : {}),
+      },
+    });
+  }
+  async deleteByok(provider: ProviderId) {
+    const v = this.vault();
+    return this.request(`/api/v3/provider-connections/${v.vaultId}/${provider}/byok`, {
+      method: "DELETE",
+    });
+  }
+  async refreshByokModels(provider: ProviderId) {
+    const v = this.vault();
+    return this.request(
+      `/api/v3/provider-connections/${v.vaultId}/${provider}/byok/refresh-models`,
+      { method: "POST", json: { contractVersion: PERSISTENT_CONTRACT } },
+    );
+  }
+  async setByokDefaultModel(provider: ProviderId, modelId: string | null) {
+    const v = this.vault();
+    return this.request(
+      `/api/v3/provider-connections/${v.vaultId}/${provider}/byok/default-model`,
+      { method: "PATCH", json: { contractVersion: PERSISTENT_CONTRACT, modelId } },
+    );
+  }
+  async setRoutePreference(provider: ProviderId, preferredRoute: ExecutionRoute) {
+    const v = this.vault();
+    return this.request(`/api/v3/provider-connections/${v.vaultId}/${provider}/route-preference`, {
+      method: "PUT",
+      json: { contractVersion: PERSISTENT_CONTRACT, preferredRoute },
+    });
+  }
+  async saveClaudeRoutineTrigger(input: { curlCommand?: string; url?: string; token?: string }) {
+    const v = this.vault();
+    return this.request(`/api/v3/provider-connections/${v.vaultId}/claude/routine-trigger`, {
+      method: "PUT",
+      json: {
+        contractVersion: PERSISTENT_CONTRACT,
+        ...(input.curlCommand !== undefined ? { curlCommand: input.curlCommand } : {}),
+        ...(input.url !== undefined ? { url: input.url } : {}),
+        ...(input.token !== undefined ? { token: input.token } : {}),
+      },
+    });
+  }
+  async deleteClaudeRoutineTrigger() {
+    const v = this.vault();
+    return this.request(`/api/v3/provider-connections/${v.vaultId}/claude/routine-trigger`, {
+      method: "DELETE",
+    });
+  }
+  async readGeminiTrialQuota() {
+    const v = this.vault();
+    return this.request(`/api/v3/provider-connections/${v.vaultId}/gemini/trial-quota`);
   }
 }
