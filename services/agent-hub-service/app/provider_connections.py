@@ -457,6 +457,17 @@ class ProviderConnectionService(AgentCredentialService):
             webhook_row.get("configured") and webhook_row.get("status") == "active"
         )
         chatgpt_auto = provider == "chatgpt" and work_status.get("state") == "ready"
+        auto_wake_status = None
+        if provider == "claude":
+            auto_wake_status = webhook_row.get("autoWakeStatus") or webhook_row.get("status")
+        elif provider == "chatgpt":
+            if chatgpt_auto:
+                auto_wake_status = "active"
+            elif has_mcp:
+                auto_wake_status = "needs_subscription"
+        elif has_api_key or has_platform_trial:
+            auto_wake_status = "active"
+
         if has_api_key or chatgpt_auto or webhook_active or has_platform_trial:
             dispatch_mode = "auto_wake"
         elif has_mcp:
@@ -493,9 +504,15 @@ class ProviderConnectionService(AgentCredentialService):
             "modelsUpdatedAt": api_key_row.get("modelsUpdatedAt"),
             "updatedAt": api_key_row.get("updatedAt"),
         }
+        routine_trigger = None
+        if provider == "claude":
+            from .claude_routine_trigger import ClaudeRoutineTriggerService
+
+            routine_trigger = ClaudeRoutineTriggerService.public_view(webhook_row)
         return {
             **projection,
             "dispatchMode": dispatch_mode,
+            "autoWakeStatus": auto_wake_status,
             "preferredRoute": preferred_route,
             "availableModels": available_models,
             "defaultModelId": default_model_id,
@@ -507,6 +524,7 @@ class ProviderConnectionService(AgentCredentialService):
                 "hasServerSealedKeys": has_server_keys,
             },
             "apiKey": api_key_projection,
+            **({"routineTrigger": routine_trigger} if routine_trigger is not None else {}),
         }
 
     def _snapshot(self, uid, vault, *, capabilities=None, version=1):
@@ -1614,6 +1632,7 @@ class ProviderConnectionService(AgentCredentialService):
 
         def write(unit):
             from .byok_credentials import reconcile_server_sealed_keys
+            from .provider_dispatch import reconcile_provider_schedules
 
             now = self.now()
             if user_scope is None:
@@ -1632,6 +1651,7 @@ class ProviderConnectionService(AgentCredentialService):
                 },
             )
             reconcile_server_sealed_keys(unit, owner, vault, provider)
+            reconcile_provider_schedules(unit, owner, vault, provider, now)
             return {
                 "contractVersion": CONTRACT_VERSION,
                 "provider": provider,

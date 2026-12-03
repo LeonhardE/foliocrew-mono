@@ -54,6 +54,7 @@ class AgentHubBoundaryTests(unittest.TestCase):
                     "/agent/v3/persistent/owners/{owner}/vaults/{vault}/connections/{connection}/task-center/plans/report",
                     "/api/v3/provider-connections/capabilities",
                     "/api/v3/provider-connections/{vault}/chatgpt/work-events",
+                    "/api/v3/provider-connections/{vault}/claude/routine-trigger",
                     "/api/v3/provider-connections/{vault}/gemini/trial-quota",
                     "/api/v3/provider-connections/{vault}/{provider}",
                     "/api/v3/provider-connections/{vault}/{provider}/byok",

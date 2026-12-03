@@ -13,7 +13,7 @@ from folioview_shared.encrypted.constants import MAX_HTTP_WRITE_BYTES, MAX_READ_
 from folioview_shared.encrypted.errors import ContractError
 from folioview_shared.encrypted.jsonutil import strict_json_loads
 
-from . import mcp_v4_routes
+from . import mcp_v4_routes, work_events
 from .mcp_transport import failure, protocol_response
 from .mcp_v4_oauth import MCP_V4_SCOPE
 from .mcp_v4_orchestration import McpV4Service
@@ -189,6 +189,9 @@ def create_mcp_v4_server(oauth, *, catalogue_factory=None):
         async def verify_token(self, token):
             try:
                 p = await run_in_threadpool(oauth.authenticate, token)
+                discovery = work_events.DISCOVERY.get()
+                if discovery is not None:
+                    discovery["enabled"] = work_events.enabled_for(oauth, p.client_id)
                 return AccessToken(
                     token=token,
                     client_id=p.client_id,
@@ -311,7 +314,7 @@ def create_mcp_v4_server(oauth, *, catalogue_factory=None):
             required_scopes=[MCP_V4_SCOPE],
             validate_token_resource=True,
         ),
-        extensions=[],
+        extensions=[work_events.sdk_extension(oauth)] if work_events.configured() else [],
         subscriptions=False,
         log_level="CRITICAL",
     )

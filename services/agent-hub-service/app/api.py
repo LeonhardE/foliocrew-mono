@@ -495,9 +495,9 @@ def work_verifier(base, subject, email):
 
 
 def require_work_scheduler(request: Request):
-    from .work_events import configured
+    from .provider_dispatch import scheduler_enabled
 
-    if not configured():
+    if not scheduler_enabled():
         raise HTTPException(404, {"code": "not_found"})
     try:
         verifier = work_verifier(
@@ -514,10 +514,15 @@ def require_work_scheduler(request: Request):
 async def dispatch_work(
     request: Request, caller: Annotated[object, Depends(require_work_scheduler)]
 ):
-    from .work_dispatch import drain
+    from .catalogue import CatalogueService, get_sources
+    from .provider_dispatch import drain
 
     await body(request, {"contractVersion"}, max_bytes=128)
-    result = await run_in_threadpool(drain, get_store())
+    result = await run_in_threadpool(
+        drain,
+        get_store(),
+        catalogue_factory=lambda: CatalogueService(VaultService(get_store()), get_sources()),
+    )
     if result["failed"]:
         raise HTTPException(503, {"code": "authorization_unavailable"})
     return result
