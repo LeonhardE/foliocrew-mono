@@ -64,7 +64,7 @@ trust and invoker permissions remain INF-007/008, not this target's IAM grants.
 The Hub catalogue caller is its selected runtime identity.
 
 `connector` retains exact legacy Muse preregistration inputs. `agent_clients`
-adds explicit `muse`/`chatgpt` registrations, with globally distinct client IDs and
+adds explicit `muse`/`chatgpt`/`claude`/`gemini` registrations, with globally distinct client IDs and
 the same combined eight-client/16 KiB application budget. No client is implicitly
 registered. OAuth defaults to `false`; the retired financial adapter must remain
 `false`. The consent asset is `/agent/v3/account/consent.html`, which only handles
@@ -295,3 +295,12 @@ it cannot erase signed operations, outstanding intents or retained receipts.
 Provision a 32-byte random key as base64 in the same project's `chatgpt-work-callback` secret and grant the Hub runtime access to that secret alone. Set `chatgpt_work_key_version` to its numeric version to test immediate notifications. Set `chatgpt_work_scheduler_enabled` to true for recurring schedules and automatic retries. Keep that version available to decrypt existing subscriptions. The dispatch service account has no database or secret roles. Cloud Scheduler authenticates to the precise internal dispatch URL once per minute. An empty queue incurs one indexed read and no provider request.
 
 Release the matching API image and promote the new environment and secret reference on its revision before starting the schedule. Verify manual and scheduled original-task receipts separately in ChatGPT Work. For rollback, pause the Work schedule and disable the event flag on the Hub revision.
+
+### Four-provider BYOK KMS & conservative Gemini trial
+
+Four-provider personal API Key (BYOK) envelope encryption and the conservative GCP Vertex AI Gemini starter trial share existing capacity (`min_instances = 0`, `max_instances = 2`, `concurrency = 20`, `512Mi`) and the single 1-minute scheduler with **zero** new services, accounts, or `min_instances = 1` warm containers:
+
+1. In bootstrap retain `agent_hub_provisioning_stage = "service"` and set `agent_hub_vertex_byok_stage = "prepare"`. This enables `aiplatform.googleapis.com`, enables Cloud KMS Cloud Audit Logs (`ADMIN_READ`, `DATA_READ`, `DATA_WRITE`), and grants `roles/aiplatform.user` exclusively to `agent-hub-api`'s runtime service account.
+2. In the Hub business root, `google_kms_crypto_key.byok_credential` (`byok-credential-key`) is created on the existing `folioview-agent-hub` KeyRing with 90-day automatic symmetric rotation (`rotation_period = "7776000s"`) and injected as `HUB_BYOK_KMS_KEY_NAME`. Conservative defaults keep `HUB_BYOK_DISPATCH_ENABLED = "0"`, `HUB_GEMINI_TRIAL_ENABLED = "0"`, `HUB_GEMINI_TRIAL_USER_MONTHLY_LIMIT = "3"`, `HUB_GEMINI_TRIAL_GLOBAL_MONTHLY_LIMIT = "60"`, `HUB_GEMINI_TRIAL_MODEL = "gemini-4-hydrogen"`, and `HUB_VERTEX_AI_LOCATION = "northamerica-northeast1"`.
+3. After `byok-credential-key` exists, advance bootstrap to `agent_hub_vertex_byok_stage = "active"` to grant `roles/cloudkms.cryptoKeyEncrypterDecrypter` exclusively to `agent-hub-api`'s runtime service account (and metadata-only KMS read/update to Hub Terraform plan/apply identities).
+4. Optionally configure bootstrap Cloud Quotas RPM/RPD caps (`agent_hub_vertex_quota_enabled = true`) and project/Vertex billing ceiling budgets (`agent_hub_billing_account_id`) to keep Gemini starter trial spend under US\$1/month and total project spend under US\$40/month. Note that `operator_inputs.py` treats all six BYOK/trial variables as protected inputs outside the two rollout-flag comparisons.

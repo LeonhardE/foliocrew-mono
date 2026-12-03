@@ -351,3 +351,48 @@ class HubOperatorInputTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertEqual(json.loads(result.stdout), {"error": "unexpected_fields"})
             self.assertNotIn(CANARY, result.stdout + result.stderr)
+
+    def test_byok_and_gemini_trial_inputs_validate_conservatively_and_stay_protected(self):
+        base = fixture()
+        valid = {
+            **base,
+            "provider_connection_slots_enabled": True,
+            "byok_dispatch_enabled": True,
+            "gemini_trial_enabled": True,
+            "gemini_trial_user_monthly_limit": 3,
+            "gemini_trial_global_monthly_limit": 60,
+            "gemini_trial_model": "gemini-4-hydrogen",
+            "vertex_ai_location": "northamerica-northeast1",
+            "agent_clients": [
+                *base["agent_clients"],
+                {
+                    "provider": "claude",
+                    "client_id": "synthetic-claude",
+                    "redirect_uris": ["https://claude.example.invalid/callback"],
+                },
+                {
+                    "provider": "gemini",
+                    "client_id": "synthetic-gemini",
+                    "redirect_uris": ["https://gemini.example.invalid/callback"],
+                },
+            ],
+        }
+        hub.validate_full_input(valid)
+        with self.assertRaisesRegex(hub.InputError, "protected_inputs_changed"):
+            compare(base, valid)
+        for bad_fields, error in (
+            ({"byok_dispatch_enabled": True}, "missing_byok_prerequisite"),
+            ({"gemini_trial_enabled": True}, "missing_trial_prerequisite"),
+            ({"gemini_trial_user_monthly_limit": 11}, "invalid_trial_quota"),
+            ({"gemini_trial_global_monthly_limit": 2}, "invalid_trial_quota"),
+            ({"gemini_trial_global_monthly_limit": 201}, "invalid_trial_quota"),
+            ({"gemini_trial_model": "gpt-6.2-astra"}, "invalid_trial_model"),
+            ({"vertex_ai_location": "global"}, "invalid_vertex_location"),
+            ({"byok_dispatch_enabled": "1"}, "invalid_boolean"),
+            ({"gemini_trial_enabled": None}, "invalid_boolean"),
+        ):
+            with (
+                self.subTest(bad_fields=bad_fields),
+                self.assertRaisesRegex(hub.InputError, error),
+            ):
+                hub.validate_full_input({**base, **bad_fields})

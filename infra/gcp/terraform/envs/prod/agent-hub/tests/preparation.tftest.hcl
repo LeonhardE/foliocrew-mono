@@ -71,6 +71,11 @@ override_resource {
   target          = google_kms_crypto_key.delegation
   values          = { id = "projects/example-project-1234/locations/europe-west3/keyRings/folioview-agent-hub/cryptoKeys/delegation-signing" }
 }
+override_resource {
+  override_during = plan
+  target          = google_kms_crypto_key.byok_credential
+  values          = { id = "projects/example-project-1234/locations/europe-west3/keyRings/folioview-agent-hub/cryptoKeys/byok-credential-key" }
+}
 variables {
   deployment = {
     project_id          = "example-project-1234"
@@ -581,4 +586,109 @@ run "work_events_dispatch_uses_specific_oidc_audience" {
     )
     error_message = "The Work tick must use its own authenticated route, audience and versioned secret."
   }
+}
+
+run "byok_kms_and_gemini_trial_defaults_stay_closed_with_conservative_quotas" {
+  command = plan
+  assert {
+    condition = (
+      google_kms_crypto_key.byok_credential.name == "byok-credential-key" &&
+      google_kms_crypto_key.byok_credential.key_ring == google_kms_key_ring.delegation.id &&
+      google_kms_crypto_key.byok_credential.purpose == "ENCRYPT_DECRYPT" &&
+      google_kms_crypto_key.byok_credential.rotation_period == "7776000s" &&
+      google_kms_crypto_key.byok_credential.version_template[0].algorithm == "GOOGLE_SYMMETRIC_ENCRYPTION" &&
+      google_kms_crypto_key.byok_credential.version_template[0].protection_level == "SOFTWARE" &&
+      !google_kms_crypto_key.byok_credential.skip_initial_version_creation &&
+      output.byok_credential_kms.crypto_key_id == "projects/example-project-1234/locations/europe-west3/keyRings/folioview-agent-hub/cryptoKeys/byok-credential-key" &&
+      output.byok_credential_kms.rotation_period == "7776000s" &&
+      output.creation_configuration.environment.HUB_BYOK_KMS_KEY_NAME == "projects/example-project-1234/locations/europe-west3/keyRings/folioview-agent-hub/cryptoKeys/byok-credential-key" &&
+      output.creation_configuration.environment.HUB_BYOK_DISPATCH_ENABLED == "0" &&
+      output.creation_configuration.environment.HUB_GEMINI_TRIAL_ENABLED == "0" &&
+      output.creation_configuration.environment.HUB_GEMINI_TRIAL_USER_MONTHLY_LIMIT == "3" &&
+      output.creation_configuration.environment.HUB_GEMINI_TRIAL_GLOBAL_MONTHLY_LIMIT == "60" &&
+      output.creation_configuration.environment.HUB_GEMINI_TRIAL_MODEL == "gemini-4-hydrogen" &&
+      output.creation_configuration.environment.HUB_VERTEX_AI_PROJECT == var.deployment.project_id &&
+      output.creation_configuration.environment.HUB_VERTEX_AI_LOCATION == "northamerica-northeast1" &&
+      output.creation_configuration.min_instances == 0 &&
+      output.creation_configuration.max_instances == 2 &&
+      output.creation_configuration.concurrency == 20 &&
+      output.creation_configuration.memory == "512Mi" &&
+      length(google_cloud_scheduler_job.chatgpt_work) == 0 &&
+      length(google_cloud_scheduler_job.task_retention) == 0
+    )
+    error_message = "Dedicated 90-day BYOK KMS key must wire HUB_BYOK_KMS_KEY_NAME while keeping BYOK and Gemini trial disabled with 3/60 conservative quotas and zero extra capacity."
+  }
+}
+
+run "byok_trial_opt_in_and_four_provider_clients_preserve_capacity" {
+  command = plan
+  variables {
+    agent_owned_mode_enabled           = true
+    agent_owned_allowed_owner_subjects = [sha256("synthetic-owner")]
+    provider_connection_slots_enabled  = true
+    byok_dispatch_enabled              = true
+    gemini_trial_enabled               = true
+    gemini_trial_user_monthly_limit    = 3
+    gemini_trial_global_monthly_limit  = 60
+    gemini_trial_model                 = "gemini-4-hydrogen"
+    vertex_ai_location                 = "northamerica-northeast1"
+    connector                          = { oauth_enabled = true, muse_clients = [{ client_id = "synthetic-muse", redirect_uris = ["https://agent.example.invalid/callback"] }] }
+    agent_clients = [
+      { provider = "chatgpt", client_id = "synthetic-chatgpt", redirect_uris = ["https://chatgpt.example.invalid/callback"] },
+      { provider = "claude", client_id = "synthetic-claude", redirect_uris = ["https://claude.example.invalid/callback"] },
+      { provider = "gemini", client_id = "synthetic-gemini", redirect_uris = ["https://gemini.example.invalid/callback"] },
+    ]
+    sources = { user_origin = "https://user.example.invalid", portfolio_origin = "https://portfolio.example.invalid", portfolio_caller_email = "example-portfolio@example-project-1234.iam.gserviceaccount.com", trusted_portfolio_callers = { "112010400000000710080" = "example-portfolio@example-project-1234.iam.gserviceaccount.com" } }
+  }
+  assert {
+    condition = (
+      output.creation_configuration.environment.HUB_BYOK_DISPATCH_ENABLED == "1" &&
+      output.creation_configuration.environment.HUB_GEMINI_TRIAL_ENABLED == "1" &&
+      output.creation_configuration.environment.HUB_GEMINI_TRIAL_USER_MONTHLY_LIMIT == "3" &&
+      output.creation_configuration.environment.HUB_GEMINI_TRIAL_GLOBAL_MONTHLY_LIMIT == "60" &&
+      output.creation_configuration.environment.HUB_GEMINI_TRIAL_MODEL == "gemini-4-hydrogen" &&
+      length(jsondecode(output.creation_configuration.environment.HUB_OAUTH_CLIENTS_JSON)) == 4 &&
+      jsondecode(output.creation_configuration.environment.HUB_OAUTH_CLIENTS_JSON)[2].provider == "claude" &&
+      jsondecode(output.creation_configuration.environment.HUB_OAUTH_CLIENTS_JSON)[3].provider == "gemini" &&
+      output.creation_configuration.min_instances == 0 &&
+      output.creation_configuration.max_instances == 2
+    )
+    error_message = "Enabling BYOK and trial gates must preserve bounded scale-to-zero capacity and support all four OAuth client providers."
+  }
+}
+
+run "reject_byok_dispatch_without_prerequisites" {
+  command = plan
+  variables { byok_dispatch_enabled = true }
+  expect_failures = [var.byok_dispatch_enabled]
+}
+
+run "reject_gemini_trial_without_prerequisites" {
+  command = plan
+  variables { gemini_trial_enabled = true }
+  expect_failures = [var.gemini_trial_enabled]
+}
+
+run "reject_excessive_trial_user_quota" {
+  command = plan
+  variables { gemini_trial_user_monthly_limit = 11 }
+  expect_failures = [var.gemini_trial_user_monthly_limit]
+}
+
+run "reject_global_quota_below_user_or_over_ceiling" {
+  command = plan
+  variables { gemini_trial_global_monthly_limit = 201 }
+  expect_failures = [var.gemini_trial_global_monthly_limit]
+}
+
+run "reject_invalid_gemini_trial_model" {
+  command = plan
+  variables { gemini_trial_model = "gpt-6.2-astra" }
+  expect_failures = [var.gemini_trial_model]
+}
+
+run "reject_invalid_vertex_ai_location" {
+  command = plan
+  variables { vertex_ai_location = "global" }
+  expect_failures = [var.vertex_ai_location]
 }
