@@ -378,6 +378,7 @@ class HubOperatorInputTests(unittest.TestCase):
             ],
         }
         hub.validate_full_input(valid)
+        hub.validate_full_input({**valid, "vertex_ai_location": "global"})
         with self.assertRaisesRegex(hub.InputError, "protected_inputs_changed"):
             compare(base, valid)
         for bad_fields, error in (
@@ -387,7 +388,7 @@ class HubOperatorInputTests(unittest.TestCase):
             ({"gemini_trial_global_monthly_limit": 2}, "invalid_trial_quota"),
             ({"gemini_trial_global_monthly_limit": 201}, "invalid_trial_quota"),
             ({"gemini_trial_model": "gpt-6.2-astra"}, "invalid_trial_model"),
-            ({"vertex_ai_location": "global"}, "invalid_vertex_location"),
+            ({"vertex_ai_location": "invalid/location"}, "invalid_vertex_location"),
             ({"byok_dispatch_enabled": "1"}, "invalid_boolean"),
             ({"gemini_trial_enabled": None}, "invalid_boolean"),
         ):

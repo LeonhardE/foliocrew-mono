@@ -270,7 +270,10 @@ def validate_full_input(value):
     vertex_location = value.get("vertex_ai_location", "northamerica-northeast1")
     require(
         type(vertex_location) is str
-        and bool(re.fullmatch(r"[a-z]+(?:-[a-z0-9]+)+[0-9]", vertex_location)),
+        and (
+            vertex_location == "global"
+            or bool(re.fullmatch(r"[a-z]+(?:-[a-z0-9]+)+[0-9]", vertex_location))
+        ),
         "invalid_vertex_location",
     )
 

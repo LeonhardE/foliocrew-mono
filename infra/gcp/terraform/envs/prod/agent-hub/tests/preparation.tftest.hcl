@@ -689,6 +689,17 @@ run "reject_invalid_gemini_trial_model" {
 
 run "reject_invalid_vertex_ai_location" {
   command = plan
-  variables { vertex_ai_location = "global" }
+  variables { vertex_ai_location = "invalid/location" }
   expect_failures = [var.vertex_ai_location]
+}
+
+run "accept_global_vertex_ai_location" {
+  command = plan
+  variables {
+    vertex_ai_location = "global"
+  }
+  assert {
+    condition     = output.creation_configuration.environment.HUB_VERTEX_AI_LOCATION == "global"
+    error_message = "Vertex AI trial configuration must allow global endpoint selection."
+  }
 }
