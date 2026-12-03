@@ -483,9 +483,12 @@ class TaskCenterOwnerService(PersistentPublicationService):
                 "requiresFreshDelivery": assigned is not None and assigned["status"] == "active",
                 "nativeScheduleAttested": False,
             }
+            from .byok_credentials import reconcile_server_sealed_keys
             from .work_dispatch import schedule
 
             schedule(unit, definition, assigned, self.now())
+            for target_provider in PROVIDERS:
+                reconcile_server_sealed_keys(unit, owner, vault, target_provider)
             unit.put(task_path(owner, vault, task), row)
             unit.put(op, {"taskId": task, "fingerprint": fp, "receipt": receipt})
             return snapshot(receipt)

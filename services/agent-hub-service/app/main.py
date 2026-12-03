@@ -13,6 +13,7 @@ from .account_assets import router as account_assets_router
 from .agent_client_assets import router as agent_client_router
 from .agent_credential_routes import router as agent_credential_router
 from .api import internal_router, owner_router, public_router
+from .byok_routes import provider_byok_router, task_byok_router
 from .catalogue import close_shared_clients
 from .catalogue import router as catalogue_router
 from .errors import HubErrors
@@ -106,8 +107,10 @@ app.include_router(resource_display_router)
 app.include_router(tasks_router)
 app.include_router(persistent_owner_router)
 app.include_router(agent_credential_router)
+app.include_router(provider_byok_router)
 app.include_router(provider_connection_router)
 app.include_router(private_display_name_router)
+app.include_router(task_byok_router)
 app.include_router(task_center_owner_router)
 app.include_router(task_overview_router)
 app.include_router(task_center_agent_router)

@@ -1,11 +1,43 @@
 """Formal encrypted API errors, including auth, middleware and missing routes."""
 
 import json
+import re
 import uuid
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from folioview_shared.encrypted.constants import CONTRACT_VERSION
 from folioview_shared.encrypted.errors import ERROR_STATUS, ContractError
+
+HUB_DOMAIN_ERROR_STATUS = {
+    "gemini_trial_exhausted": 429,
+    "paid_tier_required": 402,
+    "api_key_invalid": 401,
+    "rate_limited": 429,
+}
+
+
+class HubDomainError(ValueError):
+    """Closed domain failure for BYOK model/tier/key/trial execution paths."""
+
+    def __init__(self, code: str):
+        if code not in HUB_DOMAIN_ERROR_STATUS:
+            raise ValueError("Unknown domain error code.")
+        self.code = code
+        self.status = HUB_DOMAIN_ERROR_STATUS[code]
+        self.retryable = code == "rate_limited"
+        super().__init__(code)
+
+    def response(self, request_id: str) -> dict:
+        if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", request_id):
+            request_id = "invalid"
+        return {
+            "contractVersion": CONTRACT_VERSION,
+            "error": {"code": self.code, "retryable": self.retryable, "requestId": request_id},
+        }
+
+
+_ALL_WIRE_ERRORS = frozenset(ERROR_STATUS) | frozenset(HUB_DOMAIN_ERROR_STATUS)
 
 _STATUS_CODES = {
     400: "malformed_request",
@@ -66,18 +98,20 @@ class HubErrors:
             try:
                 value = json.loads(buffered)
                 detail = value.get("detail") if type(value) is dict else None
-                if type(detail) is dict and detail.get("code") in ERROR_STATUS:
+                if type(detail) is dict and detail.get("code") in _ALL_WIRE_ERRORS:
                     code = detail["code"]
                 elif (
                     type(value) is dict
                     and value.get("contractVersion") == "folioview.agent-workspace.v2.0"
                     and type(value.get("error")) is dict
-                    and value["error"].get("code") in ERROR_STATUS
+                    and value["error"].get("code") in _ALL_WIRE_ERRORS
                 ):
                     code = value["error"]["code"]
             except (ValueError, UnicodeError, TypeError):
                 pass
-            failure = ContractError(code)
+            failure = (
+                HubDomainError(code) if code in HUB_DOMAIN_ERROR_STATUS else ContractError(code)
+            )
             body = json.dumps(failure.response(uuid.uuid4().hex), separators=(",", ":")).encode()
             kept = [
                 pair

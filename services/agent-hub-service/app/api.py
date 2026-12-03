@@ -28,6 +28,7 @@ from folioview_shared.service_identity import (
     UntrustedServiceCaller,
 )
 
+from .errors import HubDomainError
 from .fences import FenceService
 from .key_renewals import VaultKeyRenewalService
 from .private_authority import issue_portfolio_authority_token
@@ -45,6 +46,10 @@ _bearer = HTTPBearer(auto_error=False)
 def _invoke(action):
     try:
         return action()
+    except HubDomainError as error:
+        raise HTTPException(
+            error.status, {"code": error.code}, headers={"Cache-Control": "no-store"}
+        ) from None
     except ContractError as error:
         # Foundation verifiers also expose client-only integrity findings. Map
         # those to the existing public wire vocabulary at this server boundary.

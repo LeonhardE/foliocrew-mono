@@ -485,9 +485,13 @@ class ProviderConnectionService(AgentCredentialService):
         api_key_projection = {
             "configured": has_api_key,
             "keyHint": api_key_row.get("keyHint"),
+            "fingerprint": api_key_row.get("fingerprint"),
+            "encryptionScheme": api_key_row.get("encryptionScheme"),
             "availableModels": available_models,
             "defaultModelId": default_model_id,
             "paidTierConfirmed": api_key_row.get("paidTierConfirmed"),
+            "modelsUpdatedAt": api_key_row.get("modelsUpdatedAt"),
+            "updatedAt": api_key_row.get("updatedAt"),
         }
         return {
             **projection,
@@ -529,6 +533,9 @@ class ProviderConnectionService(AgentCredentialService):
                 *(slot_path(owner, provider) for provider in target_providers),
             ]
             if version == 2:
+                from .gemini_trial_executor import month_key, trial_usage_path
+
+                initial_paths.append(trial_usage_path(month_key(now)))
                 for provider in ALL_PROVIDERS:
                     initial_paths.extend(
                         [
@@ -709,6 +716,8 @@ class ProviderConnectionService(AgentCredentialService):
                             "state": "ready" if ready else "needs_subscription",
                         }
             if version == 2:
+                from .gemini_trial_executor import quota_status
+
                 for provider in target_providers:
                     slot = providers[provider]["slot"]
                     ref = None if slot is None else slot["currentCredential"]
@@ -733,6 +742,7 @@ class ProviderConnectionService(AgentCredentialService):
             }
             if version == 2:
                 result["summaryVersion"] = 2
+                result["geminiTrial"] = quota_status(unit, owner, now)
             check_read_response(result)
             if capabilities is None:
                 return result
@@ -1471,14 +1481,23 @@ class ProviderConnectionService(AgentCredentialService):
 
         return self.store.transact(write)
 
-    def set_server_sealed_keys(self, uid, vault, provider, envelope):
+    def set_server_sealed_keys(
+        self, uid, vault, provider, envelope, *, server_wrapping_key: str | None = None
+    ):
         """Store or replace on-demand serverSealedAgentKeys on an active provider slot."""
+        from folioview_shared.encrypted.jsonutil import b64url_decode
+
         owner = owner_key(uid)
         identifier(vault)
         slot_id = provider_slot_id(owner, provider)
+        wrapping_bytes = None
+        if server_wrapping_key is not None:
+            wrapping_bytes = b64url_decode(server_wrapping_key, exact_bytes=32)
         user_scope = self.user_vaults.read(uid, vault)
 
         def write(unit):
+            from .byok_credentials import ByokCipher
+
             now = self.now()
             if user_scope is None:
                 require_legacy_archive_reader(unit, owner)
@@ -1506,6 +1525,25 @@ class ProviderConnectionService(AgentCredentialService):
                 and existing.get("connectionId") == current["connectionId"]
                 else None
             )
+            kms_wrapped = None
+            if wrapping_bytes is not None:
+                cipher = ByokCipher()
+                kms_wrapped = cipher.seal_secret(
+                    wrapping_bytes,
+                    aad_bytes=cipher.server_wrapping_aad(
+                        owner_subject=owner,
+                        vault_id=vault,
+                        provider=provider,
+                        slot_id=slot_id,
+                        credential_fingerprint=current["credentialFingerprint"],
+                    ),
+                )
+            elif (
+                existing
+                and existing.get("credentialFingerprint") == current["credentialFingerprint"]
+                and existing.get("connectionId") == current["connectionId"]
+            ):
+                kms_wrapped = existing.get("kmsWrappedServerKey")
             doc = {
                 "ownerSubject": owner,
                 "vaultId": vault,
@@ -1515,6 +1553,7 @@ class ProviderConnectionService(AgentCredentialService):
                 "credentialFingerprint": current["credentialFingerprint"],
                 "tokenSealedAgentKeys": token_env,
                 "serverSealedAgentKeys": validated,
+                **({"kmsWrappedServerKey": kms_wrapped} if kms_wrapped is not None else {}),
             }
             unit.put(sk_path, doc)
             return {
@@ -1548,7 +1587,10 @@ class ProviderConnectionService(AgentCredentialService):
                 if token_env is None:
                     unit.delete(sk_path)
                 else:
-                    unit.put(sk_path, {**existing, "serverSealedAgentKeys": None})
+                    unit.put(
+                        sk_path,
+                        {**existing, "serverSealedAgentKeys": None, "kmsWrappedServerKey": None},
+                    )
             return {
                 "contractVersion": CONTRACT_VERSION,
                 "provider": provider,
@@ -1571,6 +1613,8 @@ class ProviderConnectionService(AgentCredentialService):
         user_scope = self.user_vaults.read(uid, vault)
 
         def write(unit):
+            from .byok_credentials import reconcile_server_sealed_keys
+
             now = self.now()
             if user_scope is None:
                 require_legacy_archive_reader(unit, owner)
@@ -1587,6 +1631,7 @@ class ProviderConnectionService(AgentCredentialService):
                     "preferredRoute": preferred_route,
                 },
             )
+            reconcile_server_sealed_keys(unit, owner, vault, provider)
             return {
                 "contractVersion": CONTRACT_VERSION,
                 "provider": provider,

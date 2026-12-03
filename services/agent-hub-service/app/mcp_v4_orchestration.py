@@ -1474,6 +1474,10 @@ class McpV4Service:
                 sched_job = work_dispatch.job_path(owner, vault, task_id, "schedule")
                 if unit.get(sched_job) is not None:
                     unit.delete(sched_job)
+                from .byok_credentials import reconcile_server_sealed_keys
+
+                for prov in PROVIDERS:
+                    reconcile_server_sealed_keys(unit, owner, vault, prov)
                 return {
                     "taskId": task_id,
                     "status": "trashed",
@@ -1837,6 +1841,10 @@ class McpV4Service:
                 )
             for a in new_assignments:
                 work_dispatch.schedule(unit, planned_def, a, now)
+            from .byok_credentials import reconcile_server_sealed_keys
+
+            for prov in PROVIDERS:
+                reconcile_server_sealed_keys(unit, owner, vault, prov)
             status_out = "needs_owner_consent" if blocked_executors else "saved"
             origin_url = _owner_ui_origin(self.oauth.config.consent_url)
             approval_extra = (
