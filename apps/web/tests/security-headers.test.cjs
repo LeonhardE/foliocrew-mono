@@ -81,3 +81,14 @@ test("minimal policy leaves original Firebase popup Worker and inline theme exec
   assert.equal(root.dataset.theme, "dark");
   assert.equal(root.style.colorScheme, "dark");
 });
+test("workspace /privacy links redirect cleanly to the public privacy policy", async () => {
+  const redirects = await config.redirects();
+  assert.equal(redirects.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(redirects)), [
+    {
+      source: "/privacy",
+      destination: "https://foliocrew.app/privacy/",
+      permanent: false,
+    },
+  ]);
+});
