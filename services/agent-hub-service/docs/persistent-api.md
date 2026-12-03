@@ -103,12 +103,13 @@ delegation selectors. Writes use closed `{contractVersion, command}` JSON with
 shared signature/schema limits. The pinned root public key comes from the current
 verified vault, never from the incoming command.
 
-| Method and suffix                      | Result                                                                                                  |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| GET `/resource-consent`                | Current public policy, ordered original operation IDs and effective parent-revoked status.              |
-| POST `/resource-approvals`             | Fresh root-approved incremental current/future resource selections, optionally exact earlier revisions. |
-| POST `/resource-revocations`           | Fresh root or certified owner-device narrowing of exact current permissions.                            |
-| GET `/resource-operations/{operation}` | Immutable original policy result, signed command and originally observed public source states.          |
+| Method and suffix                      | Result                                                                                                                                                               |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GET `/resource-consent`                | Current public policy, ordered original operation IDs and effective parent-revoked status.                                                                           |
+| POST `/resource-approvals`             | Fresh root-approved incremental current/future resource selections, optionally exact earlier revisions.                                                              |
+| POST `/resource-revocations`           | Fresh root or certified owner-device narrowing of exact current permissions.                                                                                         |
+| GET `/resource-operations/{operation}` | Immutable original policy result, signed command and originally observed public source states.                                                                       |
+| GET `/activation-context`              | Combined owner read returning current identity state, resource policy, ordered consent receipts, and active resource publication metadata (no ciphertext envelopes). |
 
 New approval requires `HUB_PERSISTENT_RESOURCE_CONSENTS_ENABLED=1`, identity
 enrollment activation and valid existing preregistered Muse OAuth configuration.

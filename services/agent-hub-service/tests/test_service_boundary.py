@@ -128,6 +128,7 @@ class AgentHubBoundaryTests(unittest.TestCase):
                     "/api/v2/persistent-agents/{vault_id}/{connection_id}/operations/{operation_id}",
                     "/api/v2/persistent-agents/{vault_id}/{connection_id}/revocations",
                     "/api/v2/persistent-agents/{vault_id}/{connection_id}/resource-consent",
+                    "/api/v2/persistent-agents/{vault_id}/{connection_id}/activation-context",
                     "/api/v2/persistent-agents/{vault_id}/{connection_id}/resource-operations/{operation_id}",
                     "/api/v2/persistent-agents/{vault_id}/{connection_id}/resource-approvals",
                     "/api/v2/persistent-agents/{vault_id}/{connection_id}/resource-revocations",

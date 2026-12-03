@@ -303,3 +303,31 @@ class PublicationTests(unittest.TestCase):
             ]["permissionEpoch"],
             1,
         )
+
+    def test_activation_context_batches_receipts_and_verified_published_resource_metadata(self):
+        c = self.context()
+        receipt = self.publish(c)
+        ctx = self.service.activation_context(UID, self.f.vault, identities.CONNECTION)
+        self.assertEqual(ctx["profile"], "folioview.persistent-activation-context.v1")
+        self.assertEqual(ctx["identityState"]["identity"]["connectionId"], identities.CONNECTION)
+        self.assertEqual(len(ctx["receipts"]), 1)
+        self.assertEqual(ctx["receipts"][0]["operationId"], ctx["resourceState"]["operations"][0])
+        self.assertEqual(ctx["publishedResources"], [receipt])
+        self.assertNotIn("envelope", ctx["publishedResources"][0])
+
+        # Tampered head fails closed instead of returning forged metadata.
+        from app.persistent_publications import source_path
+        from app.store import StoreUnavailable
+
+        head_path = source_path(self.f.owner, self.f.vault, identities.CONNECTION, self.f.resource)
+        self.fx.store.transact(
+            lambda unit: unit.put(head_path, {**unit.get(head_path), "fingerprint": "f" * 64})
+        )
+        with self.assertRaises(StoreUnavailable):
+            self.service.activation_context(UID, self.f.vault, identities.CONNECTION)
+
+        # Missing identity rejects cleanly with not_found.
+        self.rejects(
+            "not_found",
+            lambda: self.service.activation_context(UID, self.f.vault, "missing_connection"),
+        )
