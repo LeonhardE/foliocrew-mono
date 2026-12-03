@@ -14,6 +14,7 @@ from .agent_rollout import uid_allowed
 from .api import Owner, _invoke, body
 from .byok_credentials import ByokCredentialService
 from .byok_executor import ByokExecutor
+from .claude_routine_trigger import ClaudeRoutineTriggerService
 from .gemini_trial_executor import owner_trial_quota
 from .persistent_routes import control_transport
 from .provider_connection_routes import provider_slots_enabled
@@ -31,8 +32,13 @@ def get_byok_executor() -> ByokExecutor:
     return ByokExecutor(get_store())
 
 
+def get_claude_routine_trigger() -> ClaudeRoutineTriggerService:
+    return ClaudeRoutineTriggerService(get_store())
+
+
 ByokCreds = Annotated[ByokCredentialService, Depends(get_byok_credentials)]
 ByokExec = Annotated[ByokExecutor, Depends(get_byok_executor)]
+ClaudeTrigger = Annotated[ClaudeRoutineTriggerService, Depends(get_claude_routine_trigger)]
 
 
 def _require_slots_owner(uid: str) -> None:
@@ -51,6 +57,45 @@ def gemini_trial_quota(vault: str, request: Request, user: Owner, service: ByokC
         return owner_trial_quota(service.store, user.uid, service.now())
 
     return _invoke(read)
+
+
+@provider_byok_router.get("/{vault}/claude/routine-trigger")
+def claude_routine_status(vault: str, request: Request, user: Owner, service: ClaudeTrigger):
+    _invoke(lambda: control_transport(request))
+    return _invoke(lambda: service.get_status(user.uid, vault))
+
+
+@provider_byok_router.put("/{vault}/claude/routine-trigger")
+async def save_claude_routine_trigger(
+    vault: str, request: Request, user: Owner, service: ClaudeTrigger
+):
+    _invoke(lambda: control_transport(request))
+    _invoke(lambda: _require_slots_owner(user.uid))
+    value = await body(
+        request,
+        {"contractVersion"},
+        optional_fields=("curlCommand", "url", "token"),
+        max_bytes=8192,
+    )
+    return await run_in_threadpool(
+        _invoke,
+        lambda: service.save_trigger(
+            user.uid,
+            vault,
+            curl_command=value.get("curlCommand"),
+            url=value.get("url"),
+            token=value.get("token"),
+        ),
+    )
+
+
+@provider_byok_router.delete("/{vault}/claude/routine-trigger")
+async def delete_claude_routine_trigger(
+    vault: str, request: Request, user: Owner, service: ClaudeTrigger
+):
+    _invoke(lambda: control_transport(request))
+    _invoke(lambda: _require_slots_owner(user.uid))
+    return await run_in_threadpool(_invoke, lambda: service.delete_trigger(user.uid, vault))
 
 
 @provider_byok_router.get("/{vault}/{provider}/byok")

@@ -101,7 +101,9 @@ def _belongs(unit, collection, path, row, owner, vault, task):
         data = row["context"] if collection == "hub_oauth_codes" else row
         return data.get("vaultId") == vault and task in data.get("grantRefs", {})
     if collection == "hub_work_dispatch":
-        key = "schedule" if row["kind"] == "scheduled" else row["triggerId"]
+        from .provider_dispatch import job_key
+
+        key = job_key(row["kind"], row["triggerId"], row.get("provider"))
         return path == document_path(collection, owner, vault, task, key)
     if collection == "hub_center_intents":
         return path == document_path(collection, owner, vault, task, row["requestId"])

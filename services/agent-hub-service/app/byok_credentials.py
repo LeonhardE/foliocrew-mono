@@ -853,6 +853,9 @@ class ByokCredentialService:
                         "preferredRoute": "mcp",
                     },
                 )
+            from .provider_dispatch import reconcile_provider_schedules
+
+            reconcile_provider_schedules(unit, owner, vault, provider, now)
             return self._public_view(provider, record)
 
         return self.store.transact(write)
@@ -941,6 +944,9 @@ class ByokCredentialService:
             if pref and pref.get("preferredRoute") == "api_key":
                 unit.delete(pref_path)
             reconcile_server_sealed_keys(unit, owner, vault, provider)
+            from .provider_dispatch import reconcile_provider_schedules
+
+            reconcile_provider_schedules(unit, owner, vault, provider, self.now())
             return self._public_view(provider, None)
 
         return self.store.transact(write)

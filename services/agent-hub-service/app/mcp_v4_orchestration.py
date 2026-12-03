@@ -54,7 +54,7 @@ from folioview_shared.encrypted.task_center import (
     verify_agent_orchestration_control,
 )
 
-from . import work_dispatch, work_events
+from . import provider_dispatch, work_events
 from .agent_rollout import admitted_users_enabled, owner_allowed
 from .manual_intents import (
     MAX_PENDING,
@@ -85,6 +85,7 @@ from .provider_connections import (
     route_pref_path,
     sealed_keys_path,
     stored_slot,
+    webhook_path,
 )
 from .resource_consents import stored_consent
 from .store import document_path, private_resource_writer_fence_path, require_legacy_private_writer
@@ -1471,9 +1472,12 @@ class McpV4Service:
                         orchestrated_task_path(owner, vault, task_id),
                         {**agent_row, "status": "trashed", "updatedAt": now},
                     )
-                sched_job = work_dispatch.job_path(owner, vault, task_id, "schedule")
-                if unit.get(sched_job) is not None:
-                    unit.delete(sched_job)
+                for prov in PROVIDERS:
+                    sched_job = provider_dispatch.job_path(
+                        owner, vault, task_id, provider_dispatch.job_key("scheduled", "", prov)
+                    )
+                    if unit.get(sched_job) is not None:
+                        unit.delete(sched_job)
                 from .byok_credentials import reconcile_server_sealed_keys
 
                 for prov in PROVIDERS:
@@ -1839,8 +1843,15 @@ class McpV4Service:
                     orchestrated_index_path(owner, vault),
                     {**orch_idx, "taskIds": [*orch_idx["taskIds"], task_id]},
                 )
-            for a in new_assignments:
-                work_dispatch.schedule(unit, planned_def, a, now)
+            provider_dispatch.schedule_task(
+                unit,
+                owner,
+                vault,
+                task_id,
+                planned_def,
+                [a["assignmentId"] for a in new_assignments],
+                now,
+            )
             from .byok_credentials import reconcile_server_sealed_keys
 
             for prov in PROVIDERS:
@@ -1968,17 +1979,18 @@ class McpV4Service:
             intent_assignments = []
             for a in sorted(target_assignments, key=lambda x: x["assignmentId"]):
                 prov = a["provider"]
-                sk_row = unit.get(sealed_keys_path(owner, vault, prov))
-                api_row = unit.get(api_key_path(owner, vault, prov))
-                wh_row = unit.get(document_path("hub_provider_webhooks", owner, vault, prov))
-                has_mcp = bool(sk_row and sk_row.get("tokenSealedAgentKeys"))
-                has_api = bool(api_row and api_row.get("keyCiphertext"))
-                route = route_overrides.get(prov) or a.get("executionRoute")
+                wh_row = unit.get(webhook_path(owner, vault, prov))
+                route, model_id = provider_dispatch.resolve_execution_route(
+                    unit,
+                    owner,
+                    vault,
+                    prov,
+                    a,
+                    manual_route=route_overrides.get(prov),
+                    manual_model_id=model_overrides.get(prov),
+                )
                 if route is None:
-                    route = "mcp" if (has_mcp and has_api) else ("mcp" if has_mcp else "api_key")
-                model_id = model_overrides.get(prov) or a.get("modelId")
-                if model_id is None and route == "api_key" and api_row:
-                    model_id = api_row.get("defaultModelId")
+                    route = "mcp"
                 resolved_route[prov] = route
                 if model_id is not None:
                     resolved_model[prov] = model_id
@@ -1991,7 +2003,7 @@ class McpV4Service:
                     }
                 )
                 auto_wake = route in {"api_key", "platform_trial"} or bool(
-                    wh_row and wh_row.get("active")
+                    wh_row and wh_row.get("configured") and wh_row.get("status") == "active"
                 )
                 if not auto_wake and prov == "chatgpt" and work_events.configured():
                     work_route = unit.get(
@@ -2095,13 +2107,13 @@ class McpV4Service:
                 "cancelled": False,
                 "receipt": receipt,
             }
-            chatgpt_mcp = [
-                a
-                for a in target_assignments
-                if a["provider"] == "chatgpt" and resolved_route.get("chatgpt") == "mcp"
-            ]
-            if chatgpt_mcp:
-                work_dispatch.manual(unit, chatgpt_mcp, receipt)
+            staged_jobs = provider_dispatch.manual(
+                unit,
+                target_assignments,
+                receipt,
+                route_overrides=route_overrides,
+                model_overrides=model_overrides,
+            )
             unit.put(intent_path(owner, vault, task_id, request_id), stored)
             unit.put(queue_path(owner, vault, task_id), {"ids": [*active_requests, request_id]})
             return {
@@ -2112,11 +2124,10 @@ class McpV4Service:
                 if blocked_results and not provider_feedback
                 else "triggered",
                 "providers": [*provider_feedback, *blocked_results],
-                "hasChatgptWork": bool(chatgpt_mcp and work_events.configured()),
+                "_stagedWakePaths": staged_jobs,
             }
 
         result = self.store.transact(write)
-        if result.pop("hasChatgptWork", False):
-            job = work_dispatch.job_path(owner, vault, task_id, result["requestId"])
-            work_dispatch.dispatch(self.store, job, clock=self.clock)
+        for job in result.pop("_stagedWakePaths", ()):
+            provider_dispatch.dispatch(self.store, job, clock=self.clock)
         return result

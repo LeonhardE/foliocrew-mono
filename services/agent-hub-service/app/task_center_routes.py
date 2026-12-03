@@ -245,7 +245,7 @@ async def manual(
     service: OwnerService,
     background: BackgroundTasks,
 ):
-    from . import work_dispatch, work_events
+    from . import provider_dispatch
 
     _invoke(lambda: control_transport(request, operation=True))
     value = await body(request, {"contractVersion", "command"}, max_bytes=24576)
@@ -258,10 +258,27 @@ async def manual(
         )
 
     receipt = await run_in_threadpool(_invoke, apply)
-    if work_events.configured():
+    if provider_dispatch.scheduler_enabled():
+        owner = owner_key(user.uid)
+
+        def staged_jobs(unit):
+            paths = []
+            for prov in ("chatgpt", "claude"):
+                p = provider_dispatch.job_path(
+                    owner,
+                    vault,
+                    task,
+                    provider_dispatch.job_key("manual", receipt["requestId"], prov),
+                )
+                if unit.get(p) is not None:
+                    paths.append(p)
+            return paths
+
         # Dispatch after the receipt is sent. The durable minute tick recovers interrupted attempts.
-        path = work_dispatch.job_path(owner_key(user.uid), vault, task, receipt["requestId"])
-        background.add_task(work_dispatch.dispatch, service.store, path, clock=service.clock)
+        for path in await run_in_threadpool(service.store.transact, staged_jobs):
+            background.add_task(
+                provider_dispatch.dispatch, service.store, path, clock=service.clock
+            )
     return receipt
 
 

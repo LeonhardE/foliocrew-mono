@@ -167,9 +167,22 @@ def send_callback(target, keys, subscription, event_id, packet, now):
 
 
 def enabled_for(native, client_id):
-    return configured() and any(
-        c.provider == "chatgpt" and c.client_id == client_id for c in native.config.clients
-    )
+    if not configured():
+        return False
+    config = getattr(native, "config", None)
+    clients = getattr(config, "clients", None)
+    if clients is not None:
+        return any(c.provider == "chatgpt" and c.client_id == client_id for c in clients)
+    base = getattr(config, "base", None)
+    if base is not None and any(
+        c.provider == "chatgpt" and c.client_id == client_id for c in base.clients
+    ):
+        return True
+    resolver = getattr(native, "_resolve_client", None)
+    if callable(resolver):
+        resolved = native.store.transact(lambda unit: resolver(unit, client_id))
+        return resolved is not None and resolved.provider == "chatgpt"
+    return False
 
 
 def sdk_extension(oauth):
@@ -226,22 +239,35 @@ class WorkEvents:
     def __init__(self, native, callback=send_callback):
         self.native, self.callback = native, callback
 
-    def principal(self, unit, token):
-        p = self.native.principal(NativeUnit(unit, self.native.config.resource), token)
-        if not any(
-            c.provider == "chatgpt" and c.client_id == p.client_id
-            for c in self.native.config.clients
-        ):
+    def principal(self, unit, token, *, preflight=None):
+        if hasattr(self.native, "principal"):
+            p = self.native.principal(NativeUnit(unit, self.native.config.resource), token)
+            if not any(
+                c.provider == "chatgpt" and c.client_id == p.client_id
+                for c in self.native.config.clients
+            ):
+                raise PermissionError("wrong_provider")
+            return p
+        p = preflight if preflight is not None else self.native.authenticate(token)
+        if getattr(p, "provider", None) != "chatgpt":
             raise PermissionError("wrong_provider")
+        conn = unit.get(document_path("hub_oauth_connections", p.owner_subject, p.connection_id))
+        if (
+            conn is None
+            or conn.get("status") != "active"
+            or conn.get("authorizationId") != p.authorization_id
+        ):
+            raise PermissionError("invalid_token")
         return p
 
     def apply(self, method, token, params):
         if not configured():
             raise PermissionError("disabled")
         store = self.native.store
+        preflight = None if hasattr(self.native, "principal") else self.native.authenticate(token)
 
         def context(unit):
-            p = self.principal(unit, token)
+            p = self.principal(unit, token, preflight=preflight)
             path = route_path(p.owner_subject, p.vault_id, p.connection_id)
             return p, path, unit.get(path)
 
