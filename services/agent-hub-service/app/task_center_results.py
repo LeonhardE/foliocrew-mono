@@ -5,7 +5,9 @@ page, so sparse legacy tasks remain pageable without unbounded scans or workers.
 Old actors stay historical; no assignment or scheduler provenance is invented.
 """
 
+from folioview_shared.encrypted.budgets import check_read_response
 from folioview_shared.encrypted.constants import CONTRACT_VERSION
+from folioview_shared.encrypted.crypto import signing_input_fingerprint
 from folioview_shared.encrypted.errors import ContractError
 from folioview_shared.encrypted.jsonutil import (
     b64url_decode,
@@ -13,12 +15,24 @@ from folioview_shared.encrypted.jsonutil import (
     canonical_json,
     strict_json_loads,
 )
+from folioview_shared.encrypted.local_report_import import (
+    LOCAL_REPORT_IMPORT_PROFILE,
+    LOCAL_REPORT_IMPORT_PROVIDER,
+    LOCAL_REPORT_IMPORT_TRIGGER_KIND,
+    inspect_local_report_import_carrier,
+    validate_local_report_import_schema,
+    verify_local_report_import_carrier,
+)
 from folioview_shared.encrypted.persistent_content import digest
+from folioview_shared.encrypted.schema import validate_schema
 from folioview_shared.encrypted.task_center import TASK_CENTER_PROFILE, validate_task_center_schema
+from folioview_shared.identity import owner_key
 
 from .persistent_results import PAGE_SIZE, PersistentResultService, result_path, stored_result
-from .store import StoreUnavailable, document_path
+from .store import StoreUnavailable, document_path, require_legacy_private_writer
 from .task_center import TaskCenterOwnerService, definition_row, preparation_path, scheduled_base_id
+from .tasks import _head, _index
+from .vaults import _selection
 
 
 def index_path(owner, vault, task):
@@ -29,8 +43,19 @@ def page_path(owner, vault, task, page):
     return document_path("hub_center_result_pages", owner, vault, task, page)
 
 
-def append_result(unit, binding, result):
-    owner, vault, task = (binding[k] for k in ("ownerSubject", "vaultId", "taskId"))
+def local_import_path(owner, vault, result):
+    return document_path("hub_local_report_imports", owner, vault, result)
+
+
+def local_import_content_path(owner, vault, result):
+    return document_path("hub_local_report_import_content", owner, vault, result)
+
+
+def local_import_operation_path(owner, vault, task, operation):
+    return document_path("hub_local_report_import_operations", owner, vault, task, operation)
+
+
+def append_task_result(unit, owner, vault, task, result):
     path = index_path(owner, vault, task)
     head = unit.get(path)
     page = None if head is None else stored_page(unit, owner, vault, task, head["pageId"])
@@ -48,6 +73,11 @@ def append_result(unit, binding, result):
     page = {**page, "resultIds": [*page["resultIds"], result]}
     unit.put(page_path(owner, vault, task, page["pageId"]), page)
     unit.put(path, {"pageId": page["pageId"]})
+
+
+def append_result(unit, binding, result):
+    owner, vault, task = (binding[k] for k in ("ownerSubject", "vaultId", "taskId"))
+    append_task_result(unit, owner, vault, task, result)
 
 
 def stored_page(unit, owner, vault, task, ident):
@@ -140,7 +170,203 @@ def _history_page(items, following):
     }
 
 
+def stored_local_import(unit, owner, vault, result):
+    row = unit.get(local_import_path(owner, vault, result))
+    if row is None:
+        raise ContractError("not_found")
+    try:
+        if (
+            type(row) is not dict
+            or set(row)
+            != {
+                "ownerSubject",
+                "vaultId",
+                "taskId",
+                "metadata",
+                "context",
+                "attribution",
+                "fingerprint",
+                "receipt",
+            }
+            or row["ownerSubject"] != owner
+            or row["vaultId"] != vault
+        ):
+            raise StoreUnavailable
+        validate_schema("Digest", row["fingerprint"])
+        attrib = validate_local_report_import_schema(
+            "LocalReportImportAttribution", row["attribution"]
+        )
+        if (
+            attrib["ownerSubject"],
+            attrib["vaultId"],
+            attrib["taskId"],
+            attrib["resultId"],
+            attrib["envelopeFingerprint"],
+        ) != (owner, vault, row["taskId"], result, row["fingerprint"]):
+            raise StoreUnavailable
+        meta = row["metadata"]
+        if meta["resultId"] != result or meta["taskId"] != row["taskId"]:
+            raise StoreUnavailable
+    except (ContractError, KeyError, TypeError):
+        raise StoreUnavailable from None
+    return row
+
+
 class TaskCenterResultService(TaskCenterOwnerService):
+    def _resolve_owner_task(self, unit, uid, vault, task, *, user_scope):
+        for value in (vault, task):
+            validate_schema("Identifier", value)
+        owner = owner_key(uid)
+        v, registry = self._vault_registry(unit, owner, vault, user_scope)
+        head = _head(unit, owner, vault, task, _index(unit, owner, vault))
+        if head is not None:
+            return owner, v, registry, head["metadata"]
+        agent_task = unit.get(document_path("hub_agent_orchestrated_tasks", owner, vault, task))
+        if agent_task is not None and agent_task.get("ownerSubject") == owner:
+            return owner, v, registry, agent_task
+        raise ContractError("not_found")
+
+    def import_local_report(self, uid, vault, task, envelope, operation):
+        for value in (vault, task):
+            validate_schema("Identifier", value)
+        validate_schema("OperationIdentifier", operation)
+        carrier, pre_context = inspect_local_report_import_carrier(envelope)
+        if pre_context["stableOperationId"] != operation:
+            raise ContractError("recipient_binding_mismatch")
+        fingerprint = signing_input_fingerprint(carrier["proof"])
+        user_scope = self.user_vaults.read(uid, vault)
+
+        def write(unit):
+            owner = owner_key(uid)
+            if user_scope is None:
+                require_legacy_private_writer(unit, owner)
+            else:
+                user_scope.require_current(unit, self.now())
+            _, v, registry, meta = self._resolve_owner_task(
+                unit, uid, vault, task, user_scope=user_scope
+            )
+            op_path = local_import_operation_path(owner, vault, task, operation)
+            old_op = unit.get(op_path)
+            if old_op is not None:
+                if old_op.get("taskId") != task or old_op.get("fingerprint") != fingerprint:
+                    raise ContractError("idempotency_conflict")
+                return old_op["receipt"]
+            from .task_lifecycle import require_visible
+
+            require_visible(unit, owner, vault, task)
+            if meta.get("status") != "active":
+                raise ContractError("version_conflict")
+            now = self.now()
+            _, recipients = _selection(registry, now)
+            verified = verify_local_report_import_carrier(
+                carrier,
+                registry=registry,
+                owner_subject=owner,
+                vault_id=vault,
+                task_id=task,
+                task_version=meta["taskVersion"],
+                execution_epoch=meta["executionEpoch"],
+                recipient_key_ids=recipients,
+                now=now,
+                purpose="new_import",
+            )
+            result_id = verified.context["objectId"]
+            if unit.get(local_import_path(owner, vault, result_id)) is not None:
+                raise ContractError("idempotency_conflict")
+            received_at = verified.context["issuedAt"]
+            receipt = {
+                "contractVersion": CONTRACT_VERSION,
+                "profile": LOCAL_REPORT_IMPORT_PROFILE,
+                "resultId": result_id,
+                "taskId": task,
+                "taskVersion": meta["taskVersion"],
+                "executionEpoch": meta["executionEpoch"],
+                "provider": LOCAL_REPORT_IMPORT_PROVIDER,
+                "triggerKind": LOCAL_REPORT_IMPORT_TRIGGER_KIND,
+                "stableOperationId": operation,
+                "fingerprint": verified.fingerprint,
+                "receivedAt": received_at,
+            }
+            metadata = {
+                "resultId": result_id,
+                "taskId": task,
+                "runId": None,
+                "connectionId": None,
+                "provider": LOCAL_REPORT_IMPORT_PROVIDER,
+                "triggerKind": LOCAL_REPORT_IMPORT_TRIGGER_KIND,
+                "receivedAt": received_at,
+                "stateVersion": 0,
+                "read": False,
+                "starred": False,
+                "archived": False,
+            }
+            append_task_result(unit, owner, vault, task, result_id)
+            unit.put(
+                local_import_path(owner, vault, result_id),
+                {
+                    "ownerSubject": owner,
+                    "vaultId": vault,
+                    "taskId": task,
+                    "metadata": metadata,
+                    "context": verified.context,
+                    "attribution": verified.attribution,
+                    "fingerprint": verified.fingerprint,
+                    "receipt": receipt,
+                },
+            )
+            unit.put(
+                local_import_content_path(owner, vault, result_id),
+                {
+                    "ownerSubject": owner,
+                    "carrierJson": canonical_json(verified.carrier).decode(),
+                },
+            )
+            unit.put(
+                op_path,
+                {
+                    "ownerSubject": owner,
+                    "taskId": task,
+                    "resultId": result_id,
+                    "fingerprint": verified.fingerprint,
+                    "receipt": receipt,
+                },
+            )
+            return receipt
+
+        return self.store.transact(write)
+
+    def get_local_report_import(self, uid, vault, task, result_id):
+        for value in (vault, task, result_id):
+            validate_schema("Identifier", value)
+        user_scope = self.user_vaults.read(uid, vault)
+
+        def read(unit):
+            owner, v, _, _ = self._resolve_owner_task(unit, uid, vault, task, user_scope=user_scope)
+            from .task_lifecycle import require_visible
+
+            require_visible(unit, owner, vault, task)
+            row = stored_local_import(unit, owner, vault, result_id)
+            if row["taskId"] != task:
+                raise ContractError("not_found")
+            blob = unit.get(local_import_content_path(owner, vault, result_id))
+            if blob is None or "carrierJson" not in blob:
+                raise StoreUnavailable
+            carrier = strict_json_loads(blob["carrierJson"], max_bytes=524288)
+            response = {
+                "contractVersion": CONTRACT_VERSION,
+                "profile": LOCAL_REPORT_IMPORT_PROFILE,
+                "metadata": row["metadata"],
+                "receipt": row["receipt"],
+                "attribution": row["attribution"],
+                "envelope": carrier,
+                "rootJwk": v["rootJwk"],
+                "registryHistory": v["registryHistory"],
+            }
+            check_read_response(response)
+            return response
+
+        return self.store.transact(read)
+
     def results(self, uid, vault, task, request):
         if type(request) is not dict or set(request) != {"limit", "cursor"}:
             raise ContractError("malformed_request")
@@ -162,13 +388,11 @@ class TaskCenterResultService(TaskCenterOwnerService):
         user_scope = self.user_vaults.read(uid, vault)
 
         def read(unit):
-            owner, *_ = self._owner_task(unit, uid, vault, task, user_scope=user_scope)
+            owner, *_ = self._resolve_owner_task(unit, uid, vault, task, user_scope=user_scope)
             from .task_lifecycle import require_visible
 
             require_visible(unit, owner, vault, task)
             row = definition_row(unit, owner, vault, task)
-            if row is None:
-                raise ContractError("not_found")
             scope = digest([owner, vault, task])
 
             def encode(phase, page, before):
@@ -178,8 +402,10 @@ class TaskCenterResultService(TaskCenterOwnerService):
 
             if selected is not None and selected["scope"] != scope:
                 raise ContractError("unsupported_query")
-            legacy = row["legacyHead"]
+            legacy = None if row is None else row["legacyHead"]
             head = unit.get(index_path(owner, vault, task)) if selected is None else None
+            if row is None and head is None and selected is None:
+                raise ContractError("not_found")
             if selected is None:
                 if head is not None:
                     phase, ident, before = "current", head["pageId"], None
@@ -211,16 +437,32 @@ class TaskCenterResultService(TaskCenterOwnerService):
                 raise ContractError("unsupported_query")
             begin = max(0, before - limit)
             ids = [r for r in reversed(page["resultIds"][begin:before]) if r is not None]
-            batch = _Batch(unit.get_many([result_path(owner, vault, r) for r in ids]))
+            local_ids = [r for r in ids if r.startswith("lresult_")]
+            persistent_ids = [r for r in ids if not r.startswith("lresult_")]
+            batch = _Batch(
+                unit.get_many(
+                    [result_path(owner, vault, r) for r in persistent_ids]
+                    + [local_import_path(owner, vault, r) for r in local_ids]
+                )
+            )
             records = []
+            local_records = {}
             preparations = {}
             for ident in ids:
+                if ident.startswith("lresult_"):
+                    imported = stored_local_import(batch, owner, vault, ident)
+                    if imported["taskId"] != task:
+                        if phase == "current":
+                            raise StoreUnavailable
+                        continue
+                    local_records[ident] = imported
+                    continue
                 result = stored_result(batch, owner, vault, ident)
                 if result["metadata"]["taskId"] != task:
                     if phase == "current":
                         raise StoreUnavailable
                     continue
-                records.append(result)
+                records.append((ident, result))
                 path = _scheduled_preparation_path(result.get("taskCenter"))
                 if path is not None:
                     preparations[ident] = path
@@ -228,7 +470,26 @@ class TaskCenterResultService(TaskCenterOwnerService):
                 unit.get_many(tuple(dict.fromkeys(preparations.values()))) if preparations else {}
             )
             items = []
-            for result in records:
+            by_persistent = dict(records)
+            for ident in ids:
+                if ident in local_records:
+                    imported = local_records[ident]
+                    items.append(
+                        {
+                            "kind": "local_import",
+                            "metadata": imported["metadata"],
+                            "actor": {
+                                "provider": LOCAL_REPORT_IMPORT_PROVIDER,
+                                "deviceSigningKeyId": imported["context"]["deviceSigningKeyId"],
+                            },
+                            "attribution": imported["attribution"],
+                            "triggerKind": LOCAL_REPORT_IMPORT_TRIGGER_KIND,
+                        }
+                    )
+                    continue
+                result = by_persistent.get(ident)
+                if result is None:
+                    continue
                 meta, c = result["metadata"], result["context"]
                 binding = result.get("taskCenter")
                 items.append(

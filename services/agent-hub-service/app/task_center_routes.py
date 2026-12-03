@@ -139,6 +139,31 @@ async def results(vault: str, task: str, request: Request, user: Owner, service:
     )
 
 
+@owner_router.post("/{vault}/tasks/{task}/local-report-import", status_code=201)
+async def local_report_import(
+    vault: str, task: str, request: Request, user: Owner, service: OwnerService
+):
+    _invoke(lambda: control_transport(request, operation=True))
+    value = await body(request, {"contractVersion", "envelope"}, max_bytes=262144)
+
+    def apply():
+        if not uid_allowed(user.uid):
+            raise ContractError("authorization_unavailable")
+        return service.import_local_report(
+            user.uid, vault, task, value["envelope"], request.headers["idempotency-key"]
+        )
+
+    return await run_in_threadpool(_invoke, apply)
+
+
+@owner_router.get("/{vault}/tasks/{task}/local-report-imports/{result}")
+def get_local_report_import(
+    vault: str, task: str, result: str, request: Request, user: Owner, service: OwnerService
+):
+    _invoke(lambda: control_transport(request))
+    return _invoke(lambda: service.get_local_report_import(user.uid, vault, task, result))
+
+
 @owner_router.post("/{vault}/tasks/{task}/progress/query")
 async def progress(vault: str, task: str, request: Request, user: Owner, service: OwnerService):
     _invoke(lambda: control_transport(request))

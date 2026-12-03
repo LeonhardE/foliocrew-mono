@@ -44,6 +44,8 @@ class AgentHubBoundaryTests(unittest.TestCase):
                     "/api/v3/task-center/{vault}/tasks/{task}/operations/{operation}/cancel",
                     "/api/v3/task-center/{vault}/tasks/{task}/commands",
                     "/api/v3/task-center/{vault}/tasks/{task}/results/query",
+                    "/api/v3/task-center/{vault}/tasks/{task}/local-report-import",
+                    "/api/v3/task-center/{vault}/tasks/{task}/local-report-imports/{result}",
                     "/api/v3/task-center/{vault}/tasks/{task}/progress/query",
                     "/agent/v3/persistent/owners/{owner}/vaults/{vault}/connections/{connection}/task-center/context",
                     "/agent/v3/persistent/owners/{owner}/vaults/{vault}/connections/{connection}/task-center/prepare",
