@@ -55,6 +55,10 @@ def local_import_operation_path(owner, vault, task, operation):
     return document_path("hub_local_report_import_operations", owner, vault, task, operation)
 
 
+def byok_result_path(owner, vault, result):
+    return document_path("hub_byok_results", owner, vault, result)
+
+
 def append_task_result(unit, owner, vault, task, result):
     path = index_path(owner, vault, task)
     head = unit.get(path)
@@ -438,15 +442,18 @@ class TaskCenterResultService(TaskCenterOwnerService):
             begin = max(0, before - limit)
             ids = [r for r in reversed(page["resultIds"][begin:before]) if r is not None]
             local_ids = [r for r in ids if r.startswith("lresult_")]
-            persistent_ids = [r for r in ids if not r.startswith("lresult_")]
+            byok_ids = [r for r in ids if r.startswith("bresult_")]
+            persistent_ids = [r for r in ids if not r.startswith(("lresult_", "bresult_"))]
             batch = _Batch(
                 unit.get_many(
                     [result_path(owner, vault, r) for r in persistent_ids]
                     + [local_import_path(owner, vault, r) for r in local_ids]
+                    + [byok_result_path(owner, vault, r) for r in byok_ids]
                 )
             )
             records = []
             local_records = {}
+            byok_records = {}
             preparations = {}
             for ident in ids:
                 if ident.startswith("lresult_"):
@@ -456,6 +463,16 @@ class TaskCenterResultService(TaskCenterOwnerService):
                             raise StoreUnavailable
                         continue
                     local_records[ident] = imported
+                    continue
+                if ident.startswith("bresult_"):
+                    from .byok_executor import stored_byok_result
+
+                    byok_row = stored_byok_result(batch, owner, vault, ident)
+                    if byok_row["taskId"] != task:
+                        if phase == "current":
+                            raise StoreUnavailable
+                        continue
+                    byok_records[ident] = byok_row
                     continue
                 result = stored_result(batch, owner, vault, ident)
                 if result["metadata"]["taskId"] != task:
@@ -484,6 +501,23 @@ class TaskCenterResultService(TaskCenterOwnerService):
                             },
                             "attribution": imported["attribution"],
                             "triggerKind": LOCAL_REPORT_IMPORT_TRIGGER_KIND,
+                        }
+                    )
+                    continue
+                if ident in byok_records:
+                    byok_row = byok_records[ident]
+                    bmeta = byok_row["metadata"]
+                    items.append(
+                        {
+                            "kind": "byok",
+                            "metadata": bmeta,
+                            "actor": {
+                                "provider": bmeta["provider"],
+                                "executionRoute": bmeta["executionRoute"],
+                                "modelId": bmeta["modelId"],
+                            },
+                            "attribution": byok_row["context"],
+                            "triggerKind": bmeta["triggerKind"],
                         }
                     )
                     continue

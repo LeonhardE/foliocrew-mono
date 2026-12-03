@@ -216,10 +216,21 @@ async def put_server_sealed_keys(
             raise ContractError("authorization_unavailable")
 
     _invoke(require_enabled)
-    value = await body(request, {"contractVersion", "envelope"}, max_bytes=32768)
+    value = await body(
+        request,
+        {"contractVersion", "envelope"},
+        optional_fields=("serverWrappingKey",),
+        max_bytes=32768,
+    )
     return await run_in_threadpool(
         _invoke,
-        lambda: service.set_server_sealed_keys(user.uid, vault, provider, value["envelope"]),
+        lambda: service.set_server_sealed_keys(
+            user.uid,
+            vault,
+            provider,
+            value["envelope"],
+            server_wrapping_key=value.get("serverWrappingKey"),
+        ),
     )
 
 

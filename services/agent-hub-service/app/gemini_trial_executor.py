@@ -1,0 +1,220 @@
+"""Conservative Vertex AI Gemini trial executor with atomic 3/user + 60/global monthly ledger."""
+
+from __future__ import annotations
+
+import os
+import re
+from datetime import UTC, datetime
+
+from folioview_shared.encrypted.errors import ContractError
+from folioview_shared.identity import owner_key
+
+from .byok_credentials import pinned_json_request
+from .errors import HubDomainError
+from .store import document_path
+
+_LOCATION_PATTERN = re.compile(r"^[a-z0-9-]{4,40}\Z")
+
+
+def trial_enabled() -> bool:
+    return os.getenv("HUB_GEMINI_TRIAL_ENABLED") == "1"
+
+
+def _int_env(name: str, default: int) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        parsed = int(raw)
+        if parsed < 0:
+            raise ValueError
+        return parsed
+    except ValueError:
+        raise ContractError("authorization_unavailable") from None
+
+
+def user_monthly_limit() -> int:
+    return _int_env("HUB_GEMINI_TRIAL_USER_MONTHLY_LIMIT", 3)
+
+
+def global_monthly_limit() -> int:
+    return _int_env("HUB_GEMINI_TRIAL_GLOBAL_MONTHLY_LIMIT", 60)
+
+
+def trial_model() -> str:
+    value = os.getenv("HUB_GEMINI_TRIAL_MODEL", "gemini-4-hydrogen").strip()
+    return value or "gemini-4-hydrogen"
+
+
+def vertex_location() -> str:
+    value = os.getenv("HUB_VERTEX_AI_LOCATION", "northamerica-northeast1").strip()
+    if not value:
+        value = "northamerica-northeast1"
+    if _LOCATION_PATTERN.fullmatch(value) is None:
+        raise ContractError("authorization_unavailable")
+    return value
+
+
+def vertex_project() -> str:
+    value = (
+        os.getenv("HUB_VERTEX_AI_PROJECT", "").strip()
+        or os.getenv("GOOGLE_CLOUD_PROJECT", "").strip()
+    )
+    if not value:
+        raise ContractError("authorization_unavailable")
+    return value
+
+
+def month_key(now: int) -> str:
+    return datetime.fromtimestamp(now, UTC).strftime("%Y-%m")
+
+
+def trial_usage_path(month: str) -> str:
+    return document_path("hub_gemini_trial_usage", month)
+
+
+def quota_status(unit, owner: str, now: int) -> dict:
+    """Compute effective monthly free quota: global exhaustion immediately zeroes every user."""
+    month = month_key(now)
+    row = unit.get(trial_usage_path(month)) or {}
+    u_limit = user_monthly_limit()
+    g_limit = global_monthly_limit()
+    user_map = row.get("userUsed") if isinstance(row.get("userUsed"), dict) else {}
+    user_used = int(user_map.get(owner, 0) or 0)
+    global_used = int(row.get("globalUsed", 0) or 0)
+    user_remaining = max(0, u_limit - user_used)
+    global_remaining = max(0, g_limit - global_used)
+    remaining = min(user_remaining, global_remaining)
+    return {
+        "enabled": trial_enabled(),
+        "month": month,
+        "model": trial_model(),
+        "userLimit": u_limit,
+        "userUsed": user_used,
+        "globalLimit": g_limit,
+        "globalUsed": global_used,
+        "remainingRuns": remaining,
+        "exhausted": remaining <= 0,
+        "globalExhausted": global_remaining <= 0,
+    }
+
+
+def owner_trial_quota(store, uid: str, now: int) -> dict:
+    owner = owner_key(uid)
+    return store.transact(lambda unit: quota_status(unit, owner, now))
+
+
+def reserve_trial_run(store, owner: str, now: int) -> dict:
+    """Atomically verify & increment both per-user (3) and global (60) trial counters."""
+    if not trial_enabled():
+        raise ContractError("authorization_unavailable")
+    month = month_key(now)
+    path = trial_usage_path(month)
+    u_limit = user_monthly_limit()
+    g_limit = global_monthly_limit()
+    model = trial_model()
+
+    def write(unit):
+        row = unit.get(path) or {"month": month, "globalUsed": 0, "userUsed": {}, "updatedAt": now}
+        user_map = dict(row.get("userUsed") or {})
+        user_used = int(user_map.get(owner, 0) or 0)
+        global_used = int(row.get("globalUsed", 0) or 0)
+        if user_used >= u_limit or global_used >= g_limit:
+            raise HubDomainError("gemini_trial_exhausted")
+        user_map[owner] = user_used + 1
+        global_used += 1
+        unit.put(
+            path,
+            {
+                "month": month,
+                "globalUsed": global_used,
+                "userUsed": user_map,
+                "updatedAt": now,
+            },
+        )
+        remaining = min(max(0, u_limit - user_map[owner]), max(0, g_limit - global_used))
+        return {
+            "month": month,
+            "model": model,
+            "userLimit": u_limit,
+            "userUsed": user_map[owner],
+            "globalLimit": g_limit,
+            "globalUsed": global_used,
+            "remainingRuns": remaining,
+        }
+
+    return store.transact(write)
+
+
+def _default_vertex_token() -> str:
+    import google.auth
+    from google.auth.transport.requests import Request as GoogleAuthRequest
+
+    credentials, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
+    credentials.refresh(GoogleAuthRequest())
+    if not credentials.token:
+        raise ContractError("authorization_unavailable")
+    return credentials.token
+
+
+def extract_gemini_text(body: object) -> str:
+    if not isinstance(body, dict):
+        raise ContractError("source_unavailable")
+    candidates = body.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        raise ContractError("source_unavailable")
+    parts = (candidates[0].get("content") or {}).get("parts") or []
+    chunks = [
+        p.get("text", "") for p in parts if isinstance(p, dict) and isinstance(p.get("text"), str)
+    ]
+    text = "\n".join(c for c in chunks if c).strip()
+    if not text:
+        raise ContractError("source_unavailable")
+    return text
+
+
+def invoke_vertex_gemini(
+    *,
+    system_prompt: str,
+    user_prompt: str,
+    model_id: str | None = None,
+    transport=None,
+    token_provider=None,
+) -> tuple[str, str]:
+    """Execute a Vertex AI Gemini generation call with Google Search & safe fallback."""
+    location = vertex_location()
+    project = vertex_project()
+    model = model_id or trial_model()
+    host = f"{location}-aiplatform.googleapis.com"
+    path = (
+        f"/v1/projects/{project}/locations/{location}"
+        f"/publishers/google/models/{model}:generateContent"
+    )
+    token = token_provider() if token_provider is not None else _default_vertex_token()
+    headers = {"Authorization": f"Bearer {token}"}
+    base_payload = {
+        "systemInstruction": {"parts": [{"text": system_prompt}]},
+        "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+        "generationConfig": {"maxOutputTokens": 4096},
+    }
+    status, body = pinned_json_request(
+        host,
+        "POST",
+        path,
+        headers,
+        {**base_payload, "tools": [{"google_search": {}}]},
+        timeout=45,
+        transport=transport,
+    )
+    if status == 400:
+        # Fallback if a specific model revision rejects google_search grounding tool
+        status, body = pinned_json_request(
+            host, "POST", path, headers, base_payload, timeout=45, transport=transport
+        )
+    if status == 429:
+        raise HubDomainError("rate_limited")
+    if status in {401, 403}:
+        raise ContractError("authorization_unavailable")
+    if status != 200:
+        raise ContractError("source_unavailable")
+    return extract_gemini_text(body), model
