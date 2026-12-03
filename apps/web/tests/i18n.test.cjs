@@ -83,3 +83,15 @@ test("application errors and dynamic watchlist feedback use the chosen language"
     t("errors.partialQuotes", { symbols: "AAPL, MSFT" }),
   );
 });
+
+test("agent connection and work subscription prompts require explicit input reads and submission", () => {
+  for (const [locale, messages] of Object.entries(catalogs)) {
+    for (const key of ["workSubscriptionPrompt", "chatgptConnectionPrompt"]) {
+      const prompt = messages.agentAccess[key];
+      assert.match(prompt, /\binput\b/, `${locale}:agentAccess.${key}`);
+      assert.match(prompt, /publicationId/, `${locale}:agentAccess.${key}`);
+      assert.match(prompt, /\bsubmit\b/, `${locale}:agentAccess.${key}`);
+      assert.match(prompt, /\breceipt\b/, `${locale}:agentAccess.${key}`);
+    }
+  }
+});

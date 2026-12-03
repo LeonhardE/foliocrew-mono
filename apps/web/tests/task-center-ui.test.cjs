@@ -615,6 +615,10 @@ for (const locale of ["en", "zh", "zh-Hant"]) {
     assert.ok(initial.includes(messages.days[2]) && initial.includes(messages.days[5]));
     assert.match(initial, /22:00 · America\/Toronto/);
     assert.match(initial, /reportPlanAssigned/);
+    assert.match(initial, /\binput\b/);
+    assert.match(initial, /publicationId/);
+    assert.match(initial, /\bsubmit\b/);
+    assert.match(initial, /\breceipt\b/);
     const request = (version, stage) => ({
       [taskId]: [
         {
@@ -629,6 +633,10 @@ for (const locale of ["en", "zh", "zh-Hant"]) {
     const waiting = render({ locale, centerPatch: { ...center, manual: request(2, "waiting") } });
     assert.match(waiting, /agent_connection/);
     assert.match(waiting, /beginManual/);
+    assert.match(waiting, /\binput\b/);
+    assert.match(waiting, /publicationId/);
+    assert.match(waiting, /\bsubmit\b/);
+    assert.match(waiting, /\breceipt\b/);
     assert.match(waiting, /existing_request/);
     assert.ok(!waiting.includes(messages.prepareManualPrompt));
     for (const manual of [request(1, "waiting"), request(2, "running")])
