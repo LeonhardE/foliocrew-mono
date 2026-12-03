@@ -526,7 +526,7 @@ class ProviderConnectionService(AgentCredentialService):
             now = self.now()
             initial_paths = [
                 document_path("hub_oauth_owners", owner),
-                *(slot_path(owner, provider) for provider in ALL_PROVIDERS),
+                *(slot_path(owner, provider) for provider in target_providers),
             ]
             if version == 2:
                 for provider in ALL_PROVIDERS:
@@ -579,10 +579,9 @@ class ProviderConnectionService(AgentCredentialService):
                     else []
                 ),
             )
-            all_slots = {
-                provider: stored_slot(unit, owner, vault, provider) for provider in ALL_PROVIDERS
+            slots = {
+                provider: stored_slot(unit, owner, vault, provider) for provider in target_providers
             }
-            slots = {provider: all_slots[provider] for provider in target_providers}
             allowed_transports = (
                 {"persistent_runtime", "mcp_v4", "direct_slot"}
                 if version == 2
@@ -647,7 +646,7 @@ class ProviderConnectionService(AgentCredentialService):
                 )
                 for provider in target_providers
             }
-            if not ids and any(all_slots.values()):
+            if not ids and any(slots.values()):
                 raise StoreUnavailable
             credentials = []
             for connection in connections:
