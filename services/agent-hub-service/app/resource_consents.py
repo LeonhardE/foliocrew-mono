@@ -16,6 +16,7 @@ from folioview_shared.identity import owner_key
 
 from .fences import require_current_bindings
 from .persistent_agents import (
+    PERSISTENT_AGENT_PROFILE,
     PersistentAgentService,
     require_managed_credential,
     snapshot,
@@ -25,6 +26,7 @@ from .preparations import source_versions
 from .store import StoreUnavailable, document_path
 from .vaults import identifier
 
+ACTIVATION_CONTEXT_PROFILE = "folioview.persistent-activation-context.v1"
 MAX_CONSENT_APPROVALS = 64
 MAX_CONSENT_REVOCATIONS = 32
 MAX_CONSENT_OPERATIONS = MAX_CONSENT_APPROVALS + MAX_CONSENT_REVOCATIONS
@@ -155,6 +157,112 @@ class ResourceConsentService(PersistentAgentService):
                 "operations": [] if row is None else row["operations"],
                 "parentRevoked": conn["status"] == "revoked" or identity["status"] == "revoked",
             }
+
+        return self.store.transact(read)
+
+    def activation_context(self, uid, vault_id, connection):
+        identifier(vault_id)
+        identifier(connection)
+        user_scope = self.user_vaults.read(uid, vault_id)
+
+        def read(unit):
+            from .fences import _state, fence_path
+            from .persistent_publications import publication_path, source_path, stored_publication
+
+            owner, _, _, conn = self._context(
+                unit, uid, vault_id, connection, user_scope=user_scope
+            )
+            identity_row = stored_identity(unit, owner, vault_id, connection)
+            if identity_row is None:
+                raise ContractError("not_found")
+            identity = identity_row["identity"]
+            if identity["clientId"] != conn["clientId"]:
+                raise StoreUnavailable
+            identity_state = {
+                "contractVersion": CONTRACT_VERSION,
+                "profile": PERSISTENT_AGENT_PROFILE,
+                "identity": identity,
+                "binding": identity_row["binding"],
+                "revocation": identity_row["revocation"],
+                "connectionRevoked": conn["status"] == "revoked",
+            }
+            consent_row = stored_consent(unit, owner, vault_id, connection)
+            operations = [] if consent_row is None else consent_row["operations"]
+            resource_state = {
+                "contractVersion": CONTRACT_VERSION,
+                "profile": RESOURCE_CONSENT_PROFILE,
+                "consent": None if consent_row is None else consent_row["consent"],
+                "operations": operations,
+                "parentRevoked": conn["status"] == "revoked" or identity["status"] == "revoked",
+            }
+            receipts = []
+            if operations:
+                op_rows = unit.get_many([operation_path(owner, vault_id, op) for op in operations])
+                for op in operations:
+                    saved = op_rows.get(operation_path(owner, vault_id, op))
+                    if saved is None or saved.get("connectionId") != connection:
+                        raise StoreUnavailable
+                    receipt = self._receipt(saved, owner, vault_id, connection, op)
+                    receipts.append(
+                        {
+                            **receipt,
+                            "command": saved["command"],
+                            "sourceStates": saved["sourceStates"],
+                        }
+                    )
+            published_resources = []
+            active_perms = [
+                perm
+                for perm in (consent_row["consent"]["permissions"] if consent_row else [])
+                if perm["status"] == "active"
+            ]
+            if active_perms:
+                head_paths = [
+                    source_path(owner, vault_id, connection, perm["ref"]) for perm in active_perms
+                ]
+                fence_paths = [fence_path(owner, perm["ref"]) for perm in active_perms]
+                head_rows = unit.get_many(list(dict.fromkeys([*head_paths, *fence_paths])))
+                candidates = []
+                for perm, head_path in zip(active_perms, head_paths, strict=True):
+                    head = head_rows.get(head_path)
+                    if head is None or _state(unit, owner, perm["ref"])["state"] == "deleted":
+                        continue
+                    pub_id = head.get("publicationId")
+                    fp = head.get("fingerprint")
+                    if type(pub_id) is not str or type(fp) is not str:
+                        raise StoreUnavailable
+                    candidates.append((perm, pub_id, fp))
+                if candidates:
+                    pub_paths = list(
+                        dict.fromkeys(
+                            publication_path(owner, vault_id, pub_id) for _, pub_id, _ in candidates
+                        )
+                    )
+                    unit.get_many(pub_paths)
+                    for perm, pub_id, fp in candidates:
+                        saved_pub = stored_publication(unit, owner, vault_id, pub_id)
+                        if saved_pub is None or saved_pub["fingerprint"] != fp:
+                            raise StoreUnavailable
+                        ctx = saved_pub["context"]
+                        if (
+                            ctx.get("connectionId") == connection
+                            and ctx.get("bindingFingerprint") == identity["bindingFingerprint"]
+                            and ctx.get("permissionId") == perm["permissionId"]
+                            and ctx.get("permissionEpoch") == perm["permissionEpoch"]
+                            and ctx.get("sourceEpoch") == perm["sourceEpoch"]
+                            and ctx.get("ref") == perm["ref"]
+                        ):
+                            published_resources.append(saved_pub["receipt"])
+            return snapshot(
+                {
+                    "contractVersion": CONTRACT_VERSION,
+                    "profile": ACTIVATION_CONTEXT_PROFILE,
+                    "identityState": identity_state,
+                    "resourceState": resource_state,
+                    "receipts": receipts,
+                    "publishedResources": published_resources,
+                }
+            )
 
         return self.store.transact(read)
 

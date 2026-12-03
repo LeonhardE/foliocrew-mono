@@ -26,6 +26,7 @@ class ResourceConsentRouteTests(unittest.TestCase):
         service = SimpleNamespace(
             state=lambda *a: self.calls.append(a) or {"consent": None},
             receipt=lambda *a: self.calls.append(a) or {"receipt": "synthetic"},
+            activation_context=lambda *a: self.calls.append(a) or {"activation": "synthetic"},
             command=lambda *a, **k: self.calls.append((a, k)) or {"committed": True},
         )
         app.dependency_overrides[get_resource_consent_service] = lambda: service
@@ -46,6 +47,10 @@ class ResourceConsentRouteTests(unittest.TestCase):
             self.assertEqual(
                 self.client.get(self.path + "/resource-consent", headers=self.headers).status_code,
                 200,
+            )
+            self.assertEqual(
+                self.client.get(self.path + "/activation-context", headers=self.headers).json(),
+                {"activation": "synthetic"},
             )
             response = self.client.post(
                 self.path + "/resource-revocations", headers=self.write_headers, json=self.body

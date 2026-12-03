@@ -144,6 +144,18 @@ def resource_receipt(
     return _invoke(lambda: service.receipt(user.uid, vault_id, connection_id, operation_id))
 
 
+@router.get("/{vault_id}/{connection_id}/activation-context")
+def activation_context(
+    vault_id: str,
+    connection_id: str,
+    request: Request,
+    user: Owner,
+    service: Resources,
+):
+    _invoke(lambda: control_transport(request))
+    return _invoke(lambda: service.activation_context(user.uid, vault_id, connection_id))
+
+
 @router.post("/{vault_id}/{connection_id}/resource-approvals", status_code=201)
 async def approve_resources(
     vault_id: str,
