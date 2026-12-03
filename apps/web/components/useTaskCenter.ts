@@ -311,7 +311,7 @@ export function useTaskCenter(
     recordHeads.current.delete(task);
   }, []);
   const load = useCallback(
-    async (task: string, force = false) => {
+    async (task: string, force = false, preferCombined = false) => {
       const start = live.current;
       if (!start.scope || !start.active || start.selected?.taskId !== task) return null;
       const meta = start.selected,
@@ -329,7 +329,10 @@ export function useTaskCenter(
           : undefined;
       const openingVisit = runVisit.current;
       const combined =
-        !source && !force && start.bodyReady && unsupportedControls.current !== start.scope;
+        !source &&
+        (!force || preferCombined) &&
+        start.bodyReady &&
+        unsupportedControls.current !== start.scope;
       const inFlight = reads.current.get(task);
       if (
         inFlight?.key === key &&

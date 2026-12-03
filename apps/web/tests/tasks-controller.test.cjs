@@ -668,6 +668,7 @@ test("explicit preview+review required; save transports only original ciphertext
   model = await h.drain();
   assert.equal(model.notice, "saved");
   assert.equal(model.dirty, false);
+  assert.deepEqual(model.selectedPacket.metadata, model.selected);
   assert.equal(h.outbox.size, 0);
   const write = h.calls.find((call) => call.options.method === "POST");
   assert.equal(write.options.json.expectedVersion, 0);

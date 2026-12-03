@@ -31,7 +31,7 @@ export function persistentOwnerRoute(path: string, method: string): PersistentOw
       path === "/api/v2/persistent-connections" ||
       path === "/api/v2/persistent-account-authorizations/capabilities" ||
       match(
-        `/api/v2/persistent-agents/${ID}/${ID}(?:/(?:resource-consent|(?:operations|resource-operations)/${OP}))?`,
+        `/api/v2/persistent-agents/${ID}/${ID}(?:/(?:resource-consent|activation-context|(?:operations|resource-operations)/${OP}))?`,
       ) ||
       match(`/api/v2/persistent-content/${ID}/tasks/${ID}/authority`) ||
       match(`/api/v2/persistent-content/${ID}/connections/${ID}/operations/${OP}`) ||

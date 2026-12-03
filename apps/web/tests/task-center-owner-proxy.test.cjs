@@ -68,3 +68,14 @@ test("only exact task and manual-history GETs receive a cold-start preflight bud
   ])
     assert.equal(routes.isManualPreflightRead(path, "GET"), false);
 });
+
+test("persistent owner route table allows read-only activation-context GET only", () => {
+  const path = "/api/v2/persistent-agents/vault_A/connection_A/activation-context";
+  assert.deepEqual(JSON.parse(JSON.stringify(routes.persistentOwnerRoute(path, "GET"))), {
+    kind: "read",
+    max: 0,
+    responseStatus: 200,
+  });
+  for (const method of ["POST", "PUT", "PATCH", "DELETE"])
+    assert.equal(routes.persistentOwnerRoute(path, method), null);
+});

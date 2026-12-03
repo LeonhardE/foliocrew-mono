@@ -1299,7 +1299,7 @@ export function useTasks(
         (error: unknown) => ({ ok: false as const, error }),
       );
       // Verify the complete authenticated task before accepting success or clearing the exact retry packet.
-      await live.current.workspace.openTask(saved);
+      const savedForm = await live.current.workspace.openTask(saved);
       context.assert();
       const read = await headRead;
       if (!read.ok) throw read.error;
@@ -1312,7 +1312,12 @@ export function useTasks(
           head.metadata.envelopeFingerprint !== saved.metadata.envelopeFingerprint)
       )
         throw new TaskError("invalid_response");
-      const form = await live.current.workspace.openTask(head);
+      const form =
+        head.metadata.taskVersion === saved.metadata.taskVersion &&
+        head.metadata.envelopeFingerprint === saved.metadata.envelopeFingerprint &&
+        JSON.stringify(head) === JSON.stringify(saved)
+          ? savedForm
+          : await live.current.workspace.openTask(head);
       context.assert();
       const storedDrafts = await live.current.workspace.listTaskDrafts();
       context.assert();
@@ -2076,6 +2081,14 @@ export function useTasks(
       catalogueError: "",
     }),
     overview: overviewEnabled ? overview.current : undefined,
+    selectedPacket:
+      privateVisible &&
+      editor.current?.packet &&
+      editor.current.packet.metadata.taskId === output.selected?.taskId &&
+      editor.current.packet.metadata.taskVersion === output.selected?.taskVersion &&
+      editor.current.packet.metadata.envelopeFingerprint === output.selected?.envelopeFingerprint
+        ? editor.current.packet
+        : null,
     selectedDetail:
       privateVisible && selectedDetail.current?.current() ? selectedDetail.current : undefined,
     listReady: Boolean(

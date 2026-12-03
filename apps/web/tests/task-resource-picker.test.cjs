@@ -917,3 +917,139 @@ test("TaskCenterPanel reuses matching rules and confirmed set_rules definitions 
     p2.close();
   }
 });
+
+test("creating a new task skips legacy /authority lookup, prefetches provider slot, and uses combined reload", async () => {
+  const apiCalls = [];
+  const loadCalls = [];
+  let approvePacket;
+  const newMeta = {
+    taskId: "task_NEW",
+    vaultId: "vault_A",
+    status: "active",
+    taskVersion: 1,
+    executionEpoch: 1,
+    envelopeFingerprint: "f".repeat(64),
+    resourceBindings: [],
+  };
+  const newPacket = { metadata: newMeta };
+  const p = picker({
+    mode: "available",
+    openPicker: false,
+    setup({ model, center, workspace, persistent }) {
+      const state = {
+        taskId: "task_NEW",
+        taskVersion: 1,
+        executionEpoch: 1,
+        rules: null,
+        assignments: [],
+      };
+      model.selected = null;
+      model.items = [];
+      model.dirty = false;
+      model.form = null;
+      model.confirmation = "rules";
+      model.startNew = () => {
+        model.selected = null;
+        model.dirty = true;
+        model.form = {
+          name: "New Brief",
+          goal: "Goal",
+          outputSpec: {
+            label: "Report",
+            sections: [{ sectionId: "overview", title: "Overview", instructions: "" }],
+            language: "en",
+            verbosity: "standard",
+          },
+          deliveryExpectation: null,
+        };
+      };
+      model.save = async (confirmed) => {
+        if (confirmed) {
+          model.dirty = false;
+          model.selected = newMeta;
+          model.selectedPacket = newPacket;
+        }
+      };
+      center.selectedRecord = null;
+      center.executors.providers = [];
+      center.base = (id) => `/api/v3/task-center/vault_A/tasks/${id}`;
+      center.api = async (path) => {
+        apiCalls.push(path);
+        return state;
+      };
+      center.command = async (_id, action) => {
+        if (action === "set_rules") {
+          state.rules = {
+            definition: {
+              taskVersion: 1,
+              executionEpoch: 1,
+              ruleVersion: 1,
+              definitionVersion: 1,
+              lifecycleEpoch: 1,
+              status: "active",
+              schedule: null,
+            },
+            control: { signed: true },
+          };
+          return { operationId: "op_rules", definition: state.rules.definition };
+        }
+        return {};
+      };
+      center.load = async (id, force, preferCombined) => {
+        loadCalls.push([id, force, preferCombined]);
+      };
+      workspace.verifyTaskCenterState = async (v) => v;
+      const credential = { connectionId: "muse_conn" };
+      persistent.views = [
+        {
+          connection: { provider: "muse", status: "active", ...credential },
+          credential: { status: "active", reference: credential },
+        },
+      ];
+      let slotPromise;
+      const controller = {
+        async approveTask(_conn, _meta, options) {
+          approvePacket = options.packet;
+          assert.equal(options.previous?.authority, null);
+          await options.beforePublish(
+            { kind: "publication", authority: { fingerprint: "fp_new" } },
+            {},
+            null,
+          );
+          assert.ok(slotPromise);
+        },
+      };
+      persistent.executeTaskActivation = (run) =>
+        run(
+          controller,
+          (path) => {
+            apiCalls.push(path);
+            slotPromise = Promise.resolve({ slot: { currentCredential: credential } });
+            return slotPromise;
+          },
+          () => {},
+        );
+    },
+  });
+  try {
+    p.button(p.draw(), p.messages.new).props.onClick();
+    p.button(p.draw(), p.messages.next).props.onClick();
+    const muse = all(p.draw(), (n) => n.type === "label" && text(n) === "Muse")[0];
+    all(muse, (n) => n.type === "input")[0].props.onChange({ target: { checked: true } });
+    p.button(p.draw(), p.messages.next).props.onClick();
+    p.button(p.draw(), p.messages.confirm).props.onClick();
+    await new Promise((resolve) => setImmediate(resolve));
+    p.draw();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(
+      apiCalls.some((path) => path.includes("/authority")),
+      false,
+      "brand-new taskVersion 1 skips legacy /authority fetch",
+    );
+    assert.ok(apiCalls.some((path) => path.includes("/provider-connections/vault_A/muse")));
+    assert.equal(approvePacket, newPacket);
+    assert.deepEqual(loadCalls, [["task_NEW", true, true]]);
+  } finally {
+    p.close();
+  }
+});
