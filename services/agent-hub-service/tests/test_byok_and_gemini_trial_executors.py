@@ -23,7 +23,7 @@ from app.byok_credentials import (
 )
 from app.byok_executor import ByokExecutor
 from app.byok_routes import get_byok_credentials, get_byok_executor
-from app.gemini_trial_executor import quota_status, reserve_trial_run
+from app.gemini_trial_executor import quota_status, reserve_trial_run, vertex_location
 from app.main import app
 from app.manual_intents import ManualOwnerService
 from app.provider_connection_routes import get_provider_service
@@ -178,7 +178,7 @@ class ByokAndGeminiTrialExecutorTests(unittest.TestCase):
         if method == "POST":
             if "tools" in payload and self.search_unsupported:
                 return 400, {"error": {"message": "search tool unsupported"}}
-            if host.endswith("-aiplatform.googleapis.com"):
+            if host == f"{vertex_location()}-aiplatform.googleapis.com":
                 return 200, {
                     "candidates": [
                         {

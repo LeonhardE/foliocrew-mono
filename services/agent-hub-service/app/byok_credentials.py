@@ -137,8 +137,8 @@ def _masked_key_hint(api_key: str) -> str:
     return f"••••{api_key[-4:]}"
 
 
-def _key_fingerprint(api_key: str) -> str:
-    return hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+def _key_fingerprint(api_key: str, *, salt: bytes) -> str:
+    return hashlib.pbkdf2_hmac("sha256", api_key.encode("utf-8"), salt, 600_000).hex()
 
 
 def _wipe_bytearray(buf: bytearray | None) -> None:
@@ -812,7 +812,7 @@ class ByokCredentialService:
         )
         sealed = self.cipher.seal_secret(raw_key, aad_bytes=aad)
         hint = _masked_key_hint(raw_key)
-        fp = _key_fingerprint(raw_key)
+        fp = _key_fingerprint(raw_key, salt=aad)
 
         def write(unit):
             now = self.now()
