@@ -28,6 +28,12 @@ FIELDS = {
     "chatgpt_work_key_version",
     "chatgpt_work_scheduler_enabled",
     "task_retention_schedule_enabled",
+    "byok_dispatch_enabled",
+    "gemini_trial_enabled",
+    "gemini_trial_user_monthly_limit",
+    "gemini_trial_global_monthly_limit",
+    "gemini_trial_model",
+    "vertex_ai_location",
     *FLAGS,
 }
 DEPLOYMENT = {
@@ -107,7 +113,10 @@ def clients(value, *, legacy=False):
             "invalid_client",
         )
         if not legacy:
-            require(client["provider"] in ("muse", "chatgpt"), "invalid_provider")
+            require(
+                client["provider"] in ("muse", "chatgpt", "claude", "gemini"),
+                "invalid_provider",
+            )
         redirects = client["redirect_uris"]
         require(
             type(redirects) is list
@@ -238,6 +247,32 @@ def validate_full_input(value):
     slots, task_center = (boolean(value, name) for name in FLAGS)
     require(not slots or mode, "missing_slot_prerequisite")
     require(not task_center or (slots and mode), "missing_task_prerequisite")
+    byok_enabled = boolean(value, "byok_dispatch_enabled")
+    trial_enabled = boolean(value, "gemini_trial_enabled")
+    require(not byok_enabled or (slots and mode), "missing_byok_prerequisite")
+    require(not trial_enabled or (slots and mode), "missing_trial_prerequisite")
+    trial_user_limit = value.get("gemini_trial_user_monthly_limit", 3)
+    require(
+        type(trial_user_limit) is int and 1 <= trial_user_limit <= 10,
+        "invalid_trial_quota",
+    )
+    trial_global_limit = value.get("gemini_trial_global_monthly_limit", 60)
+    require(
+        type(trial_global_limit) is int and trial_user_limit <= trial_global_limit <= 200,
+        "invalid_trial_quota",
+    )
+    trial_model = value.get("gemini_trial_model", "gemini-4-hydrogen")
+    require(
+        type(trial_model) is str
+        and bool(re.fullmatch(r"gemini-[0-9]+(?:\.[0-9]+)?-[a-z0-9-]{2,40}", trial_model)),
+        "invalid_trial_model",
+    )
+    vertex_location = value.get("vertex_ai_location", "northamerica-northeast1")
+    require(
+        type(vertex_location) is str
+        and bool(re.fullmatch(r"[a-z]+(?:-[a-z0-9]+)+[0-9]", vertex_location)),
+        "invalid_vertex_location",
+    )
 
 
 def compare_rollout_inputs(

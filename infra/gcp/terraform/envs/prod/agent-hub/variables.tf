@@ -194,7 +194,7 @@ variable "agent_owned_mode_enabled" {
 }
 
 variable "agent_clients" {
-  description = "Explicit Muse/ChatGPT preregistrations. Public callback metadata and optional high-entropy client verifier hash only; never Agent private keys or raw client secrets. Legacy Muse registrations may remain in connector.muse_clients."
+  description = "Explicit Muse/ChatGPT/Claude/Gemini preregistrations. Public callback metadata and optional high-entropy client verifier hash only; never Agent private keys or raw client secrets. Legacy Muse registrations may remain in connector.muse_clients."
   type = list(object({
     provider                   = string
     client_id                  = string
@@ -213,7 +213,7 @@ variable "agent_clients" {
       length(var.agent_clients) + length(var.connector.muse_clients) <= 8 &&
       length(distinct(concat([for c in var.agent_clients : c.client_id], [for c in var.connector.muse_clients : c.client_id]))) == length(var.agent_clients) + length(var.connector.muse_clients) &&
       alltrue([for client in var.agent_clients :
-        contains(["muse", "chatgpt"], client.provider) &&
+        contains(["muse", "chatgpt", "claude", "gemini"], client.provider) &&
         can(regex("^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$", client.client_id)) &&
         contains(["none", "client_secret_basic"], client.token_endpoint_auth_method) &&
         (client.token_endpoint_auth_method == "none" ? client.secret_sha256 == null : can(regex("^[a-f0-9]{64}$", client.secret_sha256))) &&
@@ -225,7 +225,7 @@ variable "agent_clients" {
         ])
       ])
     )
-    error_message = "Register up to eight globally distinct Muse/ChatGPT clients, matching verifier profiles and exact canonical HTTPS callbacks; no wildcard, userinfo, query, fragment, port or dot traversal."
+    error_message = "Register up to eight globally distinct Muse/ChatGPT/Claude/Gemini clients, matching verifier profiles and exact canonical HTTPS callbacks; no wildcard, userinfo, query, fragment, port or dot traversal."
   }
   validation {
     condition = length(jsonencode(concat([for client in var.connector.muse_clients : {

@@ -565,3 +565,101 @@ run "agent_hub_image_release_rejects_execution_stage" {
   }
   expect_failures = [var.agent_hub_image_deployment_enabled]
 }
+
+run "agent_hub_vertex_byok_and_guardrails_are_inert_by_default" {
+  command = plan
+  assert {
+    condition = (
+      var.agent_hub_vertex_byok_stage == "none" &&
+      !var.agent_hub_vertex_quota_enabled &&
+      var.agent_hub_billing_account_id == "" &&
+      length(google_project_service.agent_hub_vertex_ai) == 0 &&
+      length(google_project_iam_audit_config.agent_hub_kms_audit) == 0 &&
+      length(google_project_iam_member.agent_hub_vertex_ai_user) == 0 &&
+      length(google_kms_crypto_key_iam_member.agent_hub_byok_kms_runtime) == 0 &&
+      length(google_kms_crypto_key_iam_member.agent_hub_byok_kms_metadata) == 0 &&
+      length(google_project_service.agent_hub_cloud_quotas) == 0 &&
+      length(google_cloud_quotas_quota_preference.agent_hub_vertex_rpm) == 0 &&
+      length(google_cloud_quotas_quota_preference.agent_hub_vertex_rpd) == 0 &&
+      length(google_project_service.agent_hub_billing_budgets) == 0 &&
+      length(google_billing_budget.agent_hub_project_monthly_ceiling) == 0 &&
+      length(google_billing_budget.agent_hub_vertex_trial_monthly_ceiling) == 0
+    )
+    error_message = "Vertex AI IAM, BYOK KMS IAM, Cloud Quotas caps, and billing budgets must remain completely inert by default."
+  }
+}
+
+run "agent_hub_vertex_prepare_grants_exclusive_aiplatform_user_and_kms_audit" {
+  command = plan
+  variables {
+    agent_hub_provisioning_stage = "service"
+    agent_hub_vertex_byok_stage  = "prepare"
+  }
+  assert {
+    condition = (
+      google_project_service.agent_hub_vertex_ai[0].service == "aiplatform.googleapis.com" &&
+      !google_project_service.agent_hub_vertex_ai[0].disable_on_destroy &&
+      google_project_iam_audit_config.agent_hub_kms_audit[0].service == "cloudkms.googleapis.com" &&
+      toset([for cfg in google_project_iam_audit_config.agent_hub_kms_audit[0].audit_log_config : cfg.log_type]) == toset(["ADMIN_READ", "DATA_READ", "DATA_WRITE"]) &&
+      google_project_iam_member.agent_hub_vertex_ai_user[0].role == "roles/aiplatform.user" &&
+      google_project_iam_member.agent_hub_vertex_ai_user[0].member == "serviceAccount:fa-agent-hub-runtime@demo-folio-alpha.iam.gserviceaccount.com" &&
+      length(google_kms_crypto_key_iam_member.agent_hub_byok_kms_runtime) == 0 &&
+      length(google_kms_crypto_key_iam_member.agent_hub_byok_kms_metadata) == 0
+    )
+    error_message = "Prepare stage must enable Vertex AI API, Cloud KMS audit logging, and grant roles/aiplatform.user exclusively to agent-hub-api runtime before byok-credential-key exists."
+  }
+}
+
+run "agent_hub_vertex_active_grants_exclusive_byok_kms_and_guardrails" {
+  command = plan
+  variables {
+    agent_hub_provisioning_stage   = "service"
+    agent_hub_vertex_byok_stage    = "active"
+    agent_hub_vertex_quota_enabled = true
+    agent_hub_billing_account_id   = "012345-6789AB-CDEF01"
+  }
+  assert {
+    condition = (
+      google_kms_crypto_key_iam_member.agent_hub_byok_kms_runtime[0].crypto_key_id == "projects/demo-folio-alpha/locations/northamerica-northeast2/keyRings/folioview-agent-hub/cryptoKeys/byok-credential-key" &&
+      google_kms_crypto_key_iam_member.agent_hub_byok_kms_runtime[0].role == "roles/cloudkms.cryptoKeyEncrypterDecrypter" &&
+      google_kms_crypto_key_iam_member.agent_hub_byok_kms_runtime[0].member == "serviceAccount:fa-agent-hub-runtime@demo-folio-alpha.iam.gserviceaccount.com" &&
+      alltrue([for grant in google_kms_crypto_key_iam_member.agent_hub_byok_kms_metadata : grant.crypto_key_id == local.agent_hub_byok_key]) &&
+      google_project_service.agent_hub_cloud_quotas[0].service == "cloudquotas.googleapis.com" &&
+      google_cloud_quotas_quota_preference.agent_hub_vertex_rpm[0].service == "aiplatform.googleapis.com" &&
+      google_cloud_quotas_quota_preference.agent_hub_vertex_rpm[0].quota_config[0].preferred_value == "5" &&
+      google_cloud_quotas_quota_preference.agent_hub_vertex_rpd[0].quota_config[0].preferred_value == "20" &&
+      google_project_service.agent_hub_billing_budgets[0].service == "billingbudgets.googleapis.com" &&
+      one(google_billing_budget.agent_hub_project_monthly_ceiling[0].amount[0].specified_amount).units == "40" &&
+      one(google_billing_budget.agent_hub_vertex_trial_monthly_ceiling[0].amount[0].specified_amount).units == "1" &&
+      contains(one(google_billing_budget.agent_hub_vertex_trial_monthly_ceiling[0].budget_filter).services, "services/C7E2-9256-1C43")
+    )
+    error_message = "Active stage must bind BYOK KMS decrypt exclusively to Hub runtime and enforce conservative Vertex RPM/RPD caps plus <= 40 USD project and <= 1 USD trial budgets."
+  }
+}
+
+run "reject_vertex_byok_without_hub_service_stage" {
+  command = plan
+  variables { agent_hub_vertex_byok_stage = "prepare" }
+  expect_failures = [var.agent_hub_vertex_byok_stage]
+}
+
+run "reject_vertex_quota_before_vertex_byok_stage" {
+  command = plan
+  variables { agent_hub_vertex_quota_enabled = true }
+  expect_failures = [var.agent_hub_vertex_quota_enabled]
+}
+
+run "reject_over_budget_project_ceiling" {
+  command = plan
+  variables { agent_hub_project_monthly_budget_usd = 41 }
+  expect_failures = [var.agent_hub_project_monthly_budget_usd]
+}
+
+run "reject_malformed_billing_account_id" {
+  command = plan
+  variables {
+    agent_hub_provisioning_stage = "service"
+    agent_hub_billing_account_id = "not-a-billing-id"
+  }
+  expect_failures = [var.agent_hub_billing_account_id]
+}
