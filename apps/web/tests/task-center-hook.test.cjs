@@ -892,9 +892,9 @@ test("selected run polling waits for initial history, spaces slow reads, and sto
         return waiting.promise;
       },
     });
-    const tickFive = () => {
+    const tickTen = () => {
       for (const [id, timer] of [...timers])
-        if (timer.ms === 5000) {
+        if (timer.ms === 10000) {
           timers.delete(id);
           timer.fn();
         }
@@ -902,30 +902,29 @@ test("selected run polling waits for initial history, spaces slow reads, and sto
     try {
       (await h.ready()).setRunView("progress");
       assert.equal(history.length, 1);
-      tickFive();
-      tickFive();
+      tickTen();
+      tickTen();
       assert.equal(history.length, 1, "first history is still being read");
       history[0].resolve(Response.json(active));
       await h.ready();
-      tickFive();
+      tickTen();
       await settle();
       assert.equal(history.length, 2);
-      tickFive();
-      tickFive();
-      tickFive();
+      tickTen();
+      tickTen();
+      tickTen();
       assert.equal(history.length, 2, "no overlapping polls during a slow read");
       doc.visibilityState = "hidden";
       doc.dispatchEvent(new Event("visibilitychange"));
       await h.ready();
       assert.equal(history[1].signal.aborted, true);
-      tickFive();
-      tickFive();
+      tickTen();
+      tickTen();
       assert.equal(history.length, 2);
       doc.visibilityState = "visible";
       doc.dispatchEvent(new Event("visibilitychange"));
-      tickFive();
       await settle();
-      assert.equal(history.length, 3);
+      assert.equal(history.length, 3, "returning to visible triggers an immediate poll");
       history[1].resolve(Response.json({ items: [] }));
       await h.ready();
       assert.equal(
@@ -940,16 +939,16 @@ test("selected run polling waits for initial history, spaces slow reads, and sto
       }
       history[2].resolve(Response.json({ items: [] }));
       await h.ready();
-      tickFive();
-      tickFive();
+      tickTen();
+      tickTen();
       assert.equal(history.length, 3, "terminal and unselected tasks stop polling");
       if (finish === "terminal") assert.equal(h.render().manual.task_A.length, 0);
       else {
         h.select(meta("task_A", { taskVersion: 2 }));
         await h.ready();
         assert.equal(history.length, 4);
-        tickFive();
-        tickFive();
+        tickTen();
+        tickTen();
         assert.equal(
           history.length,
           4,
@@ -957,7 +956,7 @@ test("selected run polling waits for initial history, spaces slow reads, and sto
         );
         history[3].resolve(Response.json({ items: [] }));
         await h.ready();
-        tickFive();
+        tickTen();
         assert.equal(history.length, 4);
       }
     } finally {
@@ -970,7 +969,20 @@ test("watching results uses slower non-overlapping history reads and surfaces th
   const timers = new Map(),
     history = [];
   const waiting = {
-    items: [{ aggregate: { hasActiveExecutors: true }, snapshot: { requestId: "request_A" } }],
+    items: [
+      {
+        aggregate: { state: "waiting", hasActiveExecutors: true },
+        snapshot: { requestId: "request_A", executors: [{ assignmentId: "a", stage: "waiting" }] },
+      },
+    ],
+  };
+  const running = {
+    items: [
+      {
+        aggregate: { state: "running", hasActiveExecutors: true },
+        snapshot: { requestId: "request_A", executors: [{ assignmentId: "a", stage: "running" }] },
+      },
+    ],
   };
   const h = harness({
     timers,
@@ -982,9 +994,9 @@ test("watching results uses slower non-overlapping history reads and surfaces th
     },
   });
   const delay = () =>
-    [...timers.values()].filter((t) => [5000, 30000].includes(t.ms)).map((t) => t.ms);
+    [...timers.values()].filter((t) => [10000, 20000, 60000].includes(t.ms)).map((t) => t.ms);
   const tick = () => {
-    const entry = [...timers].find(([, timer]) => [5000, 30000].includes(timer.ms));
+    const entry = [...timers].find(([, timer]) => [10000, 20000, 60000].includes(timer.ms));
     assert.ok(entry);
     timers.delete(entry[0]);
     entry[1].fn();
@@ -995,9 +1007,9 @@ test("watching results uses slower non-overlapping history reads and surfaces th
     await h.ready();
     assert.deepEqual(delay(), []);
     setRunView("progress");
-    assert.deepEqual(delay(), [5000]);
+    assert.deepEqual(delay(), [20000]);
     setRunView("summary");
-    assert.deepEqual(delay(), [30000]);
+    assert.deepEqual(delay(), [60000]);
     setRunView("hidden");
     assert.deepEqual(delay(), []);
     setRunView("summary");
@@ -1007,9 +1019,9 @@ test("watching results uses slower non-overlapping history reads and surfaces th
     setRunView("progress");
     assert.deepEqual(delay(), []);
     assert.equal(history[1].signal.aborted, false);
-    history[1].resolve(Response.json(waiting));
+    history[1].resolve(Response.json(running));
     await h.ready();
-    assert.deepEqual(delay(), [5000]);
+    assert.deepEqual(delay(), [10000]);
     tick();
     await settle();
     setRunView("summary");
@@ -1358,6 +1370,108 @@ test("the combined display read waits for the local outbox, then a manual comman
       ],
     );
     assert.equal(h.pending.size, 0);
+  } finally {
+    h.close();
+  }
+});
+
+test("manual_intent, cancel, and refreshManual avoid detail flashes and redundant GETs", async () => {
+  const payload = Buffer.from(
+    JSON.stringify({
+      intent: { assignments: [{ assignmentId: "assigned_muse", assignmentVersion: 1 }] },
+    }),
+  ).toString("base64url");
+  const requestId = "center_01234567890123456789012345678901";
+  let manualItems = [];
+  const h = harness({
+    transport(path, options) {
+      if (path.endsWith("/manual") && options.method === "POST") {
+        manualItems = [
+          {
+            snapshot: {
+              requestId,
+              taskId: "task_A",
+              executors: [
+                { assignmentId: "assigned_muse", assignmentVersion: 1, stage: "waiting" },
+              ],
+            },
+            aggregate: { state: "waiting", hasActiveExecutors: true },
+            canCancel: true,
+          },
+        ];
+        return Response.json({ acceptedAt: 100, expiresAt: 700 });
+      }
+      if (path.endsWith(`/manual/${requestId}/cancel`) && options.method === "POST") {
+        manualItems = [];
+        return Response.json({ state: "cancelled" });
+      }
+      if (path.endsWith("/manual") && options.method === "GET") {
+        return Response.json({ items: manualItems });
+      }
+    },
+  });
+  h.workspace.prepareTaskCenterControl = async (args) => {
+    const packet = {
+      taskId: args.state.taskId,
+      operationId: requestId,
+      action: args.action,
+      body: {
+        contractVersion: CONTRACT,
+        command: { protected: "p", payload, signature: "s" },
+      },
+    };
+    h.pending.set(packet.taskId, packet);
+    return packet;
+  };
+  try {
+    let m = await h.ready();
+    const initialCalls = h.calls.length;
+    const confirmed = await m.command("task_A", "manual_intent", ["assigned_muse"]);
+    assert.deepEqual(JSON.parse(JSON.stringify(confirmed)), { acceptedAt: 100, expiresAt: 700 });
+    m = h.render();
+    assert.equal(m.loading, false);
+    assert.equal(m.manual.task_A.length, 1);
+    assert.equal(m.manual.task_A[0].aggregate.state, "waiting");
+    assert.deepEqual(
+      h.calls.slice(initialCalls).map((c) => [c.options.method, c.path.split("/").at(-1)]),
+      [
+        ["GET", "task_A"],
+        ["GET", "manual"],
+        ["POST", "manual"],
+      ],
+    );
+    m.setRunView("progress");
+    const beforeRefresh = h.calls.length;
+    manualItems = [
+      {
+        snapshot: {
+          requestId,
+          taskId: "task_A",
+          executors: [{ assignmentId: "assigned_muse", assignmentVersion: 1, stage: "running" }],
+        },
+        aggregate: { state: "running", hasActiveExecutors: true },
+        canCancel: true,
+      },
+    ];
+    await m.refreshManual("task_A");
+    m = h.render();
+    assert.equal(m.refreshingManual, false);
+    assert.equal(m.manual.task_A[0].aggregate.state, "running");
+    assert.deepEqual(
+      h.calls.slice(beforeRefresh).map((c) => [c.options.method, c.path.split("/").at(-1)]),
+      [["GET", "manual"]],
+    );
+    const beforeCancel = h.calls.length;
+    await m.cancel("task_A", requestId);
+    m = h.render();
+    assert.equal(m.manual.task_A.length, 0);
+    assert.deepEqual(
+      h.calls.slice(beforeCancel).map((c) => [c.options.method, c.path.split("/").at(-1)]),
+      [
+        ["POST", "cancel"],
+        ["GET", "manual"],
+      ],
+    );
   } finally {
     h.close();
   }

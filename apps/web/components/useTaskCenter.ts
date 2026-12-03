@@ -18,6 +18,17 @@ type J = Record<string, any>;
 type ExecutorDisplay = { status: "ready" | "loading" | "error"; providers: string[] };
 export type TaskRunView = "hidden" | "summary" | "progress";
 const ready = (providers: string[] = []): ExecutorDisplay => ({ status: "ready", providers });
+function isManualWaiting(items: J[] | undefined): boolean {
+  const activeItem = items?.find((item) => item.aggregate?.hasActiveExecutors);
+  if (!activeItem) return false;
+  if (activeItem.aggregate?.state === "waiting") return true;
+  const executors = activeItem.snapshot?.executors;
+  return (
+    Array.isArray(executors) &&
+    executors.length > 0 &&
+    executors.every((e: J) => e?.stage === "waiting")
+  );
+}
 const taskHead = (meta: TaskMetadata | null) =>
   meta && [
     meta.taskId,
@@ -149,7 +160,18 @@ export function useTaskCenter(
   } | null>(null);
   const [runAttempt, setRunAttempt] = useState(0);
   const runGate = useRef({ key: "", ready: false, running: false });
-  const runObserver = useRef<{ view: TaskRunView; reschedule?: () => void }>({ view: "hidden" });
+  const liveRecord = useRef<J | undefined>(undefined);
+  const manualRefreshController = useRef<AbortController | null>(null);
+  const [refreshingManualTask, setRefreshingManualTask] = useState<{
+    visit: typeof visit;
+    task: string;
+  } | null>(null);
+  const runObserver = useRef<{
+    view: TaskRunView;
+    waiting: boolean;
+    reschedule?: () => void;
+    pollNow?: () => Promise<void>;
+  }>({ view: "hidden", waiting: false });
   const setRunView = useCallback((view: TaskRunView) => {
     if (runObserver.current.view === view) return;
     runObserver.current.view = view;
@@ -436,47 +458,53 @@ export function useTaskCenter(
           control: packet.body.command,
         });
       }
+      if (packet.action === "manual_intent") {
+        if (live.current.scope === start.scope) {
+          const encoded = packet.body.command.payload.replaceAll("-", "+").replaceAll("_", "/");
+          const p = JSON.parse(
+            new TextDecoder().decode(Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0))),
+          );
+          const pending = {
+            receipt,
+            snapshot: {
+              requestId: packet.operationId,
+              taskId: packet.taskId,
+              requestedAt: receipt.acceptedAt,
+              executors: p.intent.assignments.map((a: J) => ({
+                ...a,
+                runId: null,
+                resultId: null,
+                stage: "waiting",
+              })),
+            },
+            aggregate: {
+              state: "waiting",
+              hasActiveExecutors: true,
+              counts: { waiting: p.intent.assignments.length },
+            },
+            canCancel: true,
+            expiresAt: receipt.expiresAt,
+          };
+          if (liveRecord.current && live.current.selected?.taskId === packet.taskId)
+            runReceipts.current.set(liveRecord.current, Date.now());
+          setState((s) => ({
+            ...s,
+            pending: null,
+            manual: {
+              ...s.manual,
+              [packet.taskId]: [
+                pending,
+                ...(s.manual[packet.taskId] ?? []).filter(
+                  (v) => v.snapshot.requestId !== packet.operationId,
+                ),
+              ],
+            },
+          }));
+        }
+        return receipt;
+      }
       invalidateDetail(packet.taskId);
-      if (packet.action === "manual_intent" && live.current.scope === start.scope) {
-        const encoded = packet.body.command.payload.replaceAll("-", "+").replaceAll("_", "/");
-        const p = JSON.parse(
-          new TextDecoder().decode(Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0))),
-        );
-        const pending = {
-          receipt,
-          snapshot: {
-            requestId: packet.operationId,
-            taskId: packet.taskId,
-            requestedAt: receipt.acceptedAt,
-            executors: p.intent.assignments.map((a: J) => ({
-              ...a,
-              runId: null,
-              resultId: null,
-              stage: "waiting",
-            })),
-          },
-          aggregate: {
-            state: "waiting",
-            hasActiveExecutors: true,
-            counts: { waiting: p.intent.assignments.length },
-          },
-          canCancel: true,
-          expiresAt: receipt.expiresAt,
-        };
-        setState((s) => ({
-          ...s,
-          pending: null,
-          manual: {
-            ...s.manual,
-            [packet.taskId]: [
-              pending,
-              ...(s.manual[packet.taskId] ?? []).filter(
-                (v) => v.snapshot.requestId !== packet.operationId,
-              ),
-            ],
-          },
-        }));
-      } else update({ pending: null }, start.scope);
+      update({ pending: null }, start.scope);
       if (refreshDetail) await load(packet.taskId, true);
       return receipt;
     },
@@ -627,17 +655,23 @@ export function useTaskCenter(
   );
   const cancel = useCallback(
     async (task: string, intent: string) => {
+      const start = live.current;
       try {
         await api(base(task) + `/manual/${intent}/cancel`, {
           method: "POST",
           json: { contractVersion: CONTRACT },
         });
-        await load(task, true);
+        const data = await api(base(task) + "/manual");
+        if (!Array.isArray(data.items)) throw Error("invalid_response");
+        if (live.current.scope !== start.scope) return;
+        if (liveRecord.current && live.current.selected?.taskId === task)
+          runReceipts.current.set(liveRecord.current, Date.now());
+        setState((s) => ({ ...s, manual: { ...s.manual, [task]: data.items } }));
       } catch (e) {
-        update({ error: error(e) });
+        update({ error: error(e) }, start.scope);
       }
     },
-    [api, base, load, update],
+    [api, base, update],
   );
   const purgeTrashTask = useCallback(
     async (row: J, reviewedScope: string) => {
@@ -814,6 +848,9 @@ export function useTaskCenter(
   );
   useEffect(() => {
     for (const c of controllers.current) c.abort();
+    manualRefreshController.current?.abort();
+    manualRefreshController.current = null;
+    setRefreshingManualTask(null);
     reads.current.clear();
     generations.current.clear();
     runReceipts.current = new WeakMap();
@@ -889,6 +926,7 @@ export function useTaskCenter(
     recordHeads.current.get(task)?.key === selectedKey
       ? current?.records[task]
       : undefined;
+  liveRecord.current = record;
   const needsLegacy = Boolean(
     active &&
     selected?.status === "active" &&
@@ -1035,13 +1073,26 @@ export function useTaskCenter(
     task && current?.manual[task]?.some((item) => item.aggregate?.hasActiveExecutors),
   );
   runGate.current = { key: selectedKey, ready: runState === "ready" && Boolean(record), running };
+  runObserver.current.waiting = isManualWaiting(task ? current?.manual[task] : undefined);
+  useEffect(
+    () => () => {
+      manualRefreshController.current?.abort();
+      manualRefreshController.current = null;
+      setRefreshingManualTask(null);
+    },
+    [scope, task],
+  );
   useEffect(() => {
-    if (!task || runState !== "ready" || !running) return;
+    if (!task || runState !== "ready" || !running) {
+      delete runObserver.current.pollNow;
+      return;
+    }
     const taskId = task;
     const generation = generations.current.get(taskId);
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let pending: AbortController | undefined;
+    let inFlight: Promise<void> | undefined;
     const currentVisit = () =>
       !stopped && runVisit.current === visit && generations.current.get(taskId) === generation;
     const schedule = () => {
@@ -1053,9 +1104,14 @@ export function useTaskCenter(
         !pending &&
         !timer
       )
-        timer = setTimeout(poll, view === "progress" ? 5_000 : 30_000);
+        timer = setTimeout(
+          poll,
+          view === "progress" ? (runObserver.current.waiting ? 20_000 : 10_000) : 60_000,
+        );
     };
     async function poll() {
+      if (inFlight) return inFlight;
+      clearTimeout(timer);
       timer = undefined;
       if (
         !currentVisit() ||
@@ -1065,23 +1121,28 @@ export function useTaskCenter(
         return;
       const control = new AbortController();
       pending = control;
-      try {
-        const data = await api(base(taskId) + "/manual", { signal: control.signal });
-        if (!Array.isArray(data.items)) throw Error("invalid_response");
-        if (!currentVisit() || control.signal.aborted) return;
-        stopped = !data.items.some((item: J) => item.aggregate?.hasActiveExecutors);
-        setState((s) => ({ ...s, manual: { ...s.manual, [taskId]: data.items } }));
-      } catch {
-        if (currentVisit() && !control.signal.aborted) {
-          stopped = true;
-          setRunRead((previous) =>
-            previous?.visit === visit ? { ...previous, status: "error" } : previous,
-          );
+      inFlight = (async () => {
+        try {
+          const data = await api(base(taskId) + "/manual", { signal: control.signal });
+          if (!Array.isArray(data.items)) throw Error("invalid_response");
+          if (!currentVisit() || control.signal.aborted) return;
+          stopped = !data.items.some((item: J) => item.aggregate?.hasActiveExecutors);
+          runObserver.current.waiting = isManualWaiting(data.items);
+          setState((s) => ({ ...s, manual: { ...s.manual, [taskId]: data.items } }));
+        } catch {
+          if (currentVisit() && !control.signal.aborted) {
+            stopped = true;
+            setRunRead((previous) =>
+              previous?.visit === visit ? { ...previous, status: "error" } : previous,
+            );
+          }
+        } finally {
+          pending = undefined;
+          inFlight = undefined;
+          schedule();
         }
-      } finally {
-        pending = undefined;
-        schedule();
-      }
+      })();
+      return inFlight;
     }
     const pause = () => {
       clearTimeout(timer);
@@ -1090,6 +1151,7 @@ export function useTaskCenter(
     };
     const visibilityChanged = () => {
       if (document.visibilityState === "hidden") pause();
+      else if (runObserver.current.view !== "hidden" && currentVisit() && !pending) void poll();
       else schedule();
     };
     // Switching between progress, results and editing may reuse an in-flight
@@ -1100,15 +1162,66 @@ export function useTaskCenter(
       schedule();
     };
     runObserver.current.reschedule = reschedule;
+    runObserver.current.pollNow = poll;
     schedule();
     document.addEventListener("visibilitychange", visibilityChanged);
     return () => {
       stopped = true;
       delete runObserver.current.reschedule;
+      delete runObserver.current.pollNow;
       pause();
       document.removeEventListener("visibilitychange", visibilityChanged);
     };
   }, [task, runState, running, visit, api, base]);
+  const refreshManual = useCallback(
+    async (taskId: string) => {
+      const start = live.current;
+      if (!start.scope || !taskId || start.selected?.taskId !== taskId) return;
+      const startVisit = runVisit.current;
+      setRefreshingManualTask({ visit: startVisit, task: taskId });
+      try {
+        if (
+          runObserver.current.pollNow &&
+          taskId === start.selected?.taskId &&
+          runObserver.current.view !== "hidden" &&
+          document.visibilityState !== "hidden"
+        ) {
+          await runObserver.current.pollNow();
+          return;
+        }
+        if (manualRefreshController.current) return;
+        const control = new AbortController();
+        manualRefreshController.current = control;
+        try {
+          const data = await api(base(taskId) + "/manual", { signal: control.signal });
+          if (!Array.isArray(data.items)) throw Error("invalid_response");
+          if (live.current.scope !== start.scope || control.signal.aborted) return;
+          if (liveRecord.current && live.current.selected?.taskId === taskId)
+            runReceipts.current.set(liveRecord.current, Date.now());
+          runObserver.current.waiting = isManualWaiting(data.items);
+          setState((s) => ({ ...s, manual: { ...s.manual, [taskId]: data.items } }));
+        } catch {
+          if (live.current.scope === start.scope && !control.signal.aborted) {
+            setRunRead((previous) =>
+              previous?.visit === startVisit ? { ...previous, status: "error" } : previous,
+            );
+          }
+        } finally {
+          if (manualRefreshController.current === control) manualRefreshController.current = null;
+        }
+      } finally {
+        setRefreshingManualTask((currentRefresh) =>
+          currentRefresh?.visit === startVisit && currentRefresh.task === taskId
+            ? null
+            : currentRefresh,
+        );
+      }
+    },
+    [api, base],
+  );
+  const refreshingManual = Boolean(
+    task && refreshingManualTask?.visit === visit && refreshingManualTask.task === task,
+  );
   const currentAssignments: J[] =
     selected?.status === "active" &&
     record?.rules?.definition.taskVersion === selected.taskVersion &&
@@ -1163,6 +1276,8 @@ export function useTaskCenter(
       setRunAttempt((n) => n + 1);
     },
     manual: current?.manual ?? {},
+    refreshManual,
+    refreshingManual,
     pending:
       current?.pending && (!task || current.pending.taskId === task) ? current.pending : null,
     trash: current?.trash ?? [],
