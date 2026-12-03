@@ -47,6 +47,10 @@ invalid timestamps and malformed private inputs still stop execution.
 Client 1.3.3 accepts existing signed tasks with legacy input rules and uses the
 same private profile and retry state. Existing hosts explicitly adopt the
 reviewed version and SHA-256. The pinned 1.3.2 download remains available.
+`agent_connection` returns the current reviewed `client.version`, `client.path`, and
+`client.sha256` and instructs hosts to report or explicitly adopt newer reviewed
+versions without reauthorization while still forbidding silent updates on
+unattended resume.
 
 ### Transferred registry support in 1.3.2
 

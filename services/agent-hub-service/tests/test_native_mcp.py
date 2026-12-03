@@ -138,6 +138,14 @@ class NativeMCPTests(unittest.IsolatedAsyncioTestCase):
                 "continue onboarding after account linking",
                 result.structured_content["hostInstructions"],
             )
+            self.assertEqual(result.structured_content["client"]["version"], "1.3.3")
+            for snippet in (
+                "client.version",
+                "client.sha256",
+                "Never auto-update silently",
+                "requires no reauthorization",
+            ):
+                self.assertIn(snippet, result.structured_content["hostInstructions"])
             self.assertEqual(result.structured_content["provider"], "muse")
 
     async def test_branded_sdk_refresh_without_rediscovery_lists_tools_after_expiry(self):
