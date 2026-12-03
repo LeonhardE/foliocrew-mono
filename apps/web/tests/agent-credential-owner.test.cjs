@@ -641,6 +641,28 @@ test("Root-verified renewal restores only original continuing scope; latest revo
     ),
     false,
   );
+  const activationPath = `/api/v2/persistent-agents/${state.identity.vaultId}/${state.identity.connectionId}/activation-context`;
+  const fullReceipt = {
+    contractVersion: f.sdk.CONTRACT,
+    profile: "folioview.persistent-resource-consent.v1",
+    ...receipt,
+  };
+  const activationContext = {
+    contractVersion: f.sdk.CONTRACT,
+    profile: "folioview.persistent-activation-context.v1",
+    identityState: identityState(state),
+    resourceState: resourceState(state, [receipt]),
+    receipts: [fullReceipt],
+    publishedResources: [],
+  };
+  assert.equal(dto.persistentResponse(activationPath, "GET", activationContext), true);
+  assert.equal(
+    dto.persistentResponse(activationPath, "GET", {
+      ...activationContext,
+      receipts: [],
+    }),
+    false,
+  );
 
   const task = (await createTask(f.h, f.owner, { bindings: [{ ref, sourceEpoch: 1 }] })).task;
   const originalTask = await f.owner.session.preparePersistentTask({

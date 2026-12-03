@@ -32,6 +32,7 @@ const hash = (v: unknown) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
 const AGENT = "folioview.persistent-agent-identity.v1",
   CONTENT = "folioview.persistent-content.v1",
   CONSENT = "folioview.persistent-resource-consent.v1",
+  ACTIVATION_CONTEXT = "folioview.persistent-activation-context.v1",
   PLAN = "folioview.persistent-native-plan.v1";
 const nullable = (v: unknown, fn: (v: unknown) => boolean) => v === null || fn(v);
 function metadata(v: unknown, result?: string) {
@@ -397,6 +398,49 @@ export function persistentResponse(
           v.connection.connectionId === p[4])
     );
   }
+  const agentState = (item: unknown) =>
+    fields(item, [
+      "contractVersion",
+      "profile",
+      "identity",
+      "binding",
+      "revocation",
+      "connectionRevoked",
+    ]) &&
+    item.profile === AGENT &&
+    nullable(item.identity, (x) => formal("PersistentAgentIdentity", x)) &&
+    nullable(item.binding, signedObject) &&
+    nullable(item.revocation, signedObject) &&
+    typeof item.connectionRevoked === "boolean";
+  const resourceConsentState = (item: unknown) =>
+    fields(item, ["contractVersion", "profile", "consent", "operations", "parentRevoked"]) &&
+    item.profile === CONSENT &&
+    nullable(item.consent, (x) => formal("PersistentResourceConsent", x)) &&
+    Array.isArray(item.operations) &&
+    item.operations.length <= 96 &&
+    item.operations.every(op) &&
+    typeof item.parentRevoked === "boolean";
+  const resourceOperationReceipt = (item: unknown, expectedOp?: string) =>
+    fields(item, [
+      "contractVersion",
+      "profile",
+      "operationId",
+      "fingerprint",
+      "priorDigest",
+      "consent",
+      ...(method === "GET" ? ["command", "sourceStates"] : []),
+    ]) &&
+    item.profile === CONSENT &&
+    item.operationId === (expectedOp ?? operationId) &&
+    op(item.operationId) &&
+    hash(item.fingerprint) &&
+    nullable(item.priorDigest, hash) &&
+    formal("PersistentResourceConsent", item.consent) &&
+    (method !== "GET" ||
+      (signedObject(item.command) &&
+        Array.isArray(item.sourceStates) &&
+        item.sourceStates.length <= 10 &&
+        item.sourceStates.every((x) => formal("ConsentSourceState", x))));
   if (p[3] === "persistent-agents") {
     if (p[4] === "capabilities")
       return (
@@ -412,56 +456,37 @@ export function persistentResponse(
           (k) => typeof v[k] === "boolean",
         )
       );
+    if (p[6] === "activation-context")
+      return (
+        method === "GET" &&
+        fields(v, [
+          "contractVersion",
+          "profile",
+          "identityState",
+          "resourceState",
+          "receipts",
+          "publishedResources",
+        ]) &&
+        v.profile === ACTIVATION_CONTEXT &&
+        agentState(v.identityState) &&
+        resourceConsentState(v.resourceState) &&
+        Array.isArray(v.receipts) &&
+        v.receipts.length === (v.resourceState as { operations: unknown[] }).operations.length &&
+        v.receipts.every((item, index) =>
+          resourceOperationReceipt(
+            item,
+            (v.resourceState as { operations: string[] }).operations[index],
+          ),
+        ) &&
+        Array.isArray(v.publishedResources) &&
+        v.publishedResources.length <= 64 &&
+        v.publishedResources.every((item) => record(item) && !("envelope" in item) && receipt(item))
+      );
     if (p[6]?.startsWith("resource-")) {
-      if (p[6] === "resource-consent")
-        return (
-          fields(v, ["contractVersion", "profile", "consent", "operations", "parentRevoked"]) &&
-          v.profile === CONSENT &&
-          nullable(v.consent, (x) => formal("PersistentResourceConsent", x)) &&
-          Array.isArray(v.operations) &&
-          v.operations.length <= 96 &&
-          v.operations.every(op) &&
-          typeof v.parentRevoked === "boolean"
-        );
-      return (
-        fields(v, [
-          "contractVersion",
-          "profile",
-          "operationId",
-          "fingerprint",
-          "priorDigest",
-          "consent",
-          ...(method === "GET" ? ["command", "sourceStates"] : []),
-        ]) &&
-        v.profile === CONSENT &&
-        v.operationId === (method === "GET" ? p[7] : operationId) &&
-        op(v.operationId) &&
-        hash(v.fingerprint) &&
-        nullable(v.priorDigest, hash) &&
-        formal("PersistentResourceConsent", v.consent) &&
-        (method !== "GET" ||
-          (signedObject(v.command) &&
-            Array.isArray(v.sourceStates) &&
-            v.sourceStates.length <= 10 &&
-            v.sourceStates.every((x) => formal("ConsentSourceState", x))))
-      );
+      if (p[6] === "resource-consent") return resourceConsentState(v);
+      return resourceOperationReceipt(v, method === "GET" ? p[7] : operationId);
     }
-    if (p.length === 6)
-      return (
-        fields(v, [
-          "contractVersion",
-          "profile",
-          "identity",
-          "binding",
-          "revocation",
-          "connectionRevoked",
-        ]) &&
-        v.profile === AGENT &&
-        nullable(v.identity, (x) => formal("PersistentAgentIdentity", x)) &&
-        nullable(v.binding, signedObject) &&
-        nullable(v.revocation, signedObject) &&
-        typeof v.connectionRevoked === "boolean"
-      );
+    if (p.length === 6) return agentState(v);
     return (
       fields(v, ["contractVersion", "profile", "operationId", "fingerprint", "identity"]) &&
       v.profile === AGENT &&

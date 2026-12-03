@@ -1314,6 +1314,7 @@ test("controller reads resource operation receipts with bounded concurrency and 
   let maxActive = 0;
   const gates = [];
   const h = harness(async (_service, path) => {
+    if (path.endsWith("/activation-context")) missing();
     if (path.endsWith("/vault_A/connection_A"))
       return {
         identity: {
@@ -1412,4 +1413,211 @@ test("controller reads resource operation receipts with bounded concurrency and 
     beforePublish: async () => {},
   });
   assert.deepEqual(published, ["snap_4"]);
+});
+
+test("approveTask uses activation-context, reuses packet, skips server-published resources, and batches multi-resource reads", async () => {
+  const holdingsRef = {
+    kind: "holdings",
+    sourceService: "portfolio",
+    resourceId: "holding_A",
+    incarnation: "inc_A",
+  };
+  const followsRef = {
+    kind: "channel_follows",
+    sourceService: "user",
+    resourceId: "channel_follows",
+    incarnation: "inc_follows",
+  };
+  const bindings = [
+    { ref: holdingsRef, sourceEpoch: 1 },
+    { ref: followsRef, sourceEpoch: 2 },
+  ];
+  const metadata = {
+    taskId: "task_A",
+    taskVersion: 1,
+    executionEpoch: 1,
+    envelopeFingerprint: "a".repeat(64),
+    resourceBindings: bindings,
+  };
+  const taskPacket = { metadata };
+  const identity = {
+    vaultId: "vault_A",
+    rootKeyId: "r".repeat(43),
+    connectionId: "connection_A",
+    bindingFingerprint: "b".repeat(64),
+  };
+  const holdingsItem = {
+    ref: holdingsRef,
+    sourceEpoch: 1,
+    revision: 1,
+    state: "active",
+    snapshotId: "snap_1",
+  };
+  const followsItem = {
+    ref: followsRef,
+    sourceEpoch: 2,
+    revision: 5,
+    state: "active",
+  };
+  const policy = {
+    permissions: [
+      {
+        status: "active",
+        permissionId: "perm_h",
+        permissionEpoch: 1,
+        sourceEpoch: 1,
+        ref: holdingsRef,
+      },
+      {
+        status: "active",
+        permissionId: "perm_f",
+        permissionEpoch: 1,
+        sourceEpoch: 2,
+        ref: followsRef,
+      },
+    ],
+  };
+  const seen = [];
+  let catalogueCount = 0;
+  let publishedResources = [
+    {
+      contractVersion: "folioview.agent-workspace.v2.0",
+      profile: "folioview.persistent-content.v1",
+      publicationId: "pub_h1",
+      fingerprint: "c".repeat(64),
+      context: {
+        vaultId: "vault_A",
+        rootKeyId: identity.rootKeyId,
+        connectionId: "connection_A",
+        bindingFingerprint: identity.bindingFingerprint,
+        permissionId: "perm_h",
+        permissionEpoch: 1,
+        sourceEpoch: 1,
+        sourceRevision: 1,
+        ref: holdingsRef,
+        objectId: "snap_1",
+      },
+    },
+    {
+      contractVersion: "folioview.agent-workspace.v2.0",
+      profile: "folioview.persistent-content.v1",
+      publicationId: "pub_f5",
+      fingerprint: "d".repeat(64),
+      context: {
+        vaultId: "vault_A",
+        rootKeyId: identity.rootKeyId,
+        connectionId: "connection_A",
+        bindingFingerprint: identity.bindingFingerprint,
+        permissionId: "perm_f",
+        permissionEpoch: 1,
+        sourceEpoch: 2,
+        sourceRevision: 5,
+        ref: followsRef,
+        objectId: "channel_follows",
+      },
+    },
+  ];
+  const h = harness(async (service, path) => {
+    seen.push([service, path]);
+    if (path === "/api/v2/persistent-agents/vault_A/connection_A/activation-context")
+      return {
+        contractVersion: "folioview.agent-workspace.v2.0",
+        profile: "folioview.persistent-activation-context.v1",
+        identityState: { identity },
+        resourceState: { operations: ["op_1"] },
+        receipts: [{ operationId: "op_1" }],
+        publishedResources,
+      };
+    if (path === "/api/v2/vaults/current/authority-token") return { token: "auth_tok" };
+    if (path.endsWith("/authority-sync")) return {};
+    if (path.endsWith("/snapshots/snap_1"))
+      return {
+        contractVersion: "folioview.agent-workspace.v2.0",
+        holdings: [],
+        snapshotId: "snap_1",
+        revision: 1,
+      };
+    if (path === "/api/v1/channel-follows")
+      return {
+        items: [],
+        limit: 50,
+        revision: 5,
+      };
+    if (path.endsWith("/publications") || path.endsWith("/resource-publications"))
+      return { fingerprint: "a".repeat(64) };
+    throw Error("unexpected:" + service + ":" + path);
+  });
+  h.c.catalogue = async () => {
+    catalogueCount++;
+    return {
+      groups: [
+        { kind: "holdings", items: [holdingsItem] },
+        { kind: "channel_follows", items: [followsItem] },
+      ],
+    };
+  };
+  h.w.pending = null;
+  h.w.verifyTaskCenterState = async (v) => v;
+  h.w.verifyPersistentPolicy = async () => policy;
+  h.w.preparePersistentConsent = async () => ({ kind: "no_change" });
+  h.w.preparePersistentTask = async () => ({
+    kind: "publication",
+    connectionId: "connection_A",
+    operationId: "pub_task_1",
+    body: { envelope: {} },
+    fingerprint: "a".repeat(64),
+  });
+  h.w.preparePersistentResource = async ({ source }) => ({
+    kind: "publication",
+    connectionId: "connection_A",
+    operationId: "pub_" + source.kind,
+    context: {
+      ref: source.ref,
+      sourceEpoch: source.sourceEpoch,
+      sourceRevision: source.revision,
+    },
+    body: { envelope: {} },
+    fingerprint: "a".repeat(64),
+  });
+
+  // 1. Pre-published resources from server activation-context skip all source reads & resource uploads;
+  // passing options.packet skips GET /api/v2/tasks/task_A.
+  await h.c.approveTask(connection, metadata, {
+    state: { taskId: "task_A", rules: { definition: {} }, assignments: [] },
+    packet: taskPacket,
+    previous: {
+      contractVersion: "folioview.agent-workspace.v2.0",
+      profile: "folioview.persistent-content.v1",
+      authority: null,
+      envelope: null,
+    },
+    beforePublish: async () => {},
+  });
+  assert.equal(
+    seen.some(([, p]) => p.includes("/api/v2/tasks/")),
+    false,
+  );
+  assert.equal(
+    seen.some(([, p]) => p.endsWith("/resource-publications")),
+    false,
+  );
+  assert.equal(catalogueCount, 1);
+
+  // 2. When 2 resources are unconfirmed, source reads run and share ONE after-catalogue check.
+  seen.length = 0;
+  catalogueCount = 0;
+  publishedResources = [];
+  await h.c.approveTask(connection, metadata, {
+    state: { taskId: "task_A", rules: { definition: {} }, assignments: [] },
+    packet: taskPacket,
+    previous: {
+      contractVersion: "folioview.agent-workspace.v2.0",
+      profile: "folioview.persistent-content.v1",
+      authority: null,
+      envelope: null,
+    },
+    beforePublish: async () => {},
+  });
+  assert.equal(catalogueCount, 2, "initial catalogue + single shared post-read catalogue");
+  assert.equal(seen.filter(([, p]) => p.endsWith("/resource-publications")).length, 2);
 });

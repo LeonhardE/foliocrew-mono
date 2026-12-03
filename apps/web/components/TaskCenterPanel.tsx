@@ -142,6 +142,7 @@ export function TaskCenterView({
     [localError, setLocalError] = useState(""),
     [activation, setActivation] = useState<"schedule" | "prepare" | null>(null);
   const finishing = useRef(false),
+    creatingNew = useRef(false),
     openedRecord = useRef<TaskCenterModel["selectedRecord"]>(undefined),
     removals = useRef(new Map<string, number>()),
     reopen = useRef<string | null>(null),
@@ -258,6 +259,7 @@ export function TaskCenterView({
       setLocalBusy(false);
       setActivation(null);
       finishing.current = false;
+      creatingNew.current = false;
     }
   }, [center.scope]);
   useEffect(() => {
@@ -313,6 +315,8 @@ export function TaskCenterView({
   ]);
   const configure = async () => {
     const snapshot = live.current.scope;
+    const isNewTask = creatingNew.current;
+    creatingNew.current = false;
     if (!selected || !snapshot || localBusy) return;
     const assertScope = () => {
       if (live.current.scope !== snapshot || live.current.task !== selected.taskId)
@@ -333,20 +337,48 @@ export function TaskCenterView({
               );
         // A changed schedule is signed against the version the user reviewed.
         // The Hub rejects it if another tab has already changed that definition.
-        let state =
+        const hasRecord = Boolean(
           record?.taskId === selected.taskId &&
           record.taskVersion === selected.taskVersion &&
           record.executionEpoch === selected.executionEpoch &&
-          record.rules
-            ? record
-            : await center.api(center.base(selected.taskId));
+          record.rules,
+        );
+        const skipLegacyAuthority = isNewTask && selected.taskVersion === 1;
+        let previous = persistent?.tasks.find((v) => v.taskId === selected.taskId)?.authority;
+        const authorityPromise =
+          !hasRecord && !skipLegacyAuthority && providers.length
+            ? center
+                .api(
+                  `/api/v2/persistent-content/${selected.vaultId}/tasks/${selected.taskId}/authority`,
+                )
+                .then(
+                  (value) => ({ ok: true as const, value }),
+                  (error) => ({ ok: false as const, error }),
+                )
+            : null;
+        let [state, prefetchedAuth] = await Promise.all([
+          hasRecord ? Promise.resolve(record!) : center.api(center.base(selected.taskId)),
+          authorityPromise,
+        ]);
         assertScope();
         const d = state.rules?.definition;
-        let previous = persistent?.tasks.find((v) => v.taskId === selected.taskId)?.authority;
-        if (!d && providers.length)
-          previous = await center.api(
-            `/api/v2/persistent-content/${selected.vaultId}/tasks/${selected.taskId}/authority`,
-          );
+        if (!d && providers.length) {
+          if (skipLegacyAuthority) {
+            previous = {
+              contractVersion: "folioview.agent-workspace.v2.0",
+              profile: "folioview.persistent-content.v1",
+              authority: null,
+              envelope: null,
+            };
+          } else if (prefetchedAuth) {
+            if (!prefetchedAuth.ok) throw prefetchedAuth.error;
+            previous = prefetchedAuth.value;
+          } else {
+            previous = await center.api(
+              `/api/v2/persistent-content/${selected.vaultId}/tasks/${selected.taskId}/authority`,
+            );
+          }
+        }
         if (
           !d ||
           d.taskVersion !== selected.taskVersion ||
@@ -385,14 +417,24 @@ export function TaskCenterView({
           )?.assignment;
           setActivation("prepare");
           const result = await persistent.executeTaskActivation(async (controller, api, assert) => {
+            const slotPromise = api(
+              `/api/v3/provider-connections/${selected.vaultId}/${provider}`,
+            ).then(
+              (value) => ({ ok: true as const, value }),
+              (error) => ({ ok: false as const, error }),
+            );
             await controller.approveTask(view.connection, selected, {
               state,
               previous,
+              packet: model.selectedPacket ?? undefined,
               beforePublish: async (packet, context, reviewedAuthority) => {
                 assert();
                 assertScope();
-                const loadSlot = () =>
-                  api(`/api/v3/provider-connections/${selected.vaultId}/${provider}`);
+                const loadSlot = async () => {
+                  const prefetched = await slotPromise;
+                  if (!prefetched.ok) throw prefetched.error;
+                  return prefetched.value;
+                };
                 const willAssign =
                   packet.kind !== "no_change" ||
                   !reviewed ||
@@ -471,7 +513,13 @@ export function TaskCenterView({
           if (result !== true) throw Error("task_activation_unconfirmed");
         }
         assertScope();
-        await center.load(selected.taskId, true);
+        await (
+          center.load as (
+            task: string,
+            force?: boolean,
+            preferCombined?: boolean,
+          ) => Promise<unknown>
+        )(selected.taskId, true, true);
       }
       if (live.current.scope === snapshot) {
         setMode("browse");
@@ -594,9 +642,13 @@ export function TaskCenterView({
       }
     }
     if (model.dirty) {
+      creatingNew.current = !selected;
       finishing.current = true;
       void model.save(true);
-    } else void configure();
+    } else {
+      creatingNew.current = false;
+      void configure();
+    }
   };
   const run = async () => {
     if (!task || busy || !canStartRun || !chosenAgentsCurrent) return;

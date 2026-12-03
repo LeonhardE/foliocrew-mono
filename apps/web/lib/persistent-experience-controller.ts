@@ -52,6 +52,7 @@ export type PersistentTask = {
 type TaskActivation = {
   state?: Json;
   previous?: Json;
+  packet?: Json;
   beforePublish: (packet: Json, context: Json, authority: Json | null) => Promise<void>;
 };
 export type PersistentConnectionView = {
@@ -120,6 +121,7 @@ export type PersistentApi = (
   },
 ) => Promise<any>;
 export class PersistentExperienceController {
+  private activationContextUnsupported = false;
   constructor(
     private readonly api: PersistentApi,
     private readonly workspace: () => HoldingsWorkspace,
@@ -173,13 +175,52 @@ export class PersistentExperienceController {
   private async context(connection: PersistentConnection) {
     const actor = this.actor(connection),
       base = this.base(connection);
-    const [identityState, resourceState] = await Promise.all([
-      this.request(base),
-      this.request(base + "/resource-consent"),
-    ]);
-    const receipts = await mapBounded(resourceState.operations, 5, (op: string) =>
-      this.request(base + "/resource-operations/" + op),
-    );
+    const loadLegacy = async () => {
+      const [identityState, resourceState] = await Promise.all([
+        this.request(base),
+        this.request(base + "/resource-consent"),
+      ]);
+      const receipts = await mapBounded(resourceState.operations, 5, (op: string) =>
+        this.request(base + "/resource-operations/" + op),
+      );
+      return { identityState, resourceState, receipts, publishedResources: [] as Json[] };
+    };
+    let resolved: {
+      identityState: Json;
+      resourceState: Json;
+      receipts: Json[];
+      publishedResources: Json[];
+    } | null = null;
+    if (!this.activationContextUnsupported) {
+      try {
+        const data = await this.request(base + "/activation-context");
+        if (
+          data?.profile !== "folioview.persistent-activation-context.v1" ||
+          !data.identityState ||
+          !data.resourceState ||
+          !Array.isArray(data.resourceState.operations) ||
+          !Array.isArray(data.receipts) ||
+          data.receipts.length !== data.resourceState.operations.length ||
+          data.receipts.some(
+            (r: Json, index: number) => r?.operationId !== data.resourceState.operations[index],
+          ) ||
+          !Array.isArray(data.publishedResources)
+        )
+          fail("invalid_response");
+        resolved = {
+          identityState: data.identityState,
+          resourceState: data.resourceState,
+          receipts: data.receipts,
+          publishedResources: data.publishedResources,
+        };
+      } catch (e) {
+        if (e instanceof PersistentExperienceError && e.code === "not_found")
+          this.activationContextUnsupported = true;
+        else throw e;
+      }
+    }
+    const { identityState, resourceState, receipts, publishedResources } =
+      resolved ?? (await loadLegacy());
     const policy = await this.workspace().verifyPersistentPolicy({
       actor,
       identityState,
@@ -187,7 +228,7 @@ export class PersistentExperienceController {
       receipts,
     });
     this.assert();
-    return { actor, identityState, resourceState, receipts, policy };
+    return { actor, identityState, resourceState, receipts, policy, publishedResources };
   }
   async send(connection: PersistentConnection, packet: Json, recoverReceipt = true) {
     if (packet.kind === "no_change") return;
@@ -771,10 +812,18 @@ export class PersistentExperienceController {
     options: TaskActivation,
   ) {
     const actor = this.actor(connection);
+    const reusedPacket =
+      options.packet && same(options.packet.metadata, metadata) ? options.packet : null;
+    const contextPromise = this.context(connection).then(
+      (value) => ({ ok: true as const, value }),
+      (error) => ({ ok: false as const, error }),
+    );
     // The envelope and catalogue are owner reads. Await the current vault before
     // opening the outbox or performing any recovery, signing, or publication.
     const [packet, catalogue] = await Promise.all([
-      this.request("/api/v2/tasks/" + metadata.taskId),
+      reusedPacket
+        ? Promise.resolve(reusedPacket)
+        : this.request("/api/v2/tasks/" + metadata.taskId),
       this.catalogue(),
       this.workspace().refreshVault(this.signal, false),
     ]);
@@ -782,6 +831,7 @@ export class PersistentExperienceController {
     const pending = await this.workspace().loadPersistentPending(actor);
     if (!same(packet.metadata, metadata)) fail("version_conflict");
     this.assert();
+    let reviewedContext: Awaited<ReturnType<PersistentExperienceController["context"]>> | undefined;
     if (pending) {
       const matchesBinding = (resource: Json) =>
         metadata.resourceBindings.some(
@@ -810,6 +860,10 @@ export class PersistentExperienceController {
       // Only recover the exact signed operation for this task or one of its sources.
       await this.send(connection, pending);
       if (publication?.objectType === "task") options = { ...options, state: undefined };
+    } else {
+      const prefetched = await contextPromise;
+      if (!prefetched.ok) throw prefetched.error;
+      reviewedContext = prefetched.value;
     }
     return this.approveReviewed(
       connection,
@@ -818,6 +872,7 @@ export class PersistentExperienceController {
       false,
       options,
       catalogue,
+      reviewedContext,
     );
   }
 
@@ -837,10 +892,11 @@ export class PersistentExperienceController {
     allowReassign = false,
     taskCenter?: TaskActivation,
     reviewedCatalogue?: Awaited<ReturnType<PersistentExperienceController["catalogue"]>>,
+    reviewedContext?: Awaited<ReturnType<PersistentExperienceController["context"]>>,
   ) {
     if (!tasks.length) fail("select_task");
     const [context, catalogue, reviewedAuthority] = await Promise.all([
-      this.context(connection),
+      reviewedContext ? Promise.resolve(reviewedContext) : this.context(connection),
       reviewedCatalogue ?? this.catalogue(),
       taskCenter ? this.taskAuthority(connection, tasks[0], taskCenter.previous, taskCenter) : null,
     ]);
@@ -899,13 +955,18 @@ export class PersistentExperienceController {
       await this.synchronize(connection);
       return;
     }
+    const serverPublished = Array.isArray(current.publishedResources)
+      ? current.publishedResources
+      : [];
+    const unconfirmed: Json[] = [];
     for (const item of selectedItems.values()) {
       const permission = current.policy?.permissions?.find(
         (p: Json) =>
           p.status === "active" && same(p.ref, item.ref) && p.sourceEpoch === item.sourceEpoch,
       );
       const id = current.identityState.identity;
-      const confirmed =
+      const expectedSnapshotId = item.ref.kind === "holdings" ? (item.snapshotId ?? null) : null;
+      const confirmedLocal =
         permission &&
         this.workspace().hasConfirmedResourcePublication?.({
           vaultId: id.vaultId,
@@ -917,9 +978,49 @@ export class PersistentExperienceController {
           ref: item.ref,
           sourceEpoch: item.sourceEpoch,
           revision: item.revision,
-          snapshotId: item.ref.kind === "holdings" ? (item.snapshotId ?? null) : null,
+          snapshotId: expectedSnapshotId,
         });
-      if (!confirmed) await this.publishResource(connection, current, item, catalogue, true);
+      const confirmedServer =
+        permission &&
+        serverPublished.some((pub: Json) => {
+          const ctx = pub?.context;
+          return (
+            ctx &&
+            ctx.vaultId === id.vaultId &&
+            ctx.rootKeyId === id.rootKeyId &&
+            ctx.connectionId === id.connectionId &&
+            ctx.bindingFingerprint === id.bindingFingerprint &&
+            ctx.permissionId === permission.permissionId &&
+            ctx.permissionEpoch === permission.permissionEpoch &&
+            ctx.sourceEpoch === item.sourceEpoch &&
+            ctx.sourceRevision === item.revision &&
+            same(ctx.ref, item.ref) &&
+            (item.ref.kind !== "holdings" || ctx.objectId === expectedSnapshotId)
+          );
+        });
+      if (!confirmedLocal && !confirmedServer) unconfirmed.push(item);
+    }
+    if (
+      unconfirmed.length > 1 &&
+      this.publishResource === PersistentExperienceController.prototype.publishResource
+    ) {
+      const sources = await Promise.all(
+        unconfirmed.map((item) => this.readPublicationSource(item)),
+      );
+      const after = await this.catalogue();
+      for (let i = 0; i < unconfirmed.length; i++)
+        await this.publishResource(
+          connection,
+          current,
+          unconfirmed[i],
+          catalogue,
+          true,
+          sources[i],
+          after,
+        );
+    } else {
+      for (const item of unconfirmed)
+        await this.publishResource(connection, current, item, catalogue, true);
     }
   }
   private async publishResource(
@@ -928,7 +1029,8 @@ export class PersistentExperienceController {
     item: Json,
     discovered?: Awaited<ReturnType<PersistentExperienceController["catalogue"]>>,
     followAdvance = false,
-    preparedUserSource?: Extract<AgentPreparationSource, { kind: "watchlist" | "channel_follows" }>,
+    preparedSource?: AgentPreparationSource | null,
+    verifiedAfterCatalogue?: Awaited<ReturnType<PersistentExperienceController["catalogue"]>>,
   ): Promise<void> {
     const before = discovered ?? (await this.catalogue());
     const find = (catalogue: typeof before) =>
@@ -936,8 +1038,8 @@ export class PersistentExperienceController {
         .flatMap((group) => group.items)
         .find((entry) => entry.ref && same(entry.ref, item.ref));
     if (!same(find(before), item)) fail("source_unavailable");
-    const source = preparedUserSource ?? (await this.readPublicationSource(item));
-    const after = await this.catalogue();
+    const source = preparedSource ?? (await this.readPublicationSource(item));
+    const after = verifiedAfterCatalogue ?? (await this.catalogue());
     const latest = find(after);
     if (!source || !same(latest, item)) {
       if (
