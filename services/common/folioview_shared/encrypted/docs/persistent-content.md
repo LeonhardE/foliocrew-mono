@@ -304,3 +304,17 @@ define `folioview.holdings-facts.v2` as an explicit nested resource format. Orig
 container versions and frozen validators remain unchanged. Trusted consumers must opt into the
 new reader after verifying their existing envelope/context; no writer, migration or permission
 is enabled by the shared definition alone.
+
+## Four-provider orchestration, execution routes, and local report import
+
+- `CenterAssignmentTarget`, `CenterAssignment`, `CenterIntentTarget`, and `CenterRunBinding`
+  accept optional bounded `executionRoute` (`"mcp" | "api_key" | "platform_trial"`) and
+  `modelId` fields while remaining 100% backward-compatible with older records omitting them.
+- `agent_sig` certificates may carry the bounded `task_orchestrate` capability;
+  `verify_agent_orchestration_control` and `missing_orchestration_consents` validate
+  agent-signed `CenterAgentOrchestrationControl` (`set_rules`, `set_assignment`,
+  `remove_assignment`, `trash`, `manual_intent`), enforce active Owner `ResourceConsent`
+  for target providers, and unconditionally reject `purge`, raw holdings mutation, or lease extension.
+- `local_report_import` (`folioview.local-report-import.v1`) encrypts locally pasted
+  ChatGPT Free reports (`provider = "chatgpt"`, `triggerKind = "manual_local_import"`)
+  exclusively to Owner `device_enc` and `recovery_enc` recipients.

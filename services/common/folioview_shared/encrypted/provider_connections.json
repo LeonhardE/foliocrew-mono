@@ -39,7 +39,7 @@
           "$ref": "#/$defs/Identifier"
         },
         "provider": {
-          "enum": ["muse", "chatgpt"]
+          "enum": ["muse", "chatgpt", "claude", "gemini"]
         },
         "slotId": {
           "$ref": "#/$defs/Identifier"
@@ -129,7 +129,7 @@
           "$ref": "#/$defs/Identifier"
         },
         "provider": {
-          "enum": ["muse", "chatgpt"]
+          "enum": ["muse", "chatgpt", "claude", "gemini"]
         },
         "slotId": {
           "$ref": "#/$defs/Identifier"
@@ -173,7 +173,7 @@
           "$ref": "#/$defs/Identifier"
         },
         "provider": {
-          "enum": ["muse", "chatgpt"]
+          "enum": ["muse", "chatgpt", "claude", "gemini"]
         },
         "reference": {
           "$ref": "#/$defs/ProviderCredentialRef"
@@ -198,7 +198,7 @@
           "$ref": "#/$defs/Identifier"
         },
         "provider": {
-          "enum": ["muse", "chatgpt"]
+          "enum": ["muse", "chatgpt", "claude", "gemini"]
         },
         "slotId": {
           "$ref": "#/$defs/Identifier"
@@ -328,7 +328,7 @@
           "$ref": "#/$defs/Identifier"
         },
         "provider": {
-          "enum": ["muse", "chatgpt"]
+          "enum": ["muse", "chatgpt", "claude", "gemini"]
         },
         "slotId": {
           "$ref": "#/$defs/Identifier"

@@ -271,8 +271,36 @@ test("typed facade adds only the pure collector and rejects non-strings without 
     "verifyEnvelope",
     "verifyManifest",
   ];
+  const fnd020Exports = [
+    "EXECUTION_ROUTES",
+    "LOCAL_IMPORT_JWE_HEADER",
+    "LOCAL_REPORT_IMPORT_PROFILE",
+    "LOCAL_REPORT_IMPORT_PROVIDER",
+    "LOCAL_REPORT_IMPORT_TRIGGER_KIND",
+    "PROVIDERS",
+    "SEALED_AGENT_KEYS_CIPHER",
+    "SEALED_AGENT_KEYS_KDF",
+    "SERVER_SEALED_AGENT_KEYS_PROFILE",
+    "TOKEN_SEALED_AGENT_KEYS_PROFILE",
+    "inspectLocalReportImportCarrier",
+    "localImportResultId",
+    "openLocalReportImport",
+    "providerSlotId",
+    "sealLocalReportImport",
+    "sealServerAgentKeys",
+    "sealTokenAgentKeys",
+    "unsealServerAgentKeys",
+    "unsealTokenAgentKeys",
+    "validateLocalReportImportContext",
+    "validateServerSealedAgentKeys",
+    "validateTokenSealedAgentKeys",
+    "verifyLocalReportImportCarrier",
+  ];
   assert.equal(previousExports.length, 51);
-  assert.deepEqual(Object.keys(core).sort(), [...previousExports, "markdownDestinations"].sort());
+  assert.deepEqual(
+    Object.keys(core).sort(),
+    [...previousExports, "markdownDestinations", ...fnd020Exports].sort(),
+  );
   assert.equal(typeof core.markdownDestinations, "function");
   const text = "](<https://a.example/>)\n[a]: https://b.example/ <https://c.example/>";
   assert.deepEqual(core.markdownDestinations(text), previousDestinations(text));

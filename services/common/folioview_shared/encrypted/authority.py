@@ -30,12 +30,34 @@ _CONTROL_TYP = "fv-control+jws"
 _CAPABILITIES = {
     "root_sig": frozenset(),
     "device_sig": frozenset({"object_write", "task_grant", "control_write"}),
-    "agent_sig": frozenset({"run_request", "result_write"}),
+    "agent_sig": frozenset({"run_request", "result_write", "task_orchestrate"}),
     "device_enc": frozenset(),
     "agent_enc": frozenset(),
     "recovery_enc": frozenset(),
 }
 _UNSET = object()
+
+
+def _validate_key_certificate_schema(payload: Any) -> None:
+    if (
+        type(payload) is dict
+        and payload.get("role") == "agent_sig"
+        and type(payload.get("capabilities")) is list
+        and "task_orchestrate" in payload["capabilities"]
+    ):
+        caps = payload["capabilities"]
+        if (
+            len(caps) > 6
+            or caps.count("task_orchestrate") != 1
+            or not all(type(item) is str for item in caps)
+        ):
+            raise ContractError("malformed_request")
+        validate_schema(
+            "KeyCertificatePayload",
+            {**payload, "capabilities": [item for item in caps if item != "task_orchestrate"]},
+        )
+        return
+    validate_schema("KeyCertificatePayload", payload)
 
 
 def _freeze(value: Any) -> Any:
@@ -196,7 +218,7 @@ class RegistryCertificateMemo:
         )
         public_key_id = None
         if certificate:
-            validate_schema("KeyCertificatePayload", payload)
+            _validate_key_certificate_schema(payload)
             public_key_id = jwk_thumbprint(payload["publicJwk"])
         raw = canonical_json(payload)
         owned = _certificate_payload(payload, raw) if certificate else _freeze(payload)
@@ -428,7 +450,7 @@ def verify_registry(
                 typ=_CONTROL_TYP,
                 expected_kid=pinned_root_key_id,
             )
-            validate_schema("KeyCertificatePayload", cert)
+            _validate_key_certificate_schema(cert)
             public_key_id = None
         _identity(cert, owner_subject, vault_id)
         role, kid = cert["role"], cert["keyId"]

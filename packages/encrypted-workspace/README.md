@@ -96,3 +96,10 @@ bounded adversarial inputs, then exercises genuine signed/encrypted reports.
 Owner-approved 90-day credential leases are documented in the
 [credential lifecycle contract](../../services/common/folioview_shared/encrypted/docs/agent-credentials.md). The profile is additive; consumers must
 implement atomic replacement and current-generation fences before enabling it.
+
+Additive four-provider contracts export `providerSlotId`, dual-envelope `HKDF-SHA256 + AES-256-GCM`
+key helpers (`sealTokenAgentKeys`/`unsealTokenAgentKeys`, `sealServerAgentKeys`/`unsealServerAgentKeys`),
+and the Owner-encrypted `chatgpt` local report import helpers (`sealLocalReportImport`,
+`verifyLocalReportImportCarrier`, `openLocalReportImport`), plus schema validators for
+`CenterAssignmentTarget`, `CenterAssignment`, `CenterIntentTarget`, `CenterRunBinding`, and
+`CenterAgentOrchestrationControl`.

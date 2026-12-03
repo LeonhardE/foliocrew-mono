@@ -60,9 +60,13 @@ The separate opt-in `folioview.provider-connection-slot.v1` profile defines one
 current logical slot per authenticated Owner and preregistered provider. The
 packaged `provider_connections.json` and pure `provider_connections` module do
 not modify existing identity/credential DTOs, routes, consumers or records.
-Supported provider codes are currently `muse` and `chatgpt`; this is not a promise
-of native scheduling or additional provider availability. Consumers adopt this
-profile in a later, separately scoped change.
+Supported provider codes are `muse`, `chatgpt`, `claude`, and `gemini`; `provider_slot_id`
+retains byte-identical SHA-256 digests for `muse` and `chatgpt` slots.
+The additive `sealed_agent_keys` helpers define `folioview.token-sealed-agent-keys.v1`
+(AAD `(ownerSubject, vaultId, connectionId, credentialFingerprint)`) and
+`folioview.server-sealed-agent-keys.v1` (AAD `(ownerSubject, vaultId, provider, slotId, credentialFingerprint)`)
+using `HKDF-SHA256 + AES-256-GCM` without embedding wrapping keys (`K_token` or KMS DEK).
+Consumers adopt these profiles in separately scoped service and client changes.
 
 `provider_slot_id(owner_subject, provider)` hashes the canonical two-element
 array into a deterministic storage key. The slot is unique across an Owner's

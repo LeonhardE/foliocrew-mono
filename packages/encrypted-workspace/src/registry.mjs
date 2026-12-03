@@ -182,7 +182,7 @@ export class Registry {
           c.role === "device_sig"
             ? ["object_write", "task_grant", "control_write"]
             : c.role === "agent_sig"
-              ? ["run_request", "result_write"]
+              ? ["run_request", "result_write", "task_orchestrate"]
               : [];
         if (c.capabilities.some((x) => !permitted.includes(x))) deny("invalid_certificate");
         const identity = [c.principalId, c.role, c.connectionId].join("/"),

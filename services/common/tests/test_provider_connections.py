@@ -180,14 +180,29 @@ class ProviderConnectionTests(unittest.TestCase):
     def test_unique_slot_is_owner_provider_scoped_and_vault_is_independently_fenced(self):
         slot = self.activate().slot
         self.assertEqual(slot["slotId"], provider_slot_id(self.f.owner, "muse"))
-        for owner, provider in (("other_owner", "muse"), (self.f.owner, "chatgpt")):
+        self.assertEqual(
+            provider_slot_id("owner_A", "muse"),
+            "provider_139e31ccc49ee153e7d6c79365cd391435775563e5bc8e749eb60cd58729a00f",
+        )
+        self.assertEqual(
+            provider_slot_id("owner_A", "chatgpt"),
+            "provider_ddd9883efd2470a8d42063e8ee7672fec64a8a65b7fdccbc98d3b8fa2107a18f",
+        )
+        for owner, provider in (
+            ("other_owner", "muse"),
+            (self.f.owner, "chatgpt"),
+            (self.f.owner, "claude"),
+            (self.f.owner, "gemini"),
+        ):
             self.assertNotEqual(slot["slotId"], provider_slot_id(owner, provider))
         with self.assertRaises(ContractError):
-            provider_slot_id(self.f.owner, "claude")
+            provider_slot_id(self.f.owner, "unknown_provider")
         for changes in (
             {"vault_id": "other_vault"},
             {"owner_subject": "other_owner"},
             {"provider": "chatgpt"},
+            {"provider": "claude"},
+            {"provider": "gemini"},
         ):
             with self.assertRaises(ContractError):
                 self.fence(slot, **changes)
@@ -456,6 +471,64 @@ class ProviderConnectionTests(unittest.TestCase):
         ):
             with self.assertRaises(ContractError):
                 validate_provider_connection_schema("ProviderConnectionReview", value)
+
+    def test_claude_and_gemini_slots_support_activation_fencing_and_disconnect(self):
+        for provider in ("claude", "gemini"):
+            with self.subTest(provider=provider):
+                context = {
+                    **self.context,
+                    "provider": provider,
+                    "slotId": provider_slot_id(self.f.owner, provider),
+                }
+                review = {**self.review, **context}
+                payload = {
+                    **self.payload(review=review),
+                    **context,
+                    "reviewDigest": provider_review_digest(review),
+                }
+                plan = prepare_provider_activation(
+                    self.f.sign(payload),
+                    current_slot=None,
+                    review=review,
+                    legacy_credentials=(),
+                    candidate_lease=self.lease,
+                    candidate_identity=self.identity,
+                    audience=self.lease["audience"],
+                    registry=self.f.registry,
+                    owner_subject=self.f.owner,
+                    vault_id=self.f.vault,
+                    provider=provider,
+                    now=1000,
+                )
+                self.assertEqual(plan.slot["provider"], provider)
+                self.assertEqual(
+                    require_current_provider_credential(
+                        plan.slot,
+                        self.lease,
+                        identity=self.identity,
+                        owner_subject=self.f.owner,
+                        vault_id=self.f.vault,
+                        provider=provider,
+                        audience=self.lease["audience"],
+                        now=1000,
+                    ),
+                    self.lease,
+                )
+                disconnect_payload = {
+                    **self.payload(plan.slot, action="disconnect"),
+                    **context,
+                }
+                disconnected = prepare_provider_disconnect(
+                    self.f.sign(disconnect_payload),
+                    current_slot=plan.slot,
+                    registry=self.f.registry,
+                    owner_subject=self.f.owner,
+                    vault_id=self.f.vault,
+                    provider=provider,
+                    now=1000,
+                )
+                self.assertIsNone(disconnected.slot["currentCredential"])
+                self.assertEqual(disconnected.slot["lastCredential"], plan.slot["lastCredential"])
 
 
 if __name__ == "__main__":
