@@ -20,6 +20,7 @@ from folioview_shared.encrypted.reference_history_v2 import (
     MAX_EXPANDED_HISTORY_BYTES,
     STORAGE_HISTORY_V2_FORMAT,
     decode_storage_history_v2,
+    encode_storage_history_v2,
 )
 
 from .account_writes import (
@@ -273,10 +274,22 @@ def stored_document(value: dict, *, path: str, project: str, database: str) -> d
         if other_size > MAX_STORED_DOCUMENT_BYTES:
             raise ContractError("payload_too_large")
         maximum = MAX_READ_BYTES if collection == "hub_vaults" else _MAX_EXPANDED_RUN_BYTES
-        data["registryHistory"] = encode_reference_history(
-            data["registryHistory"],
-            max_expanded_bytes=min(MAX_READ_BYTES, maximum - other_size + 2),
-        )
+        v1_budget = min(MAX_READ_BYTES, maximum - other_size + 2)
+        if (
+            collection == "hub_persistent_runs"
+            and len(canonical_json(data["registryHistory"])) > v1_budget
+        ):
+            data["registryHistory"] = encode_storage_history_v2(
+                data["registryHistory"],
+                max_expanded_bytes=min(
+                    MAX_EXPANDED_HISTORY_BYTES, _MAX_EXPANDED_V2_ROW_BYTES - other_size + 2
+                ),
+            )
+        else:
+            data["registryHistory"] = encode_reference_history(
+                data["registryHistory"],
+                max_expanded_bytes=v1_budget,
+            )
     else:
         data = strict_json_loads(canonical_json(value), max_bytes=MAX_STORED_DOCUMENT_BYTES)
     name = f"projects/{project}/databases/{database}/documents/{path}"

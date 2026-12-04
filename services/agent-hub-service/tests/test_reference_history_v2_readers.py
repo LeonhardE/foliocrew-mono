@@ -380,6 +380,18 @@ class ReferenceHistoryV2ReaderTests(unittest.TestCase):
             row, self.sqlite.transact(lambda unit: (unit.put(path, row), unit.get(path))[1])
         )
 
+        # Persistent run snapshots spill automatically to storage.v2 when >1 MiB expanded.
+        run_path = document_path("hub_persistent_runs", "v2-run-write")
+        large_run = {"ownerUid": UID, "registryHistory": self.history}
+        for store in self.stores:
+            with self.subTest(run_backend=type(store).__name__):
+                stored_run = stored_document(
+                    large_run, path=run_path, project="synthetic", database="hub"
+                )
+                self.assertEqual(stored_run["registryHistory"]["format"], self.compact["format"])
+                store.transact(lambda unit: unit.put(run_path, large_run))
+                self.assertEqual(large_run, store.transact(lambda unit: unit.get(run_path)))
+
 
 if __name__ == "__main__":
     unittest.main()

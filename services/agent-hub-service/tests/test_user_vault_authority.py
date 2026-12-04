@@ -29,11 +29,15 @@ from app.task_overview import TaskOverviewService
 from app.user_vault_authority import HUB_AUTHORITY_PATH, ScopedUserVaults, UserVaultAuthority
 from app.vaults import VaultService
 from folioview_shared.delegation import PRIVATE_AUTHORITY_DELEGATION_TYPE
-from folioview_shared.encrypted.constants import CONTRACT_VERSION
+from folioview_shared.encrypted.constants import CONTRACT_VERSION, MAX_READ_BYTES
 from folioview_shared.encrypted.crypto import signing_input_fingerprint
 from folioview_shared.encrypted.errors import ContractError
 from folioview_shared.encrypted.jsonutil import canonical_json, strict_json_loads
 from folioview_shared.encrypted.private_resources import PrivateRegistryCursor, source_index_digest
+from folioview_shared.encrypted.reference_history_v2 import (
+    TRANSPORT_HISTORY_FORMAT,
+    encode_transport_history,
+)
 
 
 class UserVaultAuthorityTests(unittest.TestCase):
@@ -409,3 +413,40 @@ class UserVaultAuthorityTests(unittest.TestCase):
         self.wire.assert_called_once()
         with self.assertRaisesRegex(ContractError, "source_unavailable"):
             TaskOverviewService(self.store, clock=lambda: 1000).overview(UID, self.f.vault, body)
+
+    def test_decodes_transport_v1_authority_history_above_1mib_expanded(self):
+        f = self.f
+        for index in range(18):
+            for suffix, role in (("sig", "agent_sig"), ("enc", "agent_enc")):
+                f.add_key(f"tv1_{index}_{suffix}", role, f"agent_tv1_{index}", f"conn_tv1_{index}")
+        known = {}
+        first = copy.deepcopy(self.authority["registryHistory"][0])
+        for entry in first["entries"]:
+            signed = entry["certificate"]
+            known.setdefault(signed["payload"], signed)
+        history = [first]
+        prev = f.verify(first, previous=f.registry)
+        for _ in range(28):
+            bundle = f.make_bundle(previous=prev, issued_at=950)
+            for entry in bundle["entries"]:
+                signed = entry["certificate"]
+                known.setdefault(signed["payload"], signed)
+                entry["certificate"] = copy.deepcopy(known[signed["payload"]])
+            prev = f.verify(bundle, previous=prev)
+            history.append(bundle)
+        self.assertGreater(len(canonical_json(history)), MAX_READ_BYTES)
+        compact = encode_transport_history(history)
+        self.authority["registryHistory"] = compact
+        self.authority["registry"] = PrivateRegistryCursor(prev, 2).head()
+
+        seen_headers = []
+
+        def transport_reply(request):
+            seen_headers.append(request.headers.get("x-folioview-history-encoding"))
+            return self.reply(request)
+
+        self.client.transport = httpx.MockTransport(transport_reply)
+        read = self.client.read(UID, f.vault, self.fence)
+        self.assertEqual(seen_headers, [TRANSPORT_HISTORY_FORMAT])
+        self.assertEqual(read.cursor.head(), self.authority["registry"])
+        self.assertEqual(read.authority["registryHistory"], history)

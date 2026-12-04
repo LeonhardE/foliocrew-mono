@@ -2,7 +2,7 @@
 
 import re
 
-from folioview_shared.encrypted.constants import CONTRACT_VERSION, MAX_READ_BYTES
+from folioview_shared.encrypted.constants import CONTRACT_VERSION
 from folioview_shared.encrypted.errors import ContractError
 from folioview_shared.encrypted.jsonutil import canonical_json, strict_json_loads
 from folioview_shared.encrypted.persistent_content import (
@@ -16,6 +16,7 @@ from folioview_shared.encrypted.persistent_content import (
     verify_persistent_carrier,
     verify_persistent_request,
 )
+from folioview_shared.encrypted.reference_history_v2 import snapshot_registry_history
 from folioview_shared.encrypted.schema import safe_https_url, validate_schema
 from folioview_shared.identity import owner_key
 
@@ -576,9 +577,7 @@ class PersistentExecutionService(PersistentPublicationService):
                 # upload. Preserve its complete immutable history within the
                 # bounded logical history budget; unit.put checks both expanded
                 # and physical reference rows before any transaction commits.
-                "registryHistory": strict_json_loads(
-                    canonical_json(v["registryHistory"]), max_bytes=MAX_READ_BYTES
-                ),
+                "registryHistory": snapshot_registry_history(v["registryHistory"]),
             }
             from .task_center import bind_prepared_run
 

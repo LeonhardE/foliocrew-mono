@@ -17,6 +17,7 @@ from app.persistent_result_routes import (
     owner_router,
 )
 from folioview_shared.encrypted.constants import CONTRACT_VERSION
+from folioview_shared.encrypted.reference_history_v2 import TRANSPORT_HISTORY_FORMAT
 
 OPERATION = "synthetic_persistent_http_result_01"
 
@@ -49,7 +50,7 @@ class PersistentResultRouteTests(unittest.TestCase):
     def install_history(self):
         self.app.dependency_overrides[get_result_history] = lambda: SimpleNamespace(
             owner_list=lambda *a, **k: self.calls.append((a, k)) or {"items": []},
-            owner_get=lambda *a: self.calls.append(a) or {"metadata": {}},
+            owner_get=lambda *a, **k: self.calls.append((a, k)) or {"metadata": {}},
             owner_state=lambda *a: self.calls.append(a) or {"read": True},
         )
 
@@ -116,4 +117,24 @@ class PersistentResultRouteTests(unittest.TestCase):
             ).status_code,
             400,
         )
+        self.assertEqual(self.calls, [])
+
+    def test_owner_result_get_supports_opt_in_transport_v1_header(self):
+        self.install_history()
+        url = self.owner + "/result_A"
+        self.assertEqual(self.client.get(url, headers=self.headers).status_code, 200)
+        self.assertEqual(self.calls[-1], (("synthetic_owner", "vault_A", "result_A"), {}))
+
+        compact = {**self.headers, "X-FolioView-History-Encoding": TRANSPORT_HISTORY_FORMAT}
+        self.assertEqual(self.client.get(url, headers=compact).status_code, 200)
+        self.assertEqual(
+            self.calls[-1],
+            (("synthetic_owner", "vault_A", "result_A"), {"compact_history": True}),
+        )
+
+        self.calls.clear()
+        bad = {**self.headers, "X-FolioView-History-Encoding": "unsupported.v1"}
+        response = self.client.get(url, headers=bad)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["error"]["code"], "malformed_request")
         self.assertEqual(self.calls, [])

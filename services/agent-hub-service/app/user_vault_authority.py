@@ -32,6 +32,10 @@ from folioview_shared.encrypted.private_resources import (
     source_index_digest,
     verify_private_registry_transition,
 )
+from folioview_shared.encrypted.reference_history_v2 import (
+    TRANSPORT_HISTORY_FORMAT,
+    decode_transport_history,
+)
 from folioview_shared.identity import owner_key
 
 from .catalogue import _JWT, remaining, workload_token
@@ -286,6 +290,7 @@ class UserVaultAuthority:
             "Authorization": f"Bearer {workload}",
             "X-FolioView-Delegation": delegation,
             "X-FolioView-Contract": CONTRACT_VERSION,
+            "X-FolioView-History-Encoding": TRANSPORT_HISTORY_FORMAT,
             "Content-Type": "application/json",
             "Cache-Control": "no-store",
             "Accept-Encoding": "identity",
@@ -347,6 +352,12 @@ class UserVaultAuthority:
                 return bytes(body)
 
     def _verify(self, value, lookup, fence, now, prefix_cache=None):
+        if (
+            type(value) is dict
+            and type(value.get("registryHistory")) is dict
+            and value["registryHistory"].get("format") == TRANSPORT_HISTORY_FORMAT
+        ):
+            value["registryHistory"] = decode_transport_history(value["registryHistory"])
         if (
             type(value) is not dict
             or value.keys() != _AUTHORITY_FIELDS
