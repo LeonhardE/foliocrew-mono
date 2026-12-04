@@ -22,6 +22,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 from app.api import require_owner
 from app.mcp_v4_oauth import McpV4OAuthService
+from app.mcp_v4_orchestration import McpV4Service, _workspace_resources
 from app.mcp_v4_routes import get_mcp_v4_oauth
 from app.mcp_v4_routes import owner_router as mcp_v4_owner_router
 from app.mcp_v4_routes import router as mcp_v4_router
@@ -29,7 +30,8 @@ from app.mcp_v4_server import install_mcp_v4, serialized_tool_catalog
 from app.persistent_agents import stored_identity
 from app.persistent_results import PersistentOwnerResultService
 from app.provider_connections import api_key_path
-from app.store import SQLiteHubStore, document_path
+from app.store import SQLiteHubStore, document_path, private_resource_writer_fence_path
+from app.user_vault_authority import CurrentUserVault
 from app.vaults import _current
 from folioview_shared.encrypted.agent_credentials import AGENT_CREDENTIAL_PROFILE
 from folioview_shared.encrypted.constants import CONTRACT_VERSION
@@ -42,6 +44,7 @@ from folioview_shared.encrypted.persistent_content import (
     open_persistent_content,
     seal_persistent_content,
 )
+from folioview_shared.encrypted.private_resources import PrivateRegistryCursor
 from folioview_shared.encrypted.provider_connections import (
     PROVIDER_CONNECTION_PROFILE,
     provider_review_digest,
@@ -192,6 +195,7 @@ class McpV4ServerTests(unittest.IsolatedAsyncioTestCase):
         *,
         orchestrate: bool = True,
         consent_refs: list | None = None,
+        before_complete=None,
     ) -> dict:
         with TestClient(self.mcp_app, base_url=PRIMARY, follow_redirects=False) as http:
             reg = http.post(
@@ -233,6 +237,8 @@ class McpV4ServerTests(unittest.IsolatedAsyncioTestCase):
             agent_id, sig_name, enc_name = self._add_v4_keys(
                 pending["connectionId"], client_id, name, orchestrate=orchestrate
             )
+            if before_complete is not None:
+                before_complete()
             self.fx.now += 1
             op_id = f"op_complete_{name}_{self.fx.now:08d}"
             setup_id = f"setup_intent_{name}_{self.fx.now:08d}"
@@ -883,3 +889,82 @@ class McpV4ServerTests(unittest.IsolatedAsyncioTestCase):
                 row[1] for row in conn.execute("SELECT path, body FROM hub_documents")
             )
         self.assertNotIn(k_b64, dumped)
+
+    def test_workspace_resources_and_transferred_user_authority_context(self):
+        retired_ref = {
+            "kind": "holdings",
+            "sourceService": "portfolio",
+            "resourceId": "holdings_retired",
+            "incarnation": "inc_retired",
+        }
+        self.assertEqual(
+            _workspace_resources(
+                {
+                    "sources": [
+                        {"resourceRef": self.holdings_ref, "sourceEpoch": 3},
+                        {
+                            "state": "active",
+                            "binding": {"ref": self.watchlist_ref, "sourceEpoch": 2},
+                        },
+                        {"state": "erased", "binding": {"ref": retired_ref, "sourceEpoch": 1}},
+                    ]
+                }
+            ),
+            [
+                {"ref": self.holdings_ref, "kind": "holdings", "sourceEpoch": 3},
+                {"ref": self.watchlist_ref, "kind": "watchlist", "sourceEpoch": 2},
+            ],
+        )
+
+        marker = {
+            "ownerSubject": self.f.owner,
+            "vaultId": self.f.vault,
+            "state": "transferred",
+            "writerEpoch": 2,
+            "transitionFingerprint": "d" * 64,
+        }
+
+        def activate_transferred_authority():
+            vault_row, registry = self.store.transact(
+                lambda u: _current(u, self.f.owner, self.fx.now, self.f.vault)
+            )
+            self.store.transact(
+                lambda u: u.put(private_resource_writer_fence_path(self.f.owner), marker)
+            )
+            transferred_authority = {
+                **vault_row,
+                "sources": [
+                    {"state": "active", "binding": {"ref": self.holdings_ref, "sourceEpoch": 4}},
+                    {"state": "erased", "binding": {"ref": retired_ref, "sourceEpoch": 1}},
+                ],
+            }
+            proof = CurrentUserVault(
+                transferred_authority,
+                PrivateRegistryCursor(registry, 2),
+                marker,
+                self.fx.now + 60,
+            )
+
+            class TransferredUserVaults:
+                owner = self.f.owner
+
+                def read(vault_self, uid, vault, **kwargs):
+                    return proof
+
+            self.oauth.user_vaults = TransferredUserVaults()
+
+        claude = self.connect_provider(
+            "https://claude.ai/api/mcp/auth_callback",
+            "claude_transferred",
+            orchestrate=True,
+            consent_refs=[self.watchlist_ref],
+            before_complete=activate_transferred_authority,
+        )
+        svc = McpV4Service(self.oauth, catalogue_factory=lambda: self.catalogue)
+        ctx = svc.get_workspace_context(claude["access_token"])
+        self.assertEqual(ctx["vaultId"], self.f.vault)
+        self.assertEqual(ctx["callingProvider"], "claude")
+        self.assertEqual(
+            ctx["resources"],
+            [{"ref": self.holdings_ref, "kind": "holdings", "sourceEpoch": 4}],
+        )
