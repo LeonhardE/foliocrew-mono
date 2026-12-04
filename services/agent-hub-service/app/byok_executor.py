@@ -79,6 +79,7 @@ from .task_center import (
     center_reference,
     definition_row,
     matching_scheduled_occurrence,
+    observe_center_result,
     preparation_path,
     scheduled_base_id,
     trigger_path,
@@ -484,9 +485,9 @@ class ByokExecutor:
 
     def now(self) -> int:
         value = self.clock()
-        if type(value) is not int or value < 0:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
             raise StoreUnavailable
-        return value
+        return int(value)
 
     def _vault_and_task(self, unit, uid: str, vault: str, task_id: str, user_scope, *, write: bool):
         owner = owner_key(uid)
@@ -807,27 +808,40 @@ class ByokExecutor:
         task_id: str,
         trigger_id: str,
         *,
+        kind: str = "scheduled",
         execution_route: str | None = None,
         model_id: str | None = None,
         locale: str | None = None,
         task_plaintext_override: dict | None = None,
     ) -> dict:
-        """Scheduled BYOK / Vertex trial execution using KMS-unsealed keys."""
+        """Scheduled / triggered BYOK & Vertex trial execution using KMS-unsealed keys."""
         identifier(vault)
         identifier(task_id)
         validate_schema("OperationIdentifier", trigger_id)
-        if not scheduled_base_id(trigger_id):
+        if kind not in {"scheduled", "manual"}:
+            raise ContractError("malformed_request")
+        if kind == "scheduled" and not scheduled_base_id(trigger_id):
             raise ContractError("malformed_request")
         if type(provider) is not str or provider not in PROVIDERS:
             raise ContractError("malformed_request")
 
-        def load_inputs(unit):
-            now = self.now()
-            vault_row, registry = _current(unit, owner, now, vault)
+        def lookup_uid(unit):
             owner_idx = unit.get(document_path("hub_oauth_owners", owner))
             if owner_idx is None or type(owner_idx.get("ownerUid")) is not str:
                 raise ContractError("not_found")
-            uid = owner_idx["ownerUid"]
+            return owner_idx["ownerUid"]
+
+        owner_uid = self.store.transact(lookup_uid)
+        initial_user_scope = self.user_vaults.read(owner_uid, vault)
+
+        def load_inputs(unit):
+            now = self.now()
+            if initial_user_scope is None:
+                vault_row, registry = _current(unit, owner, now, vault)
+            else:
+                initial_user_scope.require_current(unit, now)
+                vault_row = initial_user_scope.authority
+                registry = initial_user_scope.cursor.registry
             require_visible(unit, owner, vault, task_id)
             def_row = definition_row(unit, owner, vault, task_id)
             slot_row = stored_slot(unit, owner, vault, provider)
@@ -835,7 +849,7 @@ class ByokExecutor:
                 raise ContractError("key_authorization_required")
             defn = def_row["definition"]
             slot = slot_row["slot"]
-            if defn["status"] != "active" or defn["schedule"] is None:
+            if defn["status"] != "active" or (kind == "scheduled" and defn["schedule"] is None):
                 raise ContractError("version_conflict")
             aid = assignment_id(owner, vault, task_id, slot["slotId"])
             arow = assigned_row(unit, owner, vault, task_id, aid)
@@ -887,8 +901,8 @@ class ByokExecutor:
             ):
                 raise ContractError("key_authorization_required")
 
-            # Check existing scheduled preparation / run idempotency
-            trigger = assignment_trigger_id(assignment, trigger_id, kind="scheduled")
+            # Check existing preparation / run idempotency
+            trigger = assignment_trigger_id(assignment, trigger_id, kind=kind)
             run_id = persistent_run_id(
                 owner_subject=owner, vault_id=vault, task_id=task_id, trigger_id=trigger
             )
@@ -897,9 +911,35 @@ class ByokExecutor:
                 row = stored_result(unit, owner, vault, existing_run["resultId"])
                 return ("replay", row["receipt"], None)
 
-            scheduled_occ = matching_scheduled_occurrence(defn, trigger_id, now=now)
-            if scheduled_occ is None:
-                raise ContractError("version_conflict")
+            scheduled_occ = None
+            manual_control = None
+            if kind == "scheduled":
+                scheduled_occ = matching_scheduled_occurrence(defn, trigger_id, now=now)
+                if scheduled_occ is None:
+                    raise ContractError("version_conflict")
+            else:
+                from .manual_intents import _intent, _verified
+
+                intent_row = _intent(unit, owner, vault, task_id, trigger_id)
+                state = intent_row["progress"].get(aid)
+                if (
+                    intent_row["cancelled"]
+                    or state is None
+                    or state["stage"] != "waiting"
+                    or intent_row["bindings"].get(aid) != center_reference(defn, assignment)
+                ):
+                    raise ContractError("version_conflict")
+                manual_control = _verified(
+                    unit,
+                    owner,
+                    vault,
+                    task_id,
+                    intent_row,
+                    defn,
+                    now,
+                    vault_row=vault_row,
+                    registry=registry,
+                )
 
             head = _head(unit, owner, vault, task_id, _index(unit, owner, vault))
             agent_task_row = unit.get(
@@ -913,7 +953,7 @@ class ByokExecutor:
             return (
                 "ready",
                 {
-                    "uid": uid,
+                    "uid": owner_uid,
                     "now": now,
                     "vault_row": vault_row,
                     "registry": registry,
@@ -929,6 +969,7 @@ class ByokExecutor:
                     "route": route,
                     "model_id": resolved_model,
                     "scheduled_occ": scheduled_occ,
+                    "manual_control": manual_control,
                     "trigger": trigger,
                     "run_id": run_id,
                 },
@@ -944,8 +985,18 @@ class ByokExecutor:
         wrapping_buf = None
         dec_inputs = []
         task_plain = task_plaintext_override
-        catalogue = self._catalogue_factory() if self._catalogue_factory else None
-        sources = source_versions(catalogue, ctx["uid"]) if (catalogue and ctx["bindings"]) else {}
+        if self._catalogue_factory is not None:
+            catalogue = self._catalogue_factory()
+        else:
+            from .catalogue import CatalogueService, get_sources
+            from .vaults import VaultService
+
+            catalogue = CatalogueService(
+                VaultService(self.store, clock=self.clock),
+                get_sources(),
+                user_vaults=self.user_vaults,
+            )
+        sources = source_versions(catalogue, ctx["uid"]) if ctx["bindings"] else {}
 
         try:
             sk_row = ctx["sk_row"]
@@ -975,29 +1026,21 @@ class ByokExecutor:
             wrapping_buf = None
 
             enc_jwk = unsealed_keys["agentEncryptionPrivateJwk"]
-            exec_service = (
-                PersistentExecutionService(
-                    self.store,
-                    catalogue,
-                    audience="https://agent-hub.internal",
-                    client_ids=[ctx["assignment"]["credential"]["clientId"]],
-                    managed_only=True,
-                    clock=self.clock,
-                    user_vaults=self.user_vaults,
-                )
-                if catalogue is not None
-                else None
+            exec_service = PersistentExecutionService(
+                self.store,
+                catalogue,
+                audience="https://agent-hub.internal",
+                client_ids=[ctx["assignment"]["credential"]["clientId"]],
+                managed_only=True,
+                clock=self.clock,
+                user_vaults=self.user_vaults,
             )
 
             def decrypt_scope(unit):
                 nonlocal task_plain
                 cid = ctx["assignment"]["credential"]["connectionId"]
                 identity = ctx["identity_row"]["identity"]
-                if (
-                    task_plain is None
-                    and ctx["agent_task_row"] is None
-                    and exec_service is not None
-                ):
+                if task_plain is None and ctx["agent_task_row"] is None:
                     authority = stored_authority(unit, owner, vault, task_id, cid)
                     if authority is None:
                         raise ContractError("version_conflict")
@@ -1014,10 +1057,25 @@ class ByokExecutor:
                     task_plain = open_persistent_content(carrier["jwe"], enc_jwk, context=task_ctx)[
                         "payload"
                     ]
+                elif (
+                    task_plain is None
+                    and isinstance(ctx["agent_task_row"], dict)
+                    and "carrier" in ctx["agent_task_row"]
+                ):
+                    from .mcp_v4_orchestration import _open_orchestrated_task_carrier
+
+                    task_plain = _open_orchestrated_task_carrier(
+                        ctx["agent_task_row"],
+                        registry=ctx["registry"],
+                        encryption_kid=identity["agentEncryptionKeyId"],
+                        encryption_jwk=enc_jwk,
+                        now=ctx["now"],
+                    )
                 if task_plain is None:
+                    stub = ctx["agent_task_row"] if isinstance(ctx["agent_task_row"], dict) else {}
                     task_plain = {
-                        "name": f"Scheduled Task {task_id}",
-                        "goal": "Run scheduled task.",
+                        "name": stub.get("name") or f"Scheduled Task {task_id}",
+                        "goal": stub.get("instructions") or "Run scheduled task.",
                     }
 
                 frozen_inputs = []
@@ -1033,7 +1091,7 @@ class ByokExecutor:
                             hashlib.sha256(canonical_json(b["ref"])).hexdigest(),
                         )
                     )
-                    if pub_head is None or current is None or exec_service is None:
+                    if pub_head is None or current is None:
                         raise ContractError("source_unavailable")
                     src_carrier, src_ctx = exec_service.publication(
                         unit,
@@ -1045,6 +1103,7 @@ class ByokExecutor:
                         ctx["vault_row"]["rootJwk"],
                         pub_head["publicationId"],
                         sources=sources,
+                        user_scope=initial_user_scope,
                     )
                     src_plain = open_persistent_content(
                         src_carrier["jwe"], enc_jwk, context=src_ctx
@@ -1114,9 +1173,19 @@ class ByokExecutor:
             slot = ctx["slot"]
             cid = a["credential"]["connectionId"]
 
+            # Refresh transferred authority after the slow external LLM call.
+            commit_user_scope = (
+                self.user_vaults.read(ctx["uid"], vault) if initial_user_scope is not None else None
+            )
+
             def commit_scheduled(unit):
                 now = self.now()
-                vault_row, registry = _current(unit, owner, now, vault)
+                if commit_user_scope is None:
+                    vault_row, registry = _current(unit, owner, now, vault)
+                else:
+                    commit_user_scope.require_current(unit, now)
+                    vault_row = commit_user_scope.authority
+                    registry = commit_user_scope.cursor.registry
                 run_id = ctx["run_id"]
                 existing_run = unit.get(run_path(owner, vault, run_id))
                 if existing_run is not None and existing_run.get("resultId"):
@@ -1162,12 +1231,16 @@ class ByokExecutor:
                             "inputs": frozen_inputs,
                         }
                     )
-                    scheduled_source = TrustedScheduleSource(
-                        event_id=op_id,
-                        fingerprint=ctx["scheduled_occ"]["sourceFingerprint"],
-                        assignment_id=a["assignmentId"],
-                        assignment_version=a["assignmentVersion"],
-                        base_trigger_id=trigger_id,
+                    scheduled_source = (
+                        TrustedScheduleSource(
+                            event_id=op_id,
+                            fingerprint=ctx["scheduled_occ"]["sourceFingerprint"],
+                            assignment_id=a["assignmentId"],
+                            assignment_version=a["assignmentVersion"],
+                            base_trigger_id=trigger_id,
+                        )
+                        if kind == "scheduled"
+                        else None
                     )
                     binding = bind_task_run(
                         defn,
@@ -1175,7 +1248,8 @@ class ByokExecutor:
                         slot,
                         manifest,
                         base_trigger_id=trigger_id,
-                        kind="scheduled",
+                        kind=kind,
+                        manual_intent=ctx["manual_control"],
                         scheduled_source=scheduled_source,
                         execution_route=route,
                         model_id=used_model,
@@ -1274,7 +1348,7 @@ class ByokExecutor:
                         "archived": False,
                     }
                     p_path = preparation_path(
-                        owner, vault, task_id, a["assignmentId"], trigger_id, kind="scheduled"
+                        owner, vault, task_id, a["assignmentId"], trigger_id, kind=kind
                     )
                     unit.put(
                         p_path,
@@ -1286,6 +1360,7 @@ class ByokExecutor:
                                     "operationId": op_id,
                                     "binding": center_reference(defn, a),
                                     "taskPublicationFingerprint": auth_fp,
+                                    **({"manualIntentId": trigger_id} if kind == "manual" else {}),
                                 }
                             ),
                             "triggerId": ctx["trigger"],
@@ -1293,8 +1368,12 @@ class ByokExecutor:
                             "runId": run_id,
                             "resultId": res_id,
                             "stage": "result_received",
-                            "kind": "scheduled",
-                            "scheduledOccurrence": ctx["scheduled_occ"],
+                            "kind": kind,
+                            **(
+                                {"scheduledOccurrence": ctx["scheduled_occ"]}
+                                if ctx["scheduled_occ"]
+                                else {}
+                            ),
                         },
                     )
                     unit.put(
@@ -1302,7 +1381,7 @@ class ByokExecutor:
                         {
                             "assignmentId": a["assignmentId"],
                             "baseTriggerId": trigger_id,
-                            "kind": "scheduled",
+                            "kind": kind,
                         },
                     )
                     unit.put(
@@ -1328,8 +1407,10 @@ class ByokExecutor:
                         client_ids=[a["credential"]["clientId"]],
                         managed_only=True,
                         clock=self.clock,
+                        user_vaults=self.user_vaults,
                     )._append(unit, owner, vault, res_id)
                     append_task_result(unit, owner, vault, task_id, res_id)
+                    observe_center_result(unit, binding, res_id)
                     unit.put(
                         result_path(owner, vault, res_id),
                         {
@@ -1347,7 +1428,7 @@ class ByokExecutor:
                     observe_execution(unit, manifest, result_id=res_id, received_at=now)
                     return {**receipt, "executionRoute": route, "modelId": used_model}
 
-                # Prompt-only 0-resource scheduled task: seal cleanly to Owner keys
+                # Prompt-only 0-resource task: seal cleanly to Owner keys
                 res_id = "bresult_" + _digest([owner, vault, task_id, op_id])
                 aad_context = {
                     "contractVersion": CONTRACT_VERSION,
@@ -1362,7 +1443,7 @@ class ByokExecutor:
                     "executionRoute": route,
                     "modelId": used_model,
                     "language": language,
-                    "triggerKind": "scheduled",
+                    "triggerKind": kind,
                     "stableOperationId": op_id,
                     "receivedAt": now,
                     "recipients": sorted(recipient_pub_keys),
@@ -1381,7 +1462,7 @@ class ByokExecutor:
                     "executionRoute": route,
                     "modelId": used_model,
                     "language": language,
-                    "triggerKind": "scheduled",
+                    "triggerKind": kind,
                     "stableOperationId": op_id,
                     "receivedAt": now,
                 }
@@ -1393,7 +1474,7 @@ class ByokExecutor:
                     "provider": provider,
                     "executionRoute": route,
                     "modelId": used_model,
-                    "triggerKind": "scheduled",
+                    "triggerKind": kind,
                     "receivedAt": now,
                     "stateVersion": 0,
                     "read": False,
@@ -1417,6 +1498,27 @@ class ByokExecutor:
                     byok_result_content_path(owner, vault, res_id),
                     {"ownerSubject": owner, "jwe": jwe_envelope},
                 )
+                if kind == "manual":
+                    from .manual_intents import _intent, intent_path
+
+                    intent_row = _intent(unit, owner, vault, task_id, trigger_id)
+                    aid = a["assignmentId"]
+                    st = intent_row["progress"][aid]
+                    unit.put(
+                        intent_path(owner, vault, task_id, trigger_id),
+                        {
+                            **intent_row,
+                            "progress": {
+                                **intent_row["progress"],
+                                aid: {
+                                    **st,
+                                    "claimedAt": st["claimedAt"] or now,
+                                    "stage": "result_received",
+                                    "resultId": res_id,
+                                },
+                            },
+                        },
+                    )
                 return receipt
 
             try:

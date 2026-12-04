@@ -2018,9 +2018,27 @@ class McpV4Service:
                         **({"modelId": model_id} if model_id else {}),
                     }
                 )
-                auto_wake = route in {"api_key", "platform_trial"} or bool(
-                    wh_row and wh_row.get("configured") and wh_row.get("status") == "active"
-                )
+                auto_wake = False
+                if route == "api_key":
+                    auto_wake = True
+                elif route == "platform_trial":
+                    from . import gemini_trial_executor
+
+                    sk_row = unit.get(sealed_keys_path(owner, vault, prov))
+                    cred_fp = a["credential"]["credentialFingerprint"]
+                    has_sealed = bool(
+                        sk_row
+                        and sk_row.get("serverSealedAgentKeys")
+                        and sk_row.get("kmsWrappedServerKey")
+                        and sk_row.get("credentialFingerprint") == cred_fp
+                    )
+                    auto_wake = bool(
+                        has_sealed and prov == "gemini" and gemini_trial_executor.trial_enabled()
+                    )
+                else:
+                    auto_wake = bool(
+                        wh_row and wh_row.get("configured") and wh_row.get("status") == "active"
+                    )
                 if not auto_wake and prov == "chatgpt" and work_events.configured():
                     work_route = unit.get(
                         work_events.route_path(owner, vault, a["credential"]["connectionId"])
@@ -2129,6 +2147,7 @@ class McpV4Service:
                 receipt,
                 route_overrides=route_overrides,
                 model_overrides=model_overrides,
+                allow_platform_trial=True,
             )
             unit.put(intent_path(owner, vault, task_id, request_id), stored)
             unit.put(queue_path(owner, vault, task_id), {"ids": [*active_requests, request_id]})
@@ -2145,5 +2164,11 @@ class McpV4Service:
 
         result = self.store.transact(write)
         for job in result.pop("_stagedWakePaths", ()):
-            provider_dispatch.dispatch(self.store, job, clock=self.clock)
+            provider_dispatch.dispatch(
+                self.store,
+                job,
+                clock=self.clock,
+                catalogue_factory=self._catalogue,
+                user_vaults=self.user_vaults,
+            )
         return result
