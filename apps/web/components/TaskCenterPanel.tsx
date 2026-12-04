@@ -130,6 +130,7 @@ export function TaskCenterView({
   navigating = false,
   active = true,
   onEditingChange,
+  onRunAgentsChange,
   onRunViewChange,
 }: {
   workspace: HoldingsWorkspace;
@@ -157,6 +158,7 @@ export function TaskCenterView({
   navigating?: boolean;
   active?: boolean;
   onEditingChange?: (editing: boolean) => void;
+  onRunAgentsChange?: (needed: boolean) => void;
   onRunViewChange?: (view: TaskRunView) => void;
 }) {
   const t = useTranslations("taskCenter"),
@@ -363,6 +365,13 @@ export function TaskCenterView({
     onEditingChange?.(mode === "edit");
     return () => onEditingChange?.(false);
   }, [mode, onEditingChange]);
+  useEffect(() => {
+    onRunAgentsChange?.(choosingRun || localBusy || approvingConsent);
+    return () => onRunAgentsChange?.(false);
+  }, [choosingRun, localBusy, approvingConsent, onRunAgentsChange]);
+  const runConnectionsPending = Boolean(
+    persistent && persistent.loaded === false && !persistent.loadError,
+  );
   const available = ["muse", "chatgpt", "claude", "gemini"].flatMap((provider) => {
     const rows =
       persistent?.views.filter(
@@ -918,6 +927,9 @@ export function TaskCenterView({
             inputs,
             locale,
           });
+          if (r === "platform_trial") {
+            await persistent?.refreshGeminiTrialQuota?.();
+          }
           setByokRunNotice({ provider: assignment.provider, done: true });
         }
       }
@@ -2345,21 +2357,23 @@ export function TaskCenterView({
                             else {
                               const nextRunRoutes: Record<string, ExecutionRoute> = {};
                               const nextRunModels: Record<string, string> = {};
-                              for (const row of directRun) {
-                                const a = row.assignment;
-                                const g = groupByProvider[a.provider];
-                                const r = g
-                                  ? defaultExecutionRoute(
-                                      g,
-                                      persistent?.geminiTrial,
-                                      a.executionRoute,
-                                    )
-                                  : ((a.executionRoute as ExecutionRoute) ?? "mcp");
-                                nextRunRoutes[a.assignmentId] = r;
-                                const m = g
-                                  ? resolveDefaultModelId(g, r, a.modelId)
-                                  : (a.modelId ?? null);
-                                if (m) nextRunModels[a.assignmentId] = m;
+                              if (!runConnectionsPending) {
+                                for (const row of directRun) {
+                                  const a = row.assignment;
+                                  const g = groupByProvider[a.provider];
+                                  const r = g
+                                    ? defaultExecutionRoute(
+                                        g,
+                                        persistent?.geminiTrial,
+                                        a.executionRoute,
+                                      )
+                                    : ((a.executionRoute as ExecutionRoute) ?? "mcp");
+                                  nextRunRoutes[a.assignmentId] = r;
+                                  const m = g
+                                    ? resolveDefaultModelId(g, r, a.modelId)
+                                    : (a.modelId ?? null);
+                                  if (m) nextRunModels[a.assignmentId] = m;
+                                }
                               }
                               setRunRoutes(nextRunRoutes);
                               setRunModels(nextRunModels);
@@ -2399,132 +2413,139 @@ export function TaskCenterView({
       >
         <div className={styles.form}>
           <p className={styles.hint}>{t("workRunHint")}</p>
-          <fieldset>
-            <legend>{t("executors")}</legend>
-            {directRun.map((a) => {
-              const aid = a.assignment.assignmentId;
-              const provider = a.assignment.provider;
-              const g = groupByProvider[provider];
-              const checked = runAgents.includes(aid);
-              const routes = g
-                ? resolveAvailableRoutes(g, persistent?.geminiTrial)
-                : (["mcp"] as ExecutionRoute[]);
-              const r = resolvedRunRoute(a.assignment);
-              const m = resolvedRunModel(a.assignment, r);
-              const models = g?.availableModels?.length
-                ? g.availableModels
-                : (g?.apiKey?.availableModels ?? []);
-              const quotaBlocked = isGeminiTrialBlocked(provider, r, g, persistent?.geminiTrial);
-              return (
-                <div className={styles.executorItem} key={aid}>
-                  <label className={styles.check}>
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={(e) =>
-                        setRunAgents((v) =>
-                          e.target.checked ? [...v, aid] : v.filter((id) => id !== aid),
-                        )
-                      }
-                    />
-                    {providerName(provider)}
-                  </label>
-                  {checked &&
-                    (routes.length > 1 ||
-                      r !== "mcp" ||
-                      g?.tracks.apiKey ||
-                      g?.tracks.platformTrial ||
-                      provider === "gemini") && (
-                      <div className={styles.executorConfig}>
-                        <label>
-                          {t("executionRouteFor", { provider: providerName(provider) })}
-                          <select
-                            aria-label={t("executionRouteFor", {
-                              provider: providerName(provider),
-                            })}
-                            value={r}
-                            onChange={(e) => {
-                              const nextRoute = e.target.value as ExecutionRoute;
-                              setRunRoutes((prev) => ({ ...prev, [aid]: nextRoute }));
-                              if (nextRoute === "api_key" && g) {
-                                const defModel = resolveDefaultModelId(g, nextRoute);
-                                if (defModel) {
-                                  setRunModels((prev) => ({ ...prev, [aid]: defModel }));
-                                }
-                              }
-                            }}
-                          >
-                            {routes.map((opt) => (
-                              <option key={opt} value={opt}>
-                                {opt === "platform_trial"
-                                  ? t("routes.platform_trial", {
-                                      remaining: effectiveGeminiTrialRemaining(
-                                        persistent?.geminiTrial,
-                                      ),
-                                    })
-                                  : t(`routes.${opt}`)}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                        {r === "api_key" && (
-                          <>
-                            {models.length > 0 && (
-                              <label>
-                                {t("modelSelectFor", { provider: providerName(provider) })}
-                                <select
-                                  aria-label={t("modelSelectFor", {
-                                    provider: providerName(provider),
-                                  })}
-                                  value={m ?? ""}
-                                  onChange={(e) =>
-                                    setRunModels((prev) => ({ ...prev, [aid]: e.target.value }))
+          {runConnectionsPending ? (
+            <LoadingIndicator busy hasContent={false} label={t("loading")} />
+          ) : (
+            <fieldset>
+              <legend>{t("executors")}</legend>
+              {directRun.map((a) => {
+                const aid = a.assignment.assignmentId;
+                const provider = a.assignment.provider;
+                const g = groupByProvider[provider];
+                const checked = runAgents.includes(aid);
+                const routes = g
+                  ? resolveAvailableRoutes(g, persistent?.geminiTrial)
+                  : (["mcp"] as ExecutionRoute[]);
+                const r = resolvedRunRoute(a.assignment);
+                const m = resolvedRunModel(a.assignment, r);
+                const models = g?.availableModels?.length
+                  ? g.availableModels
+                  : (g?.apiKey?.availableModels ?? []);
+                const quotaBlocked = isGeminiTrialBlocked(provider, r, g, persistent?.geminiTrial);
+                return (
+                  <div className={styles.executorItem} key={aid}>
+                    <label className={styles.check}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) =>
+                          setRunAgents((v) =>
+                            e.target.checked ? [...v, aid] : v.filter((id) => id !== aid),
+                          )
+                        }
+                      />
+                      {providerName(provider)}
+                    </label>
+                    {checked &&
+                      (routes.length > 1 ||
+                        (routes.length > 0 && r !== "mcp") ||
+                        g?.tracks.apiKey ||
+                        g?.tracks.platformTrial ||
+                        (provider === "gemini" && routes.length > 0)) && (
+                        <div className={styles.executorConfig}>
+                          {routes.length > 0 && (
+                            <label>
+                              {t("executionRouteFor", { provider: providerName(provider) })}
+                              <select
+                                aria-label={t("executionRouteFor", {
+                                  provider: providerName(provider),
+                                })}
+                                value={r}
+                                onChange={(e) => {
+                                  const nextRoute = e.target.value as ExecutionRoute;
+                                  setRunRoutes((prev) => ({ ...prev, [aid]: nextRoute }));
+                                  if (nextRoute === "api_key" && g) {
+                                    const defModel = resolveDefaultModelId(g, nextRoute);
+                                    if (defModel) {
+                                      setRunModels((prev) => ({ ...prev, [aid]: defModel }));
+                                    }
                                   }
-                                >
-                                  {models.map((item) => (
-                                    <option
-                                      key={item.modelId}
-                                      value={item.modelId}
-                                      disabled={item.status === "paid_tier_required"}
-                                    >
-                                      {item.displayName}
-                                      {item.status === "paid_tier_required"
-                                        ? ` (${t("paidTierRequired")})`
-                                        : ""}
-                                    </option>
-                                  ))}
-                                </select>
-                              </label>
-                            )}
-                            <small className={styles.hint}>{t("byokBillingReminder")}</small>
-                          </>
-                        )}
-                        {quotaBlocked && (
-                          <p role="alert" className={styles.hint}>
-                            {t("geminiTrialExhaustedBlock")}{" "}
-                            <a
-                              href="/agents"
-                              onClick={(e) => {
-                                if (onNavigate) {
-                                  e.preventDefault();
-                                  onNavigate("agents");
-                                }
-                              }}
-                            >
-                              {t("goToAgents")}
-                            </a>
-                          </p>
-                        )}
-                      </div>
-                    )}
-                </div>
-              );
-            })}
-          </fieldset>
+                                }}
+                              >
+                                {routes.map((opt) => (
+                                  <option key={opt} value={opt}>
+                                    {opt === "platform_trial"
+                                      ? t("routes.platform_trial", {
+                                          remaining: effectiveGeminiTrialRemaining(
+                                            persistent?.geminiTrial,
+                                          ),
+                                        })
+                                      : t(`routes.${opt}`)}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          )}
+                          {r === "api_key" && (
+                            <>
+                              {models.length > 0 && (
+                                <label>
+                                  {t("modelSelectFor", { provider: providerName(provider) })}
+                                  <select
+                                    aria-label={t("modelSelectFor", {
+                                      provider: providerName(provider),
+                                    })}
+                                    value={m ?? ""}
+                                    onChange={(e) =>
+                                      setRunModels((prev) => ({ ...prev, [aid]: e.target.value }))
+                                    }
+                                  >
+                                    {models.map((item) => (
+                                      <option
+                                        key={item.modelId}
+                                        value={item.modelId}
+                                        disabled={item.status === "paid_tier_required"}
+                                      >
+                                        {item.displayName}
+                                        {item.status === "paid_tier_required"
+                                          ? ` (${t("paidTierRequired")})`
+                                          : ""}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+                              )}
+                              <small className={styles.hint}>{t("byokBillingReminder")}</small>
+                            </>
+                          )}
+                          {quotaBlocked && (
+                            <p role="alert" className={styles.hint}>
+                              {t("geminiTrialExhaustedBlock")}{" "}
+                              <a
+                                href="/agents"
+                                onClick={(e) => {
+                                  if (onNavigate) {
+                                    e.preventDefault();
+                                    onNavigate("agents");
+                                  }
+                                }}
+                              >
+                                {t("goToAgents")}
+                              </a>
+                            </p>
+                          )}
+                        </div>
+                      )}
+                  </div>
+                );
+              })}
+            </fieldset>
+          )}
           <button
             className={styles.primary}
             disabled={
               busy ||
+              runConnectionsPending ||
               !canStartRun ||
               !chosenAgentsCurrent ||
               directRun.some(

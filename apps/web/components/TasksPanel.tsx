@@ -916,6 +916,7 @@ export default function TasksPanel({
   onNavigate?: (view: "agents" | "inbox") => void;
 }) {
   const [editing, setEditing] = useState(false);
+  const [runningAgents, setRunningAgents] = useState(false);
   const [resultsVisible, setResultsVisible] = useState(false);
   const [linkedTask, setLinkedTask] = useState(readLinkedTask);
   const model = useTasks(workspace, {
@@ -926,13 +927,13 @@ export default function TasksPanel({
     readDetail: readTaskDetail,
     catalogueRequested: editing || Boolean(request && request.owner === workspace.owner),
   });
-  // Only the editor needs eligible connection and credential discovery.
+  // Only the editor and active Run Now execution flows need eligible connection and credential discovery.
   const needsAgents =
     active &&
     model.unlocked &&
     workspace.owner === model.owner &&
     workspace.phase === "unlocked" &&
-    Boolean(editing || model.dirty || (model.form && !model.selected));
+    Boolean(editing || runningAgents || model.dirty || (model.form && !model.selected));
   useEffect(() => {
     onAgentConnectionsNeeded?.(needsAgents);
   }, [needsAgents, onAgentConnectionsNeeded]);
@@ -1005,6 +1006,7 @@ export default function TasksPanel({
         <TaskCenterView
           active={active}
           onEditingChange={setEditing}
+          onRunAgentsChange={setRunningAgents}
           onRunViewChange={center.setRunView}
           workspace={workspace}
           model={model}
