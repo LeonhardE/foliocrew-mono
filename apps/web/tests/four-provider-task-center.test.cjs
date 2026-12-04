@@ -896,7 +896,7 @@ test("Worker Owner seals & opens local ChatGPT Free report import carrier with r
   const repo = path.resolve(__dirname, "../../..");
   const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "folioview-local-import-"));
   try {
-    for (const name of ["encrypted-types", "encrypted-persistent"]) {
+    for (const name of ["encrypted-types", "reference-history", "encrypted-persistent"]) {
       const filename = path.join(repo, "apps/web/lib", name + ".ts");
       let { code } = transformSync(fs.readFileSync(filename, "utf8"), {
         filename,
@@ -905,6 +905,7 @@ test("Worker Owner seals & opens local ChatGPT Free report import carrier with r
       });
       code = code
         .replace(/from "\.\/encrypted-types"/g, 'from "./encrypted-types.mjs"')
+        .replace(/from "\.\/reference-history"/g, 'from "./reference-history.mjs"')
         .replace(
           '"../../../packages/encrypted-workspace/dist/core.mjs"',
           JSON.stringify(
@@ -1202,7 +1203,7 @@ test("PersistentOwner.taskCenterState verifies executionRoute and modelId and re
   const repo = path.resolve(__dirname, "../../..");
   const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "folioview-center-verify-"));
   try {
-    for (const name of ["encrypted-types", "encrypted-persistent"]) {
+    for (const name of ["encrypted-types", "reference-history", "encrypted-persistent"]) {
       const filename = path.join(repo, "apps/web/lib", name + ".ts");
       let { code } = transformSync(fs.readFileSync(filename, "utf8"), {
         filename,
@@ -1211,6 +1212,7 @@ test("PersistentOwner.taskCenterState verifies executionRoute and modelId and re
       });
       code = code
         .replace(/from "\.\/encrypted-types"/g, 'from "./encrypted-types.mjs"')
+        .replace(/from "\.\/reference-history"/g, 'from "./reference-history.mjs"')
         .replace(
           '"../../../packages/encrypted-workspace/dist/core.mjs"',
           JSON.stringify(
@@ -1571,4 +1573,226 @@ test("Run Now dialog demands Agent connections on /tasks, waits while loading, t
   assert.equal(byokCalls[0].modelId, undefined);
   assert.deepEqual(byokCalls[0].inputs, [{ symbol: "NVDA" }]);
   assert.equal(quotaRefreshes, 1);
+});
+
+test("PersistentOwner MCP v4 and direct slot enrollment issue task_orchestrate on agent_sig and verifyRegistry accepts it", async () => {
+  const repo = path.resolve(__dirname, "../../..");
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "folioview-v4-orchestrate-"));
+  try {
+    for (const name of [
+      "encrypted-types",
+      "encrypted-user-recovery",
+      "encrypted-display-names",
+      "encrypted-core",
+      "reference-history",
+      "encrypted-persistent",
+    ]) {
+      const filename = path.join(repo, "apps/web/lib", name + ".ts");
+      let { code } = transformSync(fs.readFileSync(filename, "utf8"), {
+        filename,
+        jsc: { parser: { syntax: "typescript" }, target: "es2022" },
+        module: { type: "es6" },
+      });
+      code = code
+        .replace(/from "\.\/(encrypted-[^"]+)"/g, (_, n) =>
+          n.endsWith(".json") ? `from "./${n}" with { type: "json" }` : `from "./${n}.mjs"`,
+        )
+        .replace(/from "\.\/reference-history"/g, 'from "./reference-history.mjs"')
+        .replace(
+          '"ajv/dist/2020"',
+          JSON.stringify(pathToFileURL(require.resolve("ajv/dist/2020")).href),
+        )
+        .replace(
+          '"ajv-formats"',
+          JSON.stringify(pathToFileURL(require.resolve("ajv-formats")).href),
+        )
+        .replace(
+          '"canonicalize"',
+          JSON.stringify(pathToFileURL(require.resolve("canonicalize")).href),
+        )
+        .replace('"jose"', JSON.stringify(pathToFileURL(require.resolve("jose")).href))
+        .replace(
+          '"../../../packages/encrypted-workspace/dist/core.mjs"',
+          JSON.stringify(
+            pathToFileURL(path.join(repo, "packages/encrypted-workspace/dist/core.mjs")).href,
+          ),
+        )
+        .replace(
+          '"../../../packages/encrypted-workspace/dist/private-recovery.mjs"',
+          JSON.stringify(
+            pathToFileURL(path.join(repo, "packages/encrypted-workspace/dist/private-recovery.mjs"))
+              .href,
+          ),
+        )
+        .replace(
+          '"../../../packages/encrypted-workspace/valuation/dist/holdings.mjs"',
+          JSON.stringify(
+            pathToFileURL(
+              path.join(repo, "packages/encrypted-workspace/valuation/dist/holdings.mjs"),
+            ).href,
+          ),
+        );
+      code = require("./shared-contract-imports.cjs").rewrite(code);
+      fs.writeFileSync(path.join(dir, name + ".mjs"), code);
+    }
+    fs.copyFileSync(
+      path.join(repo, "apps/web/lib/encrypted-schemas.json"),
+      path.join(dir, "encrypted-schemas.json"),
+    );
+    const { PersistentOwner } = await import(
+      pathToFileURL(path.join(dir, "encrypted-persistent.mjs")).href
+    );
+    const webCore = await import(pathToFileURL(path.join(dir, "encrypted-core.mjs")).href);
+    const core = await import(
+      pathToFileURL(path.join(repo, "packages/encrypted-workspace/dist/core.mjs")).href
+    );
+
+    const ecKey = () =>
+      crypto.webcrypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
+        "sign",
+        "verify",
+      ]);
+    const exportPub = async (kp) => {
+      const jwk = await crypto.webcrypto.subtle.exportKey("jwk", kp.publicKey);
+      return core.publicKey({ kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y });
+    };
+    const rootPair = await ecKey(),
+      devSigPair = await ecKey();
+    const rootPub = await exportPub(rootPair),
+      rootKid = await core.keyId(rootPub),
+      devSigPub = await exportPub(devSigPair),
+      devSigKid = await core.keyId(devSigPub);
+
+    const ownerSubject = "b".repeat(64);
+    const vaultId = "vault_test_orch_1";
+    const now = 1_760_000_000;
+    const certPayload = {
+      artifactType: "key_certificate",
+      contractVersion: core.CONTRACT,
+      ownerSubject,
+      vaultId,
+      issuerKeyId: rootKid,
+      keyEpoch: 1,
+      notBefore: now - 10,
+      expiresAt: now + 86400,
+      connectionId: null,
+      certificateId: "cert_dev_sig_1",
+      keyId: devSigKid,
+      role: "device_sig",
+      principalId: "dev_1",
+      publicJwk: devSigPub,
+      capabilities: ["control_write", "task_grant", "object_write"],
+    };
+    const certEntry = {
+      certificate: await core.sign(certPayload, rootPair.privateKey, rootKid, "fv-control+jws"),
+      active: true,
+    };
+    const cpPayload = {
+      artifactType: "registry_checkpoint",
+      contractVersion: core.CONTRACT,
+      ownerSubject,
+      vaultId,
+      rootKeyId: rootKid,
+      rootEpoch: 1,
+      registrySequence: 1,
+      previousDigest: null,
+      entriesDigest: await core.digest([
+        {
+          certificateId: "cert_dev_sig_1",
+          payloadDigest: await core.digest(certPayload),
+          active: true,
+        },
+      ]),
+      keyEpoch: 1,
+      revokedKeyIds: [],
+      issuedAt: now - 10,
+    };
+    const initialBundle = {
+      contractVersion: core.CONTRACT,
+      checkpoint: await core.sign(cpPayload, rootPair.privateKey, rootKid, "fv-control+jws"),
+      entries: [certEntry],
+    };
+
+    const makeOwner = () =>
+      new PersistentOwner({
+        ownerSubject,
+        vault: {
+          vaultId,
+          rootKeyId: rootKid,
+          rootJwk: rootPub,
+          version: 1,
+          registryHistory: [initialBundle],
+        },
+        root: rootPair.privateKey,
+        deviceSigningKey: devSigPair.privateKey,
+        deviceSigningKeyId: devSigKid,
+        now: () => now,
+        reader: async () => {
+          throw new Error("unused");
+        },
+      });
+
+    const initialReg = await webCore.verifyRegistry(
+      initialBundle,
+      rootPub,
+      ownerSubject,
+      vaultId,
+      undefined,
+      now,
+    );
+
+    const v4Out = await makeOwner().mcpV4Authorization({
+      pending: {
+        provider: "claude",
+        connectionId: "conn_claude_1",
+        clientId: "client_claude_1",
+        audience: "https://hub.foliocrew.test",
+        currentSlot: null,
+        retirementCandidates: [],
+      },
+    });
+    assert.ok(v4Out.registryUpdate);
+    const v4Reg = await webCore.verifyRegistry(
+      v4Out.registryUpdate.registryBundle,
+      rootPub,
+      ownerSubject,
+      vaultId,
+      initialReg,
+      now,
+    );
+    const v4AgentSig = [...v4Reg.certificates.values()].find((c) => c.role === "agent_sig");
+    assert.ok(v4AgentSig);
+    assert.deepEqual(v4AgentSig.capabilities, ["run_request", "result_write", "task_orchestrate"]);
+
+    const directOut = await makeOwner().directProviderSlotEnrollment({
+      provider: "gemini",
+      hubOrigin: "https://hub.foliocrew.test",
+      providerState: {
+        contractVersion: core.CONTRACT,
+        profile: "folioview.provider-connection-slot.v1",
+        requiresFreshGrants: true,
+        legacyBlockers: [],
+        retirementCandidates: [],
+        slot: null,
+      },
+    });
+    assert.ok(directOut.registryUpdate);
+    const directReg = await webCore.verifyRegistry(
+      directOut.registryUpdate.registryBundle,
+      rootPub,
+      ownerSubject,
+      vaultId,
+      initialReg,
+      now,
+    );
+    const directAgentSig = [...directReg.certificates.values()].find((c) => c.role === "agent_sig");
+    assert.ok(directAgentSig);
+    assert.deepEqual(directAgentSig.capabilities, [
+      "run_request",
+      "result_write",
+      "task_orchestrate",
+    ]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

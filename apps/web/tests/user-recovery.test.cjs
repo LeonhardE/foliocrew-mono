@@ -139,6 +139,7 @@ test.before(async () => {
     {
       "server-only": {},
       "./owner-transport": transport,
+      "../reference-history": compile("../lib/reference-history.ts", {}, globals),
       "../display-name-contract": compile(
         "../lib/display-name-contract.ts",
         {
@@ -536,6 +537,85 @@ test("selected Owner startup binds the User reply to the fresh nonce and fails c
   const other = fixture({ env: { ...env, FOLIOVIEW_USER_CURRENT_OWNER: "f".repeat(64) } });
   assert.equal((await other.proxy(request(CURRENT, input))).status, 404);
   assert.equal(other.calls.length, 1);
+});
+
+test("selected Owner startup requests transport.v1 encoding and validates compact registryHistory", async () => {
+  const header = { "X-FolioView-Contract": CONTRACT };
+  const input = {
+    contractVersion: CONTRACT,
+    profile: routes.OWNER_CURRENT_PROFILE,
+    ownerSubject: OWNER,
+    nonce: "n".repeat(32),
+  };
+  const rootKeyId = "r".repeat(43);
+  const signedProof = { protected: "eA", payload: "eQ", signature: "s".repeat(86) };
+  const compactHistory = {
+    format: "folioview.reference-history.transport.v1",
+    certificates: [signedProof],
+    bundles: [
+      {
+        bundle: { contractVersion: CONTRACT, checkpoint: signedProof },
+        entries: [[0, true]],
+      },
+    ],
+  };
+  const value = {
+    ...input,
+    vault: {
+      vaultId: "vault_A",
+      rootKeyId,
+      rootJwk: { kty: "EC", crv: "P-256", x: "x".repeat(43), y: "y".repeat(43) },
+      version: 2,
+      archive: {
+        profile: "folioview.passkey-vault.v1",
+        ownerSubject: OWNER,
+        vaultId: "vault_A",
+        rootKeyId,
+        credentialId: "synthetic_credential",
+        prfSalt: "p".repeat(43),
+        iv: "i".repeat(16),
+        ciphertext: "synthetic_sealed_ciphertext",
+      },
+      registryHistory: compactHistory,
+    },
+    proof: {
+      registry: NEXT_HEAD,
+      registryStart: NEXT_HEAD,
+      signedTransition: PROOF,
+      archive: { state: "active", version: 1, digest: "a".repeat(64) },
+      sourcesDigest: "b".repeat(64),
+      sources: [],
+    },
+  };
+  const env = { ...ENV, FOLIOVIEW_USER_CURRENT_OWNER: OWNER };
+  const ok = fixture({ env, reply: () => Response.json(value, { headers: header }) });
+  const res = await ok.proxy(request(CURRENT, input));
+  assert.equal(res.status, 200);
+  const upstreamCall = ok.calls.find(([url]) => new URL(url).origin === ORIGIN);
+  assert.ok(upstreamCall);
+  assert.equal(
+    new Headers(upstreamCall[1].headers).get("X-FolioView-History-Encoding"),
+    "folioview.reference-history.transport.v1",
+  );
+
+  const malformed = fixture({
+    env,
+    reply: () =>
+      Response.json(
+        {
+          ...value,
+          vault: {
+            ...value.vault,
+            registryHistory: {
+              ...compactHistory,
+              bundles: [{ ...compactHistory.bundles[0], entries: [[1, true]] }],
+            },
+          },
+        },
+        { headers: header },
+      ),
+  });
+  assert.equal((await malformed.proxy(request(CURRENT, input))).status, 503);
 });
 
 test("registry-start evidence retains fixed scope and nonce validation", async () => {

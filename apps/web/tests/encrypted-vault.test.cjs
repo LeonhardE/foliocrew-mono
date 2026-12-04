@@ -22,6 +22,7 @@ test.before(async () => {
     "encrypted-types",
     "encrypted-core",
     "encrypted-display-names",
+    "reference-history",
     "encrypted-persistent",
     "encrypted-storage",
     "encrypted-vault-engine",
@@ -34,9 +35,11 @@ test.before(async () => {
       jsc: { parser: { syntax: "typescript" }, target: "es2022" },
       module: { type: "es6" },
     });
-    code = code.replace(/from "\.\/(encrypted-[^"]+)"/g, (_, name) =>
-      name.endsWith(".json") ? `from "./${name}" with { type: "json" }` : `from "./${name}.mjs"`,
-    );
+    code = code
+      .replace(/from "\.\/(encrypted-[^"]+)"/g, (_, name) =>
+        name.endsWith(".json") ? `from "./${name}" with { type: "json" }` : `from "./${name}.mjs"`,
+      )
+      .replace(/from "\.\/reference-history"/g, 'from "./reference-history.mjs"');
     code = code.replace('"ajv/dist/2020"', '"ajv/dist/2020.js"');
     code = code.replace(
       /(["'])\.\.\/\.\.\/\.\.\/packages\/encrypted-workspace\/dist\/core\.mjs\1/g,
@@ -299,6 +302,44 @@ test("copied formal schemas are byte-identical to the versioned shared producer"
         ),
       )
       .digest("hex"),
+  );
+});
+test("validate accepts task_orchestrate on agent_sig certificates and rejects invalid placements", () => {
+  const baseCert = {
+    contractVersion: core.CONTRACT,
+    artifactType: "key_certificate",
+    ownerSubject: "a".repeat(64),
+    vaultId: "vault_A",
+    certificateId: "cert_agent_sig_orchestrate",
+    keyId: "k".repeat(43),
+    role: "agent_sig",
+    publicJwk: { kty: "EC", crv: "P-256", x: "x".repeat(43), y: "y".repeat(43) },
+    principalId: "agent_A",
+    connectionId: "connection_A",
+    keyEpoch: 1,
+    issuerKeyId: "r".repeat(43),
+    notBefore: 1000,
+    expiresAt: 2000,
+    capabilities: ["run_request", "result_write", "task_orchestrate"],
+  };
+  core.validate("KeyCertificatePayload", baseCert);
+  assert.throws(
+    () =>
+      core.validate("KeyCertificatePayload", {
+        ...baseCert,
+        capabilities: ["run_request", "result_write", "task_orchestrate", "task_orchestrate"],
+      }),
+    /invalid_data/,
+  );
+  assert.throws(
+    () =>
+      core.validate("KeyCertificatePayload", {
+        ...baseCert,
+        role: "device_sig",
+        connectionId: null,
+        capabilities: ["object_write", "task_grant", "control_write", "task_orchestrate"],
+      }),
+    /invalid_data/,
   );
 });
 test("Passkey archive/device keystore contain ciphertext only and restore with fresh nonextractable handles", async () => {

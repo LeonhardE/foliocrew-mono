@@ -42,6 +42,7 @@ import {
   type ResourceDisplaySnapshot,
 } from "@/lib/resource-display";
 import { EncryptedVaultSession } from "@/lib/encrypted-vault";
+import { decodeTransportHistory } from "@/lib/reference-history";
 import {
   HOLDINGS_REGISTRATION_PROFILE,
   OWNER_CURRENT_PATH,
@@ -896,9 +897,17 @@ export function useHoldingsWorkspace(
           )
             throw new WorkspaceError("invalid_response");
           const proof = current.proof as UserVaultProof;
+          let registryHistory: Vault["registryHistory"];
+          try {
+            registryHistory = decodeTransportHistory<Vault["registryHistory"][number]>(
+              current.vault.registryHistory,
+            );
+          } catch {
+            throw new WorkspaceError("invalid_response");
+          }
           return aggregate({
             contractVersion: CONTRACT,
-            vault: { ...current.vault, userAuthority: proof },
+            vault: { ...current.vault, registryHistory, userAuthority: proof },
             sources: proof.sources.flatMap((item) =>
               item.state === "active"
                 ? [{ resourceRef: item.binding.ref, sourceEpoch: item.binding.sourceEpoch }]

@@ -112,12 +112,39 @@ ajv.addFormat("iana-timezone", {
 ajv.addSchema(schemas, "formal");
 const validators = new Map<string, ReturnType<typeof ajv.compile>>();
 export function validate(name: string, value: unknown) {
+  let target = value;
+  if (
+    name === "KeyCertificatePayload" &&
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value)
+  ) {
+    const candidate = value as Record<string, unknown>;
+    if (
+      candidate.role === "agent_sig" &&
+      Array.isArray(candidate.capabilities) &&
+      candidate.capabilities.includes("task_orchestrate")
+    ) {
+      const capabilities = candidate.capabilities;
+      if (
+        capabilities.length > 6 ||
+        capabilities.filter((item) => item === "task_orchestrate").length !== 1 ||
+        !capabilities.every((item) => typeof item === "string")
+      ) {
+        throw new VaultError("invalid_data");
+      }
+      target = {
+        ...candidate,
+        capabilities: capabilities.filter((item) => item !== "task_orchestrate"),
+      };
+    }
+  }
   let v = validators.get(name);
   if (!v) {
     v = ajv.compile({ $ref: `formal#/$defs/${name}` });
     validators.set(name, v);
   }
-  if (!v(value)) throw new VaultError("invalid_data");
+  if (!v(target)) throw new VaultError("invalid_data");
 }
 /** Opt-in business payload; the frozen v2 wrapper and all ciphertext checks stay exact. */
 function validateHoldingsPayload(value: Json) {
@@ -443,7 +470,7 @@ const CAP: Record<string, string[]> = {
   root_sig: [],
   device_sig: ["object_write", "task_grant", "control_write"],
   device_enc: [],
-  agent_sig: ["run_request", "result_write"],
+  agent_sig: ["run_request", "result_write", "task_orchestrate"],
   agent_enc: [],
   recovery_enc: [],
 };
@@ -5364,7 +5391,7 @@ export class VaultCore {
         issuerKeyId: vault.rootKeyId,
         notBefore: Math.max(0, this.now() - 5),
         expiresAt,
-        capabilities: CAP[role],
+        capabilities: role === "agent_sig" ? ["run_request", "result_write"] : CAP[role],
       };
       validate("KeyCertificatePayload", value);
       entries.push({ certificate: await sign(value, this.root!, vault.rootKeyId), active: true });

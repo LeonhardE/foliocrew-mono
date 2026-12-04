@@ -506,6 +506,8 @@ function harness() {
           return require("./resource-library-helpers.cjs").compile("../lib/user-recovery-route.ts");
         if (name === "@/lib/holdings-facts")
           return require("./resource-library-helpers.cjs").compile("../lib/holdings-facts.ts");
+        if (name === "@/lib/reference-history")
+          return require("./resource-library-helpers.cjs").compile("../lib/reference-history.ts");
         assert.ok(Object.hasOwn(imports, name), name);
         return imports[name];
       },

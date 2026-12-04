@@ -237,17 +237,22 @@ test.before(async () => {
     "./owner-transport": common,
   });
   const routes = compile("../persistent-owner-routes", {});
+  const referenceHistory = require("./resource-library-helpers.cjs").compile(
+    "../lib/reference-history.ts",
+  );
   const persistent = compile("persistent-owner-contracts", {
     "server-only": {},
     "ajv/dist/2020": require("ajv/dist/2020"),
     "ajv-formats": require("ajv-formats"),
     "../../../../packages/encrypted-workspace/schemas.json": require("../../../packages/encrypted-workspace/schemas.json"),
+    "../reference-history": referenceHistory,
     "./owner-transport": common,
   });
   api = compile("hub-owner", {
     "../connection-summary": require("./resource-library-helpers.cjs").compile(
       "../lib/connection-summary.ts",
     ),
+    "../reference-history": referenceHistory,
     "../persistent-owner-routes": routes,
     "./persistent-owner-contracts": persistent,
     "./upload-cancellation": cancellation,

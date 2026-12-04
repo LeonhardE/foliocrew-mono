@@ -39,6 +39,7 @@ test.before(async () => {
     "encrypted-types",
     "encrypted-core",
     "encrypted-display-names",
+    "reference-history",
     "encrypted-persistent",
     "encrypted-storage",
     "encrypted-vault",
@@ -49,9 +50,11 @@ test.before(async () => {
       jsc: { parser: { syntax: "typescript" }, target: "es2022" },
       module: { type: "es6" },
     });
-    code = code.replace(/from "\.\/(encrypted-[^"]+)"/g, (_, n) =>
-      n.endsWith(".json") ? `from "./${n}" with { type: "json" }` : `from "./${n}.mjs"`,
-    );
+    code = code
+      .replace(/from "\.\/(encrypted-[^"]+)"/g, (_, n) =>
+        n.endsWith(".json") ? `from "./${n}" with { type: "json" }` : `from "./${n}.mjs"`,
+      )
+      .replace(/from "\.\/reference-history"/g, 'from "./reference-history.mjs"');
     code = code.replace('"ajv/dist/2020"', '"ajv/dist/2020.js"');
     code = code.replace(
       /(["'])\.\.\/\.\.\/\.\.\/packages\/encrypted-workspace\/dist\/core\.mjs\1/g,

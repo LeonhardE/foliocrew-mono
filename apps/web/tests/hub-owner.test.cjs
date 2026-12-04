@@ -351,17 +351,22 @@ test.before(async () => {
     "./owner-transport": common,
   });
   const persistentRoutes = compile("../persistent-owner-routes", {});
+  const referenceHistory = require("./resource-library-helpers.cjs").compile(
+    "../lib/reference-history.ts",
+  );
   const persistentContracts = compile("persistent-owner-contracts", {
     "server-only": {},
     "ajv/dist/2020": require("ajv/dist/2020"),
     "ajv-formats": require("ajv-formats"),
     "../../../../packages/encrypted-workspace/schemas.json": require("../../../packages/encrypted-workspace/schemas.json"),
+    "../reference-history": referenceHistory,
     "./owner-transport": common,
   });
   hubImports = {
     "../connection-summary": require("./resource-library-helpers.cjs").compile(
       "../lib/connection-summary.ts",
     ),
+    "../reference-history": referenceHistory,
     "../task-overview": require("./task-overview-helpers.cjs").overview,
     "../task-detail-read": require("./task-overview-helpers.cjs").detail,
     "../task-overview-request": require("./task-overview-helpers.cjs").request,
@@ -1304,6 +1309,157 @@ test("persistent list uses its bounded opaque pagination and rejects plaintext u
   const r = await x.proxy(request("/api/v2/persistent-results/vault_A", { auth }));
   assert.equal(r.status, 503);
   assert.doesNotMatch(await r.text(), /CANARY/);
+});
+
+test("persistent result detail requests transport.v1 encoding and validates compact registryHistory", async () => {
+  const auth = await token();
+  const rootJwk = { kty: "EC", crv: "P-256", x: "x".repeat(43), y: "y".repeat(43) };
+  const digestHex = "a".repeat(64);
+  const keyId = "r".repeat(43);
+  const compactHistory = {
+    format: "folioview.reference-history.transport.v1",
+    certificates: [SIGNED],
+    bundles: [
+      {
+        bundle: { contractVersion: CONTRACT, checkpoint: SIGNED },
+        entries: [[0, true]],
+      },
+    ],
+  };
+  const body = {
+    contractVersion: CONTRACT,
+    profile: "folioview.persistent-content.v1",
+    metadata: {
+      resultId: "presult_A",
+      taskId: "task_A",
+      runId: "run_A",
+      connectionId: "connection_A",
+      receivedAt: 1000,
+      stateVersion: 0,
+      read: false,
+      starred: false,
+      archived: false,
+    },
+    receipt: {
+      contractVersion: CONTRACT,
+      profile: "folioview.persistent-content.v1",
+      resultId: "presult_A",
+      runId: "run_A",
+      taskId: "task_A",
+      connectionId: "connection_A",
+      revision: 1,
+      publicationId: OP,
+      fingerprint: digestHex,
+      manifestFingerprint: digestHex,
+      receivedAt: 1000,
+    },
+    envelope: {
+      contractVersion: CONTRACT,
+      profile: "folioview.persistent-content.v1",
+      proof: SIGNED,
+      jwe: {
+        protected: "cHJvdGVjdGVk",
+        recipients: [
+          {
+            header: { kid: keyId, epk: rootJwk },
+            encrypted_key: "k".repeat(54),
+          },
+        ],
+        iv: "i".repeat(16),
+        ciphertext: "Yw",
+        tag: "t".repeat(22),
+        aad: "YWFk",
+      },
+    },
+    manifest: {
+      contractVersion: CONTRACT,
+      profile: "folioview.persistent-content.v1",
+      purpose: "analysis",
+      resultPolicy: "owner_inbox",
+      ownerSubject: ARCHIVE.ownerSubject,
+      vaultId: "vault_A",
+      connectionId: "connection_A",
+      agentId: "agent_A",
+      clientId: "client_A",
+      rootKeyId: keyId,
+      agentSigningKeyId: keyId,
+      agentEncryptionKeyId: keyId,
+      identityEpoch: 1,
+      bindingFingerprint: digestHex,
+      taskId: "task_A",
+      taskVersion: 1,
+      executionEpoch: 1,
+      authorityId: "auth_A",
+      authorityVersion: 1,
+      runId: "run_A",
+      stableOperationId: OP,
+      triggerId: OP,
+      taskPublicationId: OP,
+      taskPublicationFingerprint: digestHex,
+      createdAt: 1000,
+      expiresAt: 2000,
+      inputs: [
+        {
+          ref: {
+            kind: "watchlist",
+            sourceService: "user",
+            resourceId: "watchlist",
+            incarnation: "inc_w",
+          },
+          sourceRevision: 1,
+          sourceEpoch: 1,
+          permissionId: "perm_A",
+          permissionEpoch: 1,
+          publicationId: OP,
+          publicationFingerprint: digestHex,
+          objectId: "watchlist_obj_A",
+        },
+      ],
+    },
+    manifestFingerprint: digestHex,
+    identity: {
+      contractVersion: CONTRACT,
+      profile: "folioview.persistent-agent-identity.v1",
+      ownerSubject: ARCHIVE.ownerSubject,
+      vaultId: "vault_A",
+      connectionId: "connection_A",
+      agentId: "agent_A",
+      clientId: "client_A",
+      rootKeyId: keyId,
+      agentSigningKeyId: keyId,
+      agentEncryptionKeyId: keyId,
+      identityEpoch: 1,
+      bindingFingerprint: digestHex,
+      status: "active",
+      registeredAt: 1000,
+      revokedAt: null,
+    },
+    binding: SIGNED,
+    rootJwk,
+    registryHistory: compactHistory,
+  };
+  const route = "/api/v2/persistent-results/vault_A/presult_A";
+  const h = harness({ upstream: () => response(body) });
+  const r = await h.proxy(request(route, { auth }));
+  assert.equal(r.status, 200);
+  assert.deepEqual(await r.json(), body);
+  assert.equal(h.hub().length, 1);
+  assert.equal(
+    new Headers(h.hub()[0].init.headers).get("X-FolioView-History-Encoding"),
+    "folioview.reference-history.transport.v1",
+  );
+
+  const malformed = harness({
+    upstream: () =>
+      response({
+        ...body,
+        registryHistory: {
+          ...compactHistory,
+          bundles: [{ ...compactHistory.bundles[0], entries: [[1, true]] }],
+        },
+      }),
+  });
+  await error(await malformed.proxy(request(route, { auth })), 503, "authorization_unavailable");
 });
 
 test("all retired foreground report routes stop at the Web proxy", async () => {
