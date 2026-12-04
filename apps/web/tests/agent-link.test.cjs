@@ -9,7 +9,7 @@ const { agentLinkConfiguration } = compile("../lib/server/agent-link.ts", {
   "../agent-connections": contracts,
   "./hub-owner": { hubConfiguration: (env) => (env.HUB_DISABLED ? null : { origin: legacy }) },
 });
-const { readAgentLinkConfiguration } = compile("../lib/agent-link.ts", {
+const { mcpV4AuthorizationOrigin, readAgentLinkConfiguration } = compile("../lib/agent-link.ts", {
   "./agent-connections": contracts,
 });
 const plain = (object) => JSON.parse(JSON.stringify(object));
@@ -59,4 +59,31 @@ test("Agent link keeps the original response and safely stages the branded copy 
       () => readAgentLinkConfiguration({ ...staged, ...patch }),
       (error) => error.code === "invalid_response",
     );
+});
+
+test("MCP v4 browser authorization prefers admitted brandOrigin over legacy hubOrigin", () => {
+  const staged = readAgentLinkConfiguration(
+    agentLinkConfiguration({ FOLIOVIEW_AGENT_BRAND_ORIGIN: brand }, 2),
+  );
+  assert.equal(staged.preferredOrigin, legacy);
+  assert.equal(mcpV4AuthorizationOrigin(staged), brand);
+
+  const fallback = readAgentLinkConfiguration({
+    schemaVersion: 2,
+    enabled: true,
+    hubOrigin: legacy,
+    brandOrigin: null,
+    preferredOrigin: legacy,
+  });
+  assert.equal(mcpV4AuthorizationOrigin(fallback), legacy);
+
+  const legacyV1 = readAgentLinkConfiguration(
+    agentLinkConfiguration({ FOLIOVIEW_AGENT_BRAND_ORIGIN: brand }, 1),
+  );
+  assert.equal(mcpV4AuthorizationOrigin(legacyV1), legacy);
+
+  const disabled = readAgentLinkConfiguration(
+    agentLinkConfiguration({ HUB_DISABLED: "1", FOLIOVIEW_AGENT_BRAND_ORIGIN: brand }, 2),
+  );
+  assert.equal(mcpV4AuthorizationOrigin(disabled), null);
 });

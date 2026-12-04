@@ -20,6 +20,13 @@ export type AgentLinkConfiguration = AgentLinkFields &
   );
 export const AGENT_LINK_CONFIGURATION_PATH = "/api/private/agent-link/config?version=2";
 
+export function mcpV4AuthorizationOrigin(configuration: AgentLinkConfiguration): string | null {
+  if (!configuration.enabled) return null;
+  return configuration.schemaVersion === 2
+    ? (configuration.brandOrigin ?? configuration.preferredOrigin ?? configuration.hubOrigin)
+    : configuration.hubOrigin;
+}
+
 export function readAgentLinkConfiguration(value: unknown): AgentLinkConfiguration {
   const v1 = exact(value, ["schemaVersion", "enabled", "hubOrigin"]) && value.schemaVersion === 1;
   const v2 =
