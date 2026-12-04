@@ -21,6 +21,7 @@ from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
 from app.api import require_owner
+from app.manual_intents import ManualOwnerService
 from app.mcp_v4_oauth import McpV4OAuthService
 from app.mcp_v4_orchestration import McpV4Service, _workspace_resources
 from app.mcp_v4_routes import get_mcp_v4_oauth
@@ -30,7 +31,10 @@ from app.mcp_v4_server import install_mcp_v4, serialized_tool_catalog
 from app.persistent_agents import stored_identity
 from app.persistent_results import PersistentOwnerResultService
 from app.provider_connections import api_key_path
+from app.resource_consents import ResourceConsentService
 from app.store import SQLiteHubStore, document_path, private_resource_writer_fence_path
+from app.task_center_routes import get_owner_center
+from app.task_center_routes import owner_router as task_center_owner_router
 from app.user_vault_authority import CurrentUserVault
 from app.vaults import _current
 from folioview_shared.encrypted.agent_credentials import AGENT_CREDENTIAL_PROFILE
@@ -51,6 +55,7 @@ from folioview_shared.encrypted.provider_connections import (
 )
 from folioview_shared.encrypted.resource_consents import RESOURCE_CONSENT_PROFILE
 from folioview_shared.encrypted.sealed_agent_keys import seal_token_agent_keys
+from folioview_shared.encrypted.task_center import TASK_CENTER_PROFILE, assignment_id
 
 PRIMARY = "https://synthetic-hub.example"
 OWNER_ORIGIN = "https://owner.example"
@@ -968,3 +973,243 @@ class McpV4ServerTests(unittest.IsolatedAsyncioTestCase):
             ctx["resources"],
             [{"ref": self.holdings_ref, "kind": "holdings", "sourceEpoch": 4}],
         )
+
+    async def test_owner_orchestrated_tasks_read_approve_assignment_and_execute(self):
+        claude = self.connect_provider(
+            "https://claude.ai/api/mcp/auth_callback",
+            "claude_orch_owner",
+            orchestrate=True,
+            consent_refs=None,
+        )
+        task_id = "task_agent_watch_01"
+        async with self.mcp_client(claude["access_token"]) as client:
+            save_res = await client.call_tool(
+                "save_task",
+                {
+                    "taskId": task_id,
+                    "name": "Agent Watchlist Check",
+                    "instructions": "Summarize AAPL watchlist trends.",
+                    "template": "brief",
+                    "resourceBindings": [{"ref": self.watchlist_ref, "sourceEpoch": 1}],
+                    "executors": [{"provider": "claude"}],
+                },
+            )
+            self.assertFalse(save_res.is_error, save_res.content[0].text)
+            saved = save_res.structured_content
+            self.assertEqual(saved["status"], "needs_owner_consent")
+            self.assertEqual(saved["assignedProviders"], [])
+
+        owner_app = FastAPI()
+        owner_app.include_router(task_center_owner_router)
+        owner_app.dependency_overrides[require_owner] = lambda: SimpleNamespace(uid=UID)
+        owner_app.dependency_overrides[get_owner_center] = lambda: ManualOwnerService(
+            self.store, clock=lambda: self.fx.now
+        )
+        headers = {"X-FolioView-Contract": CONTRACT_VERSION}
+        with patch.dict(
+            os.environ,
+            {
+                "HUB_TASK_CENTER_ENABLED": "1",
+                "HUB_PERSISTENT_EXECUTION_ENABLED": "1",
+                "HUB_PERSISTENT_RESULTS_ENABLED": "1",
+                "HUB_PERSISTENT_PUBLICATIONS_ENABLED": "1",
+                "HUB_PROVIDER_CONNECTION_SLOTS_ENABLED": "1",
+                "HUB_AGENT_OWNED_ALLOWED_OWNER_SUBJECTS_JSON": json.dumps([self.f.owner]),
+            },
+        ):
+            with TestClient(owner_app, base_url=OWNER_ORIGIN) as owner_http:
+                listed = owner_http.get(
+                    f"/api/v3/task-center/{self.f.vault}/orchestrated-tasks",
+                    headers=headers,
+                )
+                self.assertEqual(listed.status_code, 200, listed.text)
+                items = listed.json()["items"]
+                self.assertEqual(len(items), 1)
+                item = items[0]
+                self.assertEqual(item["taskId"], task_id)
+                self.assertFalse(item["ownerTaskExists"])
+                self.assertIn("claude", item["pendingConsentAssignments"])
+
+                detail = owner_http.get(
+                    f"/api/v3/task-center/{self.f.vault}/tasks/{task_id}",
+                    headers=headers,
+                )
+                self.assertEqual(detail.status_code, 200, detail.text)
+                self.assertEqual(detail.json()["taskId"], task_id)
+                self.assertEqual(detail.json()["assignments"], [])
+
+                # Owner grants watchlist ResourceConsent, publishes watchlist, and sets assignment.
+                self.fx.now += 1
+                ident = self.store.transact(
+                    lambda u: stored_identity(
+                        u, self.f.owner, self.f.vault, claude["connectionId"]
+                    )["identity"]
+                )
+                consent_op = f"consent_orch_operation_{self.fx.now:08d}"
+                binding_fp = ident["bindingFingerprint"]
+                consent_payload = {
+                    "contractVersion": CONTRACT_VERSION,
+                    "profile": RESOURCE_CONSENT_PROFILE,
+                    "ownerSubject": self.f.owner,
+                    "vaultId": self.f.vault,
+                    "rootKeyId": self.f.root_id,
+                    "connectionId": claude["connectionId"],
+                    "agentId": ident["agentId"],
+                    "clientId": ident["clientId"],
+                    "identityEpoch": ident["identityEpoch"],
+                    "agentSigningKeyId": ident["agentSigningKeyId"],
+                    "agentEncryptionKeyId": ident["agentEncryptionKeyId"],
+                    "bindingFingerprint": binding_fp,
+                    "consentId": "consent_orch_watch_01",
+                    "purpose": "analysis",
+                    "authorKeyId": self.f.root_id,
+                    "stableOperationId": consent_op,
+                    "expectedVersion": 0,
+                    "expectedConsentDigest": None,
+                    "issuedAt": self.fx.now,
+                    "registrySequence": self.f.registry.registry_sequence,
+                    "checkpointDigest": self.f.registry.checkpoint_digest,
+                    "keyEpoch": self.f.registry.key_epoch,
+                    "artifactType": "persistent_resource_approval",
+                    "resources": [
+                        {
+                            "permissionId": "perm_watchlist_claude_orch_owner",
+                            "ref": self.watchlist_ref,
+                            "sourceEpoch": 1,
+                            "fromRevision": 2,
+                            "versionPolicy": "current_and_future",
+                            "selectedHistory": [],
+                            "expectedPermissionEpoch": 0,
+                        }
+                    ],
+                }
+                ResourceConsentService(
+                    self.store, self.catalogue, clock=lambda: self.fx.now
+                ).command(
+                    UID,
+                    self.f.vault,
+                    claude["connectionId"],
+                    self.f.sign(consent_payload, "root"),
+                    consent_op,
+                )
+                self.publish_resource_for_connection(
+                    claude,
+                    self.watchlist_ref,
+                    {
+                        "kind": "watchlist",
+                        "items": [
+                            {
+                                "symbol": "AAPL",
+                                "name": "Apple",
+                                "instrumentType": "stock",
+                                "currency": "USD",
+                                "addedAt": "2026-12-03T10:00:00Z",
+                            }
+                        ],
+                    },
+                )
+                ctx_res = owner_http.get(
+                    f"/api/v3/task-center/{self.f.vault}/tasks/{task_id}",
+                    headers=headers,
+                )
+                defn = ctx_res.json()["rules"]["definition"]
+                from app.provider_connections import stored_slot
+
+                slot = self.store.transact(
+                    lambda u: stored_slot(u, self.f.owner, self.f.vault, "claude")
+                )["slot"]
+                assign_op = f"assign_orch_operation_{self.fx.now:08d}"
+                aid = assignment_id(self.f.owner, self.f.vault, task_id, slot["slotId"])
+                assign_payload = {
+                    "contractVersion": CONTRACT_VERSION,
+                    "profile": TASK_CENTER_PROFILE,
+                    "ownerSubject": self.f.owner,
+                    "vaultId": self.f.vault,
+                    "taskId": task_id,
+                    "taskVersion": defn["taskVersion"],
+                    "executionEpoch": defn["executionEpoch"],
+                    "artifactType": "task_center_control",
+                    "action": "set_assignment",
+                    "rootKeyId": self.f.root_id,
+                    "deviceSigningKeyId": self.f.kid("device_sig"),
+                    "registrySequence": self.f.registry.registry_sequence,
+                    "checkpointDigest": self.f.registry.checkpoint_digest,
+                    "keyEpoch": self.f.registry.key_epoch,
+                    "issuedAt": self.fx.now,
+                    "stableOperationId": assign_op,
+                    "expectedDefinitionVersion": defn["definitionVersion"],
+                    "expectedAssignmentVersion": 0,
+                    "assignmentId": aid,
+                    "schedule": None,
+                    "assignment": {
+                        "slotId": slot["slotId"],
+                        "provider": "claude",
+                        "slotGeneration": slot["slotGeneration"],
+                        "credential": slot["currentCredential"],
+                        "agentId": ident["agentId"],
+                        "authorityFingerprint": item["envelopeFingerprint"],
+                    },
+                    "intent": None,
+                }
+                assigned_resp = owner_http.post(
+                    f"/api/v3/task-center/{self.f.vault}/tasks/{task_id}/commands",
+                    headers={**headers, "Idempotency-Key": assign_op},
+                    json={
+                        "contractVersion": CONTRACT_VERSION,
+                        "command": self.f.sign(assign_payload),
+                    },
+                )
+                self.assertEqual(assigned_resp.status_code, 201, assigned_resp.text)
+
+                after_list = owner_http.get(
+                    f"/api/v3/task-center/{self.f.vault}/orchestrated-tasks",
+                    headers=headers,
+                )
+                self.assertEqual(after_list.status_code, 200)
+                self.assertEqual(after_list.json()["items"][0]["pendingConsentAssignments"], {})
+
+                async with self.mcp_client(claude["access_token"]) as client:
+                    trig = await client.call_tool("trigger_task_run", {"taskId": task_id})
+                    self.assertFalse(trig.is_error, trig.content[0].text)
+                    due = await client.call_tool("list_due_runs", {})
+                    self.assertFalse(due.is_error, due.content[0].text)
+                    due_item = next(
+                        r for r in due.structured_content["dueRuns"] if r["taskId"] == task_id
+                    )
+                    begun = await client.call_tool(
+                        "begin_task_run",
+                        {
+                            "taskId": task_id,
+                            "triggerId": due_item["triggerId"],
+                            "kind": "manual",
+                        },
+                    )
+                    self.assertFalse(begun.is_error, begun.content[0].text)
+                    inputs = await client.call_tool(
+                        "read_task_inputs", {"runId": begun.structured_content["runId"]}
+                    )
+                    self.assertFalse(inputs.is_error, inputs.content[0].text)
+                    self.assertEqual(
+                        inputs.structured_content["task"]["name"], "Agent Watchlist Check"
+                    )
+                    rep = await client.call_tool(
+                        "submit_task_report",
+                        {
+                            "runId": begun.structured_content["runId"],
+                            "title": "Watchlist Check Report",
+                            "markdown": "## Summary\nAAPL watched.",
+                        },
+                    )
+                    self.assertFalse(rep.is_error, rep.content[0].text)
+                    result_id = rep.structured_content["resultId"]
+
+                results = owner_http.post(
+                    f"/api/v3/task-center/{self.f.vault}/tasks/{task_id}/results/query",
+                    headers=headers,
+                    json={
+                        "contractVersion": CONTRACT_VERSION,
+                        "request": {"limit": 10, "cursor": None},
+                    },
+                )
+                self.assertEqual(results.status_code, 200, results.text)
+                self.assertEqual(results.json()["items"][0]["metadata"]["resultId"], result_id)

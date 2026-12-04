@@ -5,9 +5,10 @@ Old manifests/receipts keep their wire format; attribution is an immutable sidec
 """
 
 import re
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from folioview_shared.encrypted.budgets import check_read_response
 from folioview_shared.encrypted.constants import CONTRACT_VERSION
 from folioview_shared.encrypted.crypto import _signed_parts, signing_input_fingerprint
 from folioview_shared.encrypted.errors import ContractError
@@ -40,6 +41,7 @@ from .persistent_publications import (
 )
 from .provider_connections import stored_slot
 from .store import StoreUnavailable, document_path
+from .task_lifecycle import lifecycle_index
 from .tasks import _head, _index
 
 VERSIONS = ("taskVersion", "executionEpoch", "ruleVersion", "lifecycleEpoch")
@@ -251,11 +253,40 @@ def center_reference(definition, assignment):
     }
 
 
+def _iso_utc(ts: int) -> str:
+    return datetime.fromtimestamp(int(ts), tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _orchestrated_task_metadata(unit, owner, vault, task):
+    row = unit.get(document_path("hub_agent_orchestrated_tasks", owner, vault, task))
+    if row is None:
+        return None
+    if row.get("ownerSubject") != owner or row.get("vaultId") != vault or row.get("taskId") != task:
+        raise StoreUnavailable
+    return {
+        "contractVersion": CONTRACT_VERSION,
+        "vaultId": vault,
+        "taskId": task,
+        "taskVersion": row["taskVersion"],
+        "executionEpoch": row["executionEpoch"],
+        "status": row["status"],
+        "resourceBindings": row.get("resourceBindings", []),
+        "objectRevision": row["taskVersion"],
+        "deliveryRevision": 1,
+        "envelopeFingerprint": signing_input_fingerprint(row["carrier"]["proof"]),
+        "createdAt": _iso_utc(row["createdAt"]),
+        "updatedAt": _iso_utc(row["updatedAt"]),
+    }
+
+
 def task_metadata(unit, owner, vault, task):
     head = _head(unit, owner, vault, task, _index(unit, owner, vault))
-    if head is None:
-        raise ContractError("not_found")
-    return head["metadata"]
+    if head is not None:
+        return head["metadata"]
+    orchestrated = _orchestrated_task_metadata(unit, owner, vault, task)
+    if orchestrated is not None:
+        return orchestrated
+    raise ContractError("not_found")
 
 
 class TaskCenterOwnerService(PersistentPublicationService):
@@ -304,6 +335,53 @@ class TaskCenterOwnerService(PersistentPublicationService):
         def read(unit):
             owner, _, _, meta = self._owner_task(unit, uid, vault, task, user_scope=user_scope)
             return self._state(unit, owner, vault, task, meta)
+
+        return self.store.transact(read)
+
+    def orchestrated_tasks(self, uid, vault):
+        validate_schema("Identifier", vault)
+        user_scope = self.user_vaults.read(uid, vault)
+
+        def read(unit):
+            owner = owner_key(uid)
+            self._vault_registry(unit, owner, vault, user_scope)
+            orch_idx = unit.get(document_path("hub_agent_orchestrated_tasks", owner, vault))
+            lifecycle = lifecycle_index(unit, owner, vault)["tasks"]
+            owner_tasks = _index(unit, owner, vault)["tasks"]
+            items = []
+            task_ids = [] if orch_idx is None else orch_idx.get("taskIds", [])
+            for tid in task_ids:
+                if lifecycle.get(tid, "active") != "active":
+                    continue
+                row = unit.get(document_path("hub_agent_orchestrated_tasks", owner, vault, tid))
+                if row is None or row.get("status") != "active":
+                    continue
+                if row.get("ownerSubject") != owner or row.get("vaultId") != vault:
+                    raise StoreUnavailable
+                items.append(
+                    {
+                        "taskId": tid,
+                        "vaultId": vault,
+                        "taskVersion": row["taskVersion"],
+                        "executionEpoch": row["executionEpoch"],
+                        "status": row["status"],
+                        "resourceBindings": row.get("resourceBindings", []),
+                        "envelopeFingerprint": signing_input_fingerprint(row["carrier"]["proof"]),
+                        "pendingConsentAssignments": row.get("pendingConsentAssignments") or {},
+                        "carrier": row["carrier"],
+                        "ownerTaskExists": tid in owner_tasks,
+                        "createdAt": _iso_utc(row["createdAt"]),
+                        "updatedAt": _iso_utc(row["updatedAt"]),
+                    }
+                )
+            result = {
+                "contractVersion": CONTRACT_VERSION,
+                "profile": TASK_CENTER_PROFILE,
+                "vaultId": vault,
+                "items": items,
+            }
+            check_read_response(result)
+            return result
 
         return self.store.transact(read)
 
@@ -498,6 +576,49 @@ class TaskCenterOwnerService(PersistentPublicationService):
             )
             for target_provider in PROVIDERS:
                 reconcile_server_sealed_keys(unit, owner, vault, target_provider)
+            agent_path = document_path("hub_agent_orchestrated_tasks", owner, vault, task)
+            agent_row = unit.get(agent_path)
+            if agent_row is not None:
+                if action == "set_assignment" and assigned is not None:
+                    pending = agent_row.get("pendingConsentAssignments") or {}
+                    prov = assigned["provider"]
+                    if prov in pending:
+                        remaining = {k: v for k, v in pending.items() if k != prov}
+                        unit.put(
+                            agent_path,
+                            {
+                                **agent_row,
+                                "pendingConsentAssignments": remaining,
+                                "updatedAt": self.now(),
+                            },
+                        )
+                elif action == "trash":
+                    unit.put(
+                        agent_path,
+                        {
+                            **agent_row,
+                            "status": "trashed",
+                            "pendingConsentAssignments": {},
+                            "updatedAt": self.now(),
+                        },
+                    )
+                elif action == "restore":
+                    unit.put(
+                        agent_path,
+                        {**agent_row, "status": "active", "updatedAt": self.now()},
+                    )
+                elif action == "purge":
+                    unit.delete(agent_path)
+                    idx_path = document_path("hub_agent_orchestrated_tasks", owner, vault)
+                    orch_idx = unit.get(idx_path)
+                    if orch_idx and task in orch_idx.get("taskIds", []):
+                        unit.put(
+                            idx_path,
+                            {
+                                **orch_idx,
+                                "taskIds": [t for t in orch_idx["taskIds"] if t != task],
+                            },
+                        )
             unit.put(task_path(owner, vault, task), row)
             unit.put(op, {"taskId": task, "fingerprint": fp, "receipt": receipt})
             return snapshot(receipt)

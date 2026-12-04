@@ -81,6 +81,12 @@ def owner_capabilities(uid):
     }
 
 
+@owner_router.get("/{vault}/orchestrated-tasks")
+def orchestrated_tasks(vault: str, request: Request, user: Owner, service: OwnerService):
+    _invoke(lambda: control_transport(request))
+    return _invoke(lambda: service.orchestrated_tasks(user.uid, vault))
+
+
 @owner_router.get("/{vault}/tasks/{task}")
 def state(vault: str, task: str, request: Request, user: Owner, service: OwnerService):
     _invoke(lambda: control_transport(request))
