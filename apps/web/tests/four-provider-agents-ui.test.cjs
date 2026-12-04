@@ -463,6 +463,7 @@ test("direct BYOK onboarding sends direct-enroll without serverSealedAgentKeys o
       vault: { vaultId: "vault_A", userAuthority: null },
       async prepareDirectProviderSlot(args) {
         assert.equal(args.provider, "gemini");
+        assert.equal(args.hubOrigin, "https://agent-hub.run.app");
         return {
           registryUpdate: null,
           operationId: "direct_slot_" + "a".repeat(22),
@@ -479,8 +480,8 @@ test("direct BYOK onboarding sends direct-enroll without serverSealedAgentKeys o
     }),
     () => {},
     new AbortController().signal,
-    "https://mcp.foliocrew.com",
-    "https://mcp.foliocrew.com",
+    "https://agent-hub.run.app",
+    "https://mcp.foliocrew.app",
   );
   await controller.directEnrollProvider("gemini", makeV2ProviderState());
   const syntheticKey = ["test", "gemini", "byok", "key", "value"].join("_");
