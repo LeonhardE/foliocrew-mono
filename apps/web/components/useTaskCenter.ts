@@ -9,7 +9,11 @@ import {
 import type { TaskOverviewRead } from "@/lib/task-overview";
 import { useAuth } from "./AuthProvider";
 import type { HoldingsWorkspace } from "./useHoldingsWorkspace";
-import { isManualPreflightRead } from "@/lib/persistent-owner-routes";
+import {
+  BYOK_RUN_CLIENT_MS,
+  isByokRunWrite,
+  isManualPreflightRead,
+} from "@/lib/persistent-owner-routes";
 import { boundedJson, untilSignal } from "@/lib/workspace-cache";
 import type { TaskMetadata, Vault } from "@/lib/encrypted-types";
 import { readReportProviders } from "@/lib/report-provider-attribution";
@@ -232,7 +236,11 @@ export function useTaskCenter(
           timedOut = true;
           control.abort();
         },
-        controlsRead || isManualPreflightRead(path, method) ? 24_000 : 14_000,
+        isByokRunWrite(path, method)
+          ? BYOK_RUN_CLIENT_MS
+          : controlsRead || isManualPreflightRead(path, method)
+            ? 24_000
+            : 14_000,
       );
       try {
         const response = await untilSignal(
