@@ -4,10 +4,16 @@ import time
 from typing import Literal
 
 from folioview_shared.encrypted.authority import verify_registry
-from folioview_shared.encrypted.constants import CONTRACT_VERSION, MAX_READ_BYTES, MAX_SAFE_INTEGER
+from folioview_shared.encrypted.constants import (
+    CONTRACT_VERSION,
+    MAX_READ_BYTES,
+    MAX_SAFE_INTEGER,
+    MAX_STORED_DOCUMENT_BYTES,
+)
 from folioview_shared.encrypted.errors import ContractError
 from folioview_shared.encrypted.jsonutil import canonical_json
 from folioview_shared.encrypted.private_resources import PrivateRegistryCursor, source_index_digest
+from folioview_shared.encrypted.reference_history_v2 import encode_transport_history
 from folioview_shared.identity import owner_key
 
 from ..resources import ResourceUnavailable, SQLiteUserResourceStore
@@ -52,6 +58,17 @@ class RegistryUpdateReceipt(ClosedModel):
     requestDigest: Digest
     vaultVersion: Version
     registry: RegistryHead
+
+
+def check_history_advance_budget(bundles: list) -> None:
+    """Allow >1 MiB expanded histories only when compact transport form fits 768 KiB - 64 KiB."""
+    if len(canonical_json(bundles)) <= MAX_READ_BYTES - 65_536:
+        return
+    if len(bundles) > 32:
+        raise ContractError("payload_too_large")
+    compact = encode_transport_history(bundles)
+    if len(canonical_json(compact)) > MAX_STORED_DOCUMENT_BYTES - 65_536:
+        raise ContractError("payload_too_large")
 
 
 class RegistryUpdates:
@@ -112,8 +129,7 @@ class RegistryUpdates:
             if registry.registry_sequence != before.registry_sequence + 1:
                 raise ContractError("registry_conflict")
             _recipient_keys(registry, now)
-            if len(canonical_json([*bundles, value.registryBundle])) > MAX_READ_BYTES - 65_536:
-                raise ContractError("payload_too_large")
+            check_history_advance_budget([*bundles, value.registryBundle])
             cursor = PrivateRegistryCursor(registry, sample["registry"]["registryEpoch"])
             updated_registry = cursor.head()
             indexed = (

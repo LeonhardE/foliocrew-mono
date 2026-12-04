@@ -16,6 +16,9 @@ from app.private_resources.api import (
     HUB_AUTHORITY_PATH,
     PORTFOLIO_AUTHORITY_PATH,
     live_authority_views,
+    owner_current_vault,
+    require_google_user,
+    require_owner_proxy,
 )
 from app.private_resources.authority_cutover import (
     HANDOVERS,
@@ -43,6 +46,10 @@ from folioview_shared.encrypted.jsonutil import canonical_json
 from folioview_shared.encrypted.private_resources import (
     PRIVATE_AUTHORITY_PROFILE,
     source_index_digest,
+)
+from folioview_shared.encrypted.reference_history_v2 import (
+    TRANSPORT_HISTORY_FORMAT,
+    decode_transport_history,
 )
 
 
@@ -365,6 +372,87 @@ class AuthorityViewTests(unittest.TestCase):
             )
         with self.assertRaisesRegex(ContractError, "version_conflict"):
             self.viewer.lookup(fixture.UID, self.request, now=1001)
+
+    def test_opt_in_transport_v1_history_encoding_header_on_authority_and_owner_current(self):
+        verifier = Mock()
+        verifier.verify_private_authority_read.return_value = fixture.UID
+        internal_headers = {
+            "Authorization": "Bearer synthetic_workload",
+            "X-FolioView-Delegation": "synthetic_delegation",
+            "X-FolioView-Contract": CONTRACT_VERSION,
+        }
+        expected_owner = self.request["ownerSubject"]
+        with (
+            TestClient(app) as client,
+            patch("app.private_resources.api.time.time", return_value=1000),
+            patch("app.private_resources.api.configured_verifier", return_value=verifier),
+            patch.object(self.viewer.cutover, "_named_store"),
+            patch.dict(
+                app.dependency_overrides,
+                {
+                    live_authority_views: lambda: self.viewer,
+                },
+            ),
+            patch.dict("os.environ", {"USER_PRIVATE_SELECTED_OWNER": expected_owner}, clear=False),
+        ):
+            raw_resp = client.post(HUB_AUTHORITY_PATH, headers=internal_headers, json=self.request)
+            self.assertEqual(raw_resp.status_code, 200, raw_resp.text)
+            raw_history = raw_resp.json()["authority"]["registryHistory"]
+            self.assertIsInstance(raw_history, list)
+
+            compact_headers = {
+                **internal_headers,
+                "X-FolioView-History-Encoding": TRANSPORT_HISTORY_FORMAT,
+            }
+            compact_resp = client.post(
+                HUB_AUTHORITY_PATH,
+                headers=compact_headers,
+                json=self.request,
+            )
+            self.assertEqual(compact_resp.status_code, 200, compact_resp.text)
+            compact_history = compact_resp.json()["authority"]["registryHistory"]
+            self.assertIsInstance(compact_history, dict)
+            self.assertEqual(compact_history["format"], TRANSPORT_HISTORY_FORMAT)
+            self.assertEqual(decode_transport_history(compact_history), raw_history)
+
+            bad_resp = client.post(
+                HUB_AUTHORITY_PATH,
+                headers={**internal_headers, "X-FolioView-History-Encoding": "unsupported.v1"},
+                json=self.request,
+            )
+            self.assertEqual(bad_resp.status_code, 400)
+            self.assertEqual(bad_resp.json()["error"]["code"], "malformed_request")
+
+            owner_body = {
+                "contractVersion": CONTRACT_VERSION,
+                "profile": OWNER_CURRENT_PROFILE,
+                "ownerSubject": expected_owner,
+                "nonce": self.request["nonce"],
+            }
+            with patch.dict(
+                app.dependency_overrides,
+                {
+                    owner_current_vault: lambda: self.viewer,
+                    require_owner_proxy: lambda: None,
+                    require_google_user: lambda: Mock(uid=fixture.UID),
+                },
+            ):
+                raw_owner = client.post(
+                    "/api/v3/private-resources/vaults/current/read",
+                    json=owner_body,
+                )
+                self.assertEqual(raw_owner.status_code, 200, raw_owner.text)
+                self.assertEqual(raw_owner.json()["vault"]["registryHistory"], raw_history)
+                compact_owner = client.post(
+                    "/api/v3/private-resources/vaults/current/read",
+                    headers={"X-FolioView-History-Encoding": TRANSPORT_HISTORY_FORMAT},
+                    json=owner_body,
+                )
+                self.assertEqual(compact_owner.status_code, 200, compact_owner.text)
+                self.assertEqual(
+                    decode_transport_history(compact_owner.json()["vault"]["registryHistory"]),
+                    raw_history,
+                )
 
 
 class UserStartupWarmupTests(unittest.TestCase):

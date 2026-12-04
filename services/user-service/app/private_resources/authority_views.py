@@ -13,6 +13,7 @@ from folioview_shared.encrypted.private_resources import (
     private_authority_lookup,
     source_index_digest,
 )
+from folioview_shared.encrypted.reference_history_v2 import encode_transport_history
 from folioview_shared.identity import owner_key
 
 from ..resources import ResourceUnavailable
@@ -57,7 +58,7 @@ class PrivateAuthorityViews:
     def __init__(self, store):
         self.cutover = UserAuthorityCutover(store)
 
-    def owner_current(self, uid, nonce, *, now):
+    def owner_current(self, uid, nonce, *, now, compact_history=False):
         """Read the verified sealed archive and the current authority for the Owner."""
         self.cutover._named_store()
         owner = owner_key(uid)
@@ -82,6 +83,7 @@ class PrivateAuthorityViews:
             },
             now=now,
             _snapshot=(stored, head, source_index, None),
+            compact_history=compact_history,
         )["authority"]
         root = lookup["rootKeyId"]
         lifecycle = None
@@ -152,10 +154,10 @@ class PrivateAuthorityViews:
         check_read_response(result)
         return result
 
-    def hub_archive_retirement(self, uid, request, *, now):
+    def hub_archive_retirement(self, uid, request, *, now, compact_history=False):
         if request.get("consumer") != "hub" or request.get("sourceId") is not None:
             raise ContractError("insufficient_scope")
-        answer = self.lookup(uid, request, now=now)
+        answer = self.lookup(uid, request, now=now, compact_history=compact_history)
         head, retirement = PrivateArchiveLifecycle(self.cutover.store).retirement(
             uid, request["vaultId"], now
         )
@@ -165,7 +167,7 @@ class PrivateAuthorityViews:
         check_read_response(result)
         return result
 
-    def lookup(self, uid, request, *, now, _snapshot=None):
+    def lookup(self, uid, request, *, now, _snapshot=None, compact_history=False):
         checked = private_authority_lookup(request)
         owner, vault, source = owner_key(uid), checked["vaultId"], checked["sourceId"]
         if owner != checked["ownerSubject"]:
@@ -248,7 +250,9 @@ class PrivateAuthorityViews:
                             "sourcesDigest",
                         )
                     },
-                    "registryHistory": bundles,
+                    "registryHistory": (
+                        encode_transport_history(bundles) if compact_history else bundles
+                    ),
                     **selected,
                 },
             }

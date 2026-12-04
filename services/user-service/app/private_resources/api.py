@@ -23,6 +23,7 @@ from folioview_shared.encrypted.private_display_names import (
     DISPLAY_NAME_PROFILE,
     MAX_DISPLAY_COMMAND_BYTES,
 )
+from folioview_shared.encrypted.reference_history_v2 import TRANSPORT_HISTORY_FORMAT
 from folioview_shared.identity import owner_key
 from folioview_shared.service_identity import (
     GoogleCallerVerifier,
@@ -419,6 +420,15 @@ def owner_current_vault() -> PrivateAuthorityViews:
     return PrivateAuthorityViews(get_resource_store())
 
 
+def _compact_history(request: Request) -> bool:
+    values = request.headers.getlist("x-folioview-history-encoding")
+    if not values:
+        return False
+    if values == [TRANSPORT_HISTORY_FORMAT]:
+        return True
+    raise ContractError("malformed_request")
+
+
 @router.post("/current/read")
 async def read_owner_current_vault(
     request: Request,
@@ -427,13 +437,18 @@ async def read_owner_current_vault(
     view: Annotated[PrivateAuthorityViews, Depends(owner_current_vault)],
     _: Annotated[None, Depends(require_owner_proxy)],
 ):
+    compact_history = _compact_history(request)
     value = await body(request, OwnerCurrentVaultRequest, maximum=4096)
     subject = owner_key(user.uid)
     require_selected_private_owner(subject)
     if value.ownerSubject != subject:
         raise ContractError("not_found")
     result = await run_in_threadpool(
-        view.owner_current, user.uid, value.nonce, now=int(time.time())
+        view.owner_current,
+        user.uid,
+        value.nonce,
+        now=int(time.time()),
+        compact_history=compact_history,
     )
     _uncached_private(response)
     return result
@@ -741,6 +756,7 @@ async def _authority_result(request, response, lookup, consumer, path, caller_en
     require_v2(request)
     if request.url.query:
         raise ContractError("unsupported_query")
+    compact_history = _compact_history(request)
     authorization = request.headers.getlist("authorization")
     delegation = request.headers.getlist("x-folioview-delegation")
     if len(authorization) != 1 or len(delegation) != 1:
@@ -775,7 +791,9 @@ async def _authority_result(request, response, lookup, consumer, path, caller_en
         }[error.code]
         raise ContractError(code) from None
     require_selected_private_owner(owner_key(uid))
-    result = await run_in_threadpool(lookup, uid, value, now=int(time.time()))
+    result = await run_in_threadpool(
+        lookup, uid, value, now=int(time.time()), compact_history=compact_history
+    )
     _uncached_private(response)
     return result
 
