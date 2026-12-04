@@ -1390,7 +1390,7 @@ export class PersistentExperienceController {
   }
   async directEnrollProvider(provider: ProviderId, providerState?: Json) {
     const v = this.vault();
-    const hubOrigin = this.currentBrandOrigin() || this.currentHubOrigin();
+    const hubOrigin = this.currentHubOrigin() || this.currentBrandOrigin();
     if (!hubOrigin) fail("verification_failed");
     const currentState =
       providerState ??
