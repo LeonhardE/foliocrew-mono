@@ -222,3 +222,41 @@ class BrandedNativeOriginTests(unittest.TestCase):
         )
         path = f"/agent/v3/client/{VERSION}/client.mjs"
         self.assertEqual(self.client.post(path, headers=self.proof("POST", path)).status_code, 404)
+
+    def test_branded_options_preflight_allows_only_mcp_v4_flow(self):
+        valid_path = "/api/v4/mcp-authorizations/v4_request_" + ("x" * 43) + "/pending"
+        ok = self.client.options(
+            valid_path,
+            headers={
+                **self.proof("OPTIONS", valid_path, origin="https://owner.example"),
+                "origin": "https://owner.example",
+                "access-control-request-method": "POST",
+                "access-control-request-headers": "authorization,content-type,x-folioview-contract",
+            },
+        )
+        self.assertEqual(ok.status_code, 204)
+        self.assertEqual(ok.headers["access-control-allow-origin"], "https://owner.example")
+        self.assertEqual(ok.headers["access-control-allow-credentials"], "true")
+        self.assertEqual(ok.headers["cache-control"], "no-store")
+
+        self.assertEqual(
+            self.client.options(
+                valid_path,
+                headers={
+                    "origin": "https://owner.example",
+                    "access-control-request-method": "POST",
+                    "host": "mcp.foliocrew.app",
+                },
+            ).status_code,
+            403,
+        )
+        for non_flow_path in ("/mcp/v4", "/oauth/v4/token"):
+            resp = self.client.options(
+                non_flow_path,
+                headers={
+                    **self.proof("OPTIONS", non_flow_path, origin="https://owner.example"),
+                    "origin": "https://owner.example",
+                    "access-control-request-method": "POST",
+                },
+            )
+            self.assertEqual(resp.status_code, 404)

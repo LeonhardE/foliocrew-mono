@@ -17,7 +17,7 @@ from .byok_routes import provider_byok_router, task_byok_router
 from .catalogue import close_shared_clients
 from .catalogue import router as catalogue_router
 from .errors import HubErrors
-from .mcp_v4_routes import get_branded_mcp_v4_oauth
+from .mcp_v4_routes import McpV4CorsMiddleware, get_branded_mcp_v4_oauth
 from .mcp_v4_routes import owner_router as mcp_v4_owner_router
 from .mcp_v4_routes import router as mcp_v4_router
 from .mcp_v4_server import install_mcp_v4
@@ -128,6 +128,7 @@ app.include_router(native_connections_router)
 app.include_router(mcp_v4_router)
 app.include_router(mcp_v4_owner_router)
 app.add_middleware(HubErrors)
+app.add_middleware(McpV4CorsMiddleware)
 app.add_middleware(AgentEdgeIngress)
 install_native_mcp(app, branded_factory=get_branded_native_transport)
 install_mcp_v4(app, branded_factory=get_branded_mcp_v4_oauth)
