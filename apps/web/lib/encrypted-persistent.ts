@@ -48,6 +48,7 @@ import {
   CREDENTIAL_NOTICE_SECONDS,
 } from "../../../packages/encrypted-workspace/dist/core.mjs";
 import { VaultError, type Json, type Vault, type RegistryBundle } from "./encrypted-types";
+import { decodeTransportHistory } from "./reference-history";
 import { sealHoldingsFacts } from "../../../packages/encrypted-workspace/valuation/dist/holdings.mjs";
 const ALL_PROVIDERS = ["muse", "chatgpt", "claude", "gemini"] as const;
 const b64url = (value: Uint8Array) =>
@@ -671,7 +672,7 @@ export class PersistentOwner {
     const registry = await this.registry();
     return { identity: await this.actor(state.identity, state.binding, registry), registry };
   }
-  private async certifyAgent(p: Json) {
+  private async certifyAgent(p: Json, options?: { orchestrate?: boolean }) {
     const v = this.ctx.vault,
       registry = await this.registry();
     const bundle = copy(v.registryHistory.at(-1)!);
@@ -717,7 +718,12 @@ export class PersistentOwner {
           issuerKeyId: v.rootKeyId,
           notBefore: now,
           expiresAt: now + DEFAULT_CREDENTIAL_SECONDS,
-          capabilities: role === "agent_sig" ? ["run_request", "result_write"] : [],
+          capabilities:
+            role === "agent_sig"
+              ? options?.orchestrate
+                ? ["run_request", "result_write", "task_orchestrate"]
+                : ["run_request", "result_write"]
+              : [],
         };
         validate("KeyCertificatePayload", certificate);
         bundle.entries.push({
@@ -2305,11 +2311,13 @@ export class PersistentOwner {
       fail();
     // Select an issuance snapshot from the already verified owner's current Root chain.
     const prefix = this.through(c.registrySequence);
-    if (
-      !Array.isArray(record.registryHistory) ||
-      !same(record.registryHistory.slice(0, prefix.length), prefix)
-    )
+    let history: RegistryBundle[];
+    try {
+      history = decodeTransportHistory<RegistryBundle>(record.registryHistory);
+    } catch {
       fail();
+    }
+    if (!Array.isArray(history) || !same(history.slice(0, prefix.length), prefix)) fail();
     const registry = await this.registry(prefix, receipt.receivedAt);
     await registry.binding(record.binding, record.identity, record.identity, c.issuedAt);
     matchBinding(c, record.identity);
@@ -2419,14 +2427,17 @@ export class PersistentOwner {
     const agentId = randomId("agent_");
     const sigPair = await generateAgentKeyPair(true);
     const encPair = await generateAgentKeyPair(false);
-    const prepared = await this.certifyAgent({
-      connectionId: args.connectionId,
-      clientId: args.clientId,
-      agentId,
-      intentId: setupIntentId,
-      signingPublicJwk: sigPair.publicJwk,
-      encryptionPublicJwk: encPair.publicJwk,
-    });
+    const prepared = await this.certifyAgent(
+      {
+        connectionId: args.connectionId,
+        clientId: args.clientId,
+        agentId,
+        intentId: setupIntentId,
+        signingPublicJwk: sigPair.publicJwk,
+        encryptionPublicJwk: encPair.publicJwk,
+      },
+      { orchestrate: true },
+    );
     const binding = prepared.body.command;
     const accepted = await this.registry(
       prepared.registryUpdate

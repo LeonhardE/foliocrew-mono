@@ -24,6 +24,7 @@ async function createHarness({ coreSource } = {}) {
       "encrypted-types",
       "encrypted-core",
       "encrypted-display-names",
+      "reference-history",
       "encrypted-persistent",
       "holdings-csv",
       "holdings-facts",

@@ -625,6 +625,7 @@ test("Root-verified renewal restores only original continuing scope; latest revo
     "ajv/dist/2020": require("ajv/dist/2020"),
     "ajv-formats": require("ajv-formats"),
     "../../../../packages/encrypted-workspace/schemas.json": require("../../../packages/encrypted-workspace/schemas.json"),
+    "../reference-history": compile("../lib/reference-history.ts"),
     "./owner-transport": transport,
   });
   const route = `/api/v3/agent-credentials/${state.identity.vaultId}/${state.identity.connectionId}/restoration/${oldSource.state.source.connectionId}/${oldSource.state.source.bindingFingerprint}`;

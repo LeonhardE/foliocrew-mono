@@ -11,7 +11,7 @@ function checkOwnerLoop(useFacts) {
   const repo = path.resolve(__dirname, "../../.."),
     directory = mkdtempSync(path.join(os.tmpdir(), "folioview-persistent-owner-"));
   try {
-    for (const name of ["encrypted-types", "encrypted-persistent"]) {
+    for (const name of ["reference-history", "encrypted-types", "encrypted-persistent"]) {
       const filename = path.join(repo, "apps/web/lib", name + ".ts");
       let { code } = transformSync(readFileSync(filename, "utf8"), {
         filename,
@@ -20,6 +20,7 @@ function checkOwnerLoop(useFacts) {
       });
       code = code
         .replace(/from "\.\/encrypted-types"/g, 'from "./encrypted-types.mjs"')
+        .replace(/from "\.\/reference-history"/g, 'from "./reference-history.mjs"')
         .replace(
           '"../../../packages/encrypted-workspace/dist/core.mjs"',
           JSON.stringify(
@@ -95,6 +96,7 @@ function checkOwnerLoop(useFacts) {
       "ajv/dist/2020": require("ajv/dist/2020"),
       "ajv-formats": require("ajv-formats"),
       "../../../../packages/encrypted-workspace/schemas.json": require("../../../packages/encrypted-workspace/schemas.json"),
+      "../reference-history": compile("../lib/reference-history.ts"),
       "./owner-transport": transport,
     });
     for (const [route, method, body, operation] of JSON.parse(

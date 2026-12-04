@@ -104,11 +104,13 @@ async function stack(options = {}) {
     "./owner-transport": transport,
   });
   const persistentRoutes = compile("../lib/persistent-owner-routes.ts");
+  const referenceHistory = compile("../lib/reference-history.ts");
   const persistentContracts = server("persistent-owner-contracts", {
     "server-only": {},
     "ajv/dist/2020": require("ajv/dist/2020"),
     "ajv-formats": require("ajv-formats"),
     "../../../../packages/encrypted-workspace/schemas.json": require("../../../packages/encrypted-workspace/schemas.json"),
+    "../reference-history": referenceHistory,
     "./owner-transport": transport,
   });
   const nativeBridge = compile(
@@ -118,6 +120,7 @@ async function stack(options = {}) {
   );
   const hub = server("hub-owner", {
     "../connection-summary": compile("../lib/connection-summary.ts"),
+    "../reference-history": referenceHistory,
     "./task-center-owner": server("task-center-owner", {
       "../persistent-owner-routes": persistentRoutes,
       "server-only": {},

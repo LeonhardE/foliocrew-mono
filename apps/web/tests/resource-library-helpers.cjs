@@ -73,6 +73,8 @@ function compile(file, imports = {}, globals = {}) {
         });
       if (["@/lib/holdings-facts", "./holdings-facts"].includes(name))
         return compile("../lib/holdings-facts.ts");
+      if (["@/lib/reference-history", "../reference-history", "./reference-history"].includes(name))
+        return compile("../lib/reference-history.ts");
       assert.ok(Object.hasOwn(imports, name), name);
       return imports[name];
     },

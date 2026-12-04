@@ -2,6 +2,7 @@ import "server-only";
 import Ajv2020 from "ajv/dist/2020";
 import addFormats from "ajv-formats";
 import schemas from "../../../../packages/encrypted-workspace/schemas.json";
+import { validTransportHistory } from "../reference-history";
 import { CONTRACT, fields, record, integer, signedObject } from "./owner-transport";
 const ajv = new Ajv2020({ strict: false, allErrors: false, validateFormats: true });
 addFormats(ajv);
@@ -573,10 +574,11 @@ export function persistentResponse(
       formal("PersistentAgentIdentity", v.identity) &&
       signedObject(v.binding) &&
       formal("PublicJWK", v.rootJwk) &&
-      Array.isArray(v.registryHistory) &&
-      v.registryHistory.length >= 1 &&
-      v.registryHistory.length <= 32 &&
-      v.registryHistory.every((x) => formal("RegistryBundle", x))
+      ((Array.isArray(v.registryHistory) &&
+        v.registryHistory.length >= 1 &&
+        v.registryHistory.length <= 32 &&
+        v.registryHistory.every((x) => formal("RegistryBundle", x))) ||
+        validTransportHistory(v.registryHistory))
     );
   }
   if (p[3] === "persistent-plans")

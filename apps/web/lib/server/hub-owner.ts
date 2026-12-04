@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { readResourceDisplay, RESOURCE_DISPLAY_PATH } from "../resource-display";
+import { TRANSPORT_HISTORY_FORMAT } from "../reference-history";
 import "server-only";
 import {
   parseTaskDetail,
@@ -679,6 +680,13 @@ export function createHubProxy(options: Options = {}) {
       )
         setBudget(20_000);
       const uid = await verifyOwner(token, config!.project, signal);
+      const pathname = path.split("?", 1)[0];
+      if (
+        request.method === "GET" &&
+        /^\/api\/v2\/persistent-results\/[^/]+\/[^/]+$/.test(pathname)
+      ) {
+        headers.set("X-FolioView-History-Encoding", TRANSPORT_HISTORY_FORMAT);
+      }
       const response = await until(
         send(config!.origin + path, {
           method: request.method,
@@ -699,7 +707,6 @@ export function createHubProxy(options: Options = {}) {
         void response.body?.cancel().catch(() => {});
         fail("authorization_unavailable");
       }
-      const pathname = path.split("?", 1)[0];
       return timeProxyResponse(
         await forwardResponse(response, signal, (body) =>
           pathname === RESOURCE_DISPLAY_PATH

@@ -11,7 +11,7 @@ test("provider activation atomically replaces the current credential and recover
   const repo = path.resolve(__dirname, "../../.."),
     directory = mkdtempSync(path.join(os.tmpdir(), "folioview-persistent-owner-"));
   try {
-    for (const name of ["encrypted-types", "encrypted-persistent"]) {
+    for (const name of ["encrypted-types", "reference-history", "encrypted-persistent"]) {
       const filename = path.join(repo, "apps/web/lib", name + ".ts");
       let { code } = transformSync(readFileSync(filename, "utf8"), {
         filename,
@@ -20,6 +20,7 @@ test("provider activation atomically replaces the current credential and recover
       });
       code = code
         .replace(/from "\.\/encrypted-types"/g, 'from "./encrypted-types.mjs"')
+        .replace(/from "\.\/reference-history"/g, 'from "./reference-history.mjs"')
         .replace(
           '"../../../packages/encrypted-workspace/dist/core.mjs"',
           JSON.stringify(

@@ -3,6 +3,7 @@ import "server-only";
 import canonicalize from "canonicalize";
 import { createHash } from "node:crypto";
 import { displayNameResponse } from "../display-name-contract";
+import { TRANSPORT_HISTORY_FORMAT, validTransportHistory } from "../reference-history";
 import {
   HOLDINGS_REGISTRATION_PROFILE,
   ORIGINAL_REGISTRY_HEAD_PROFILE,
@@ -500,10 +501,13 @@ function validReply(body: unknown, input: Json, expectedDigest: string) {
       !matches(body.vault.rootJwk.x, KEY) ||
       !matches(body.vault.rootJwk.y, KEY) ||
       !integer(body.vault.version, 2) ||
-      !Array.isArray(body.vault.registryHistory) ||
-      body.vault.registryHistory.length < 1 ||
-      body.vault.registryHistory.length > 129 ||
-      !body.vault.registryHistory.every(registryBundle) ||
+      !(
+        (Array.isArray(body.vault.registryHistory) &&
+          body.vault.registryHistory.length >= 1 &&
+          body.vault.registryHistory.length <= 129 &&
+          body.vault.registryHistory.every(registryBundle)) ||
+        validTransportHistory(body.vault.registryHistory)
+      ) ||
       (body.vault.archive !== null &&
         (!archiveEnvelope(body.vault.archive, input.ownerSubject, body.vault.vaultId) ||
           body.vault.archive.rootKeyId !== body.vault.rootKeyId)) ||
@@ -752,6 +756,9 @@ export function createUserRecoveryProxy(options: Options = {}) {
             "Content-Type": "application/json",
             "X-FolioView-Contract": CONTRACT,
             "X-FolioView-Proxy-Authorization": `Bearer ${token}`,
+            ...(rule.profile === OWNER_CURRENT_PROFILE
+              ? { "X-FolioView-History-Encoding": TRANSPORT_HISTORY_FORMAT }
+              : {}),
           },
           body: raw,
           signal,
