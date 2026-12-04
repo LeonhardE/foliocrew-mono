@@ -1,5 +1,4 @@
 /** Trusted owner Worker composition. Root/reader handles never leave this module's caller. */
-import { generalDecrypt } from "jose";
 import {
   Registry,
   CONTRACT,
@@ -2948,7 +2947,18 @@ export class PersistentOwner {
     const key = await this.ctx.reader(c.recipients.map((r: Json) => r.keyId));
     return openLocalReportImport(record.envelope, key, c);
   }
-  async openOrchestratedTaskCarrier(item: Json): Promise<Json> {
+  async openOrchestratedTaskCarrier(
+    item: Json,
+    decryptJwe: (
+      jwe: Json,
+      key: CryptoKey,
+      options: { keyManagementAlgorithms: string[]; contentEncryptionAlgorithms: string[] },
+    ) => Promise<{
+      plaintext: Uint8Array;
+      protectedHeader?: Json;
+      additionalAuthenticatedData?: Uint8Array;
+    }>,
+  ): Promise<Json> {
     if (!item || typeof item !== "object" || !item.carrier || typeof item.carrier !== "object")
       fail("invalid_data");
     const { proof, jwe, context: c } = item.carrier;
@@ -3005,7 +3015,7 @@ export class PersistentOwner {
     const key = await this.ctx.reader(c.recipients);
     let plaintext: Uint8Array | undefined;
     try {
-      const opened = await generalDecrypt(jwe, key, {
+      const opened = await decryptJwe(jwe, key, {
         keyManagementAlgorithms: ["ECDH-ES+A256KW"],
         contentEncryptionAlgorithms: ["A256GCM"],
       });

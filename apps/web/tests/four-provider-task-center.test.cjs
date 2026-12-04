@@ -906,7 +906,6 @@ test("Worker Owner seals & opens local ChatGPT Free report import carrier with r
       code = code
         .replace(/from "\.\/encrypted-types"/g, 'from "./encrypted-types.mjs"')
         .replace(/from "\.\/reference-history"/g, 'from "./reference-history.mjs"')
-        .replace('"jose"', JSON.stringify(pathToFileURL(require.resolve("jose")).href))
         .replace(
           '"../../../packages/encrypted-workspace/dist/core.mjs"',
           JSON.stringify(
@@ -1214,7 +1213,6 @@ test("PersistentOwner.taskCenterState verifies executionRoute and modelId and re
       code = code
         .replace(/from "\.\/encrypted-types"/g, 'from "./encrypted-types.mjs"')
         .replace(/from "\.\/reference-history"/g, 'from "./reference-history.mjs"')
-        .replace('"jose"', JSON.stringify(pathToFileURL(require.resolve("jose")).href))
         .replace(
           '"../../../packages/encrypted-workspace/dist/core.mjs"',
           JSON.stringify(
@@ -1965,7 +1963,9 @@ test("PersistentOwner MCP v4 and direct slot enrollment issue task_orchestrate o
     });
     assert.equal(verifiedState.taskId, "task_orch_1");
 
-    const { GeneralEncrypt } = await import(pathToFileURL(require.resolve("jose")).href);
+    const { GeneralEncrypt, generalDecrypt } = await import(
+      pathToFileURL(require.resolve("jose")).href
+    );
     const carrierCtx = {
       ownerSubject,
       vaultId,
@@ -2012,12 +2012,15 @@ test("PersistentOwner MCP v4 and direct slot enrollment issue task_orchestrate o
       agentSigKid,
       "fv-control+jws",
     );
-    const decryptedOrch = await orchOwner.openOrchestratedTaskCarrier({
-      taskId: "task_orch_1",
-      taskVersion: 1,
-      executionEpoch: 1,
-      carrier: { proof: orchProof, jwe: jweMsg, context: carrierCtx },
-    });
+    const decryptedOrch = await orchOwner.openOrchestratedTaskCarrier(
+      {
+        taskId: "task_orch_1",
+        taskVersion: 1,
+        executionEpoch: 1,
+        carrier: { proof: orchProof, jwe: jweMsg, context: carrierCtx },
+      },
+      generalDecrypt,
+    );
     assert.equal(decryptedOrch.name, "Agent Watchlist Task");
     assert.equal(decryptedOrch.goal, "Summarize watchlist moves");
   } finally {

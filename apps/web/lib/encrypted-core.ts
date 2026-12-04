@@ -6273,7 +6273,9 @@ export class VaultCore {
     exact(args, ["item"]);
     const raw = await (
       await this.persistentOwner(undefined, false)
-    ).openOrchestratedTaskCarrier(args.item);
+    ).openOrchestratedTaskCarrier(args.item, (jwe, key, opts) =>
+      generalDecrypt(jwe as Parameters<typeof generalDecrypt>[0], key, opts),
+    );
     return checkedTaskContent(raw as TaskContent, args.item.resourceBindings);
   }
   async prepareTaskCenterControl(args: Json) {
