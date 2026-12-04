@@ -135,6 +135,16 @@ function harness(authOverride, ownerRequest, readRequest, otherRequest, originCo
     timerDelays.set(n, delay);
     return n;
   };
+  const windowObj = {
+    addEventListener: (event, listener) => events.set(event, listener),
+    removeEventListener: (event) => events.delete(event),
+    ...(originConfig?.windowProps ?? {}),
+  };
+  const handoff = compile(
+    "../lib/mcp-v4-handoff.ts",
+    { "./connection-summary": compile("../lib/connection-summary.ts") },
+    originConfig?.windowProps ? { window: windowObj, URL, URLSearchParams } : {},
+  );
   const hook = compile(
     "../components/usePersistentWorkspace.ts",
     {
@@ -159,17 +169,12 @@ function harness(authOverride, ownerRequest, readRequest, otherRequest, originCo
       },
       "@/lib/persistent-experience-controller": controller,
       "@/lib/connection-summary": compile("../lib/connection-summary.ts"),
-      "@/lib/mcp-v4-handoff": compile("../lib/mcp-v4-handoff.ts", {
-        "./connection-summary": compile("../lib/connection-summary.ts"),
-      }),
+      "@/lib/mcp-v4-handoff": handoff,
       "@/lib/agent-connections": compile("../lib/agent-connections.ts"),
     },
     {
       document,
-      window: {
-        addEventListener: (event, listener) => events.set(event, listener),
-        removeEventListener: (event) => events.delete(event),
-      },
+      window: windowObj,
       Headers,
       setTimeout: timer,
       clearTimeout: (n) => timers.delete(n),
@@ -1770,5 +1775,99 @@ test("reload waits when originPending outlasts summary/refreshVault and fails cl
     assert.equal(failedModel.loadError, true);
   } finally {
     failedOrigin.close();
+  }
+});
+
+test("MCP v4 pending compares raw vaultId against active vault ID rather than composite scope", async () => {
+  const storage = new Map();
+  let replacedUrl = null;
+  let nextVaultId = "vault_A";
+  const requestId = "v4_request_" + "a".repeat(43);
+  const windowProps = {
+    location: {
+      href: `https://hub.foliocrew.app/agents?mcpV4Request=${requestId}`,
+      search: `?mcpV4Request=${requestId}`,
+    },
+    history: {
+      replaceState: (_state, _unused, url) => {
+        replacedUrl = url;
+        windowProps.location.href = `https://hub.foliocrew.app${url}`;
+        windowProps.location.search = url.includes("?") ? "?" + url.split("?", 2)[1] : "";
+      },
+    },
+    sessionStorage: {
+      getItem: (key) => storage.get(key) ?? null,
+      setItem: (key, value) => storage.set(key, String(value)),
+      removeItem: (key) => storage.delete(key),
+    },
+  };
+  const basePending = {
+    contractVersion: "folioview.agent-workspace.v2.0",
+    profile: "folioview.mcp-v4-oauth.v1",
+    requestId,
+    clientId: "dcr_client_1",
+    connectionId: "connection_1",
+    provider: "claude",
+    slotId: "provider_slot_1",
+    scope: "mcp:v4",
+    locale: null,
+    status: "pending",
+    expiresAt: 2000000000,
+    audience: "https://mcp.foliocrew.app",
+    resource: "https://mcp.foliocrew.app/mcp/v4",
+    currentSlot: null,
+    retirementCandidates: [],
+  };
+
+  const match = harness(
+    {
+      status: "authenticated",
+      sessionKey: "owner_A:login1",
+      agentHubConfigured: true,
+      requestPrivate: async () => Response.json({}),
+      requestMcpV4Authorization: async () => ({ ...basePending, vaultId: nextVaultId }),
+    },
+    null,
+    () => Response.json(summaryBody([])),
+    undefined,
+    { windowProps },
+  );
+  try {
+    match.render();
+    const model = await match.settle();
+    assert.equal(replacedUrl, "/agents");
+    assert.equal(model.mcpV4Error, "");
+    assert.equal(model.mcpV4Busy, false);
+    assert.equal(model.mcpV4Pending?.vaultId, "vault_A");
+    assert.equal(model.mcpV4Pending?.provider, "claude");
+    assert.ok(storage.get("fc.mcpV4Request"));
+  } finally {
+    match.close();
+  }
+
+  storage.set("fc.mcpV4Request", JSON.stringify({ requestId, locale: null }));
+  nextVaultId = "vault_OTHER";
+  const mismatch = harness(
+    {
+      status: "authenticated",
+      sessionKey: "owner_A:login1",
+      agentHubConfigured: true,
+      requestPrivate: async () => Response.json({}),
+      requestMcpV4Authorization: async () => ({ ...basePending, vaultId: nextVaultId }),
+    },
+    null,
+    () => Response.json(summaryBody([])),
+    undefined,
+    { windowProps },
+  );
+  try {
+    mismatch.render();
+    const model = await mismatch.settle();
+    assert.equal(model.mcpV4Pending, null);
+    assert.equal(model.mcpV4Busy, false);
+    assert.equal(model.mcpV4Error, "vault_mismatch");
+    assert.equal(storage.get("fc.mcpV4Request") ?? null, null);
+  } finally {
+    mismatch.close();
   }
 });

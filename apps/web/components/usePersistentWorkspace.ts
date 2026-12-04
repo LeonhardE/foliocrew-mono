@@ -124,6 +124,7 @@ export function usePersistentWorkspace(
       ? `${owner}:${workspace.vault?.vaultId ?? "unavailable"}:${workspace.vaultGeneration}`
       : null;
   const scope = visible ? sessionScope : null;
+  const vaultId = workspace.vault?.vaultId ?? null;
   const [state, setState] = useState<State>(initial);
   const live = useRef({
     auth,
@@ -820,22 +821,25 @@ export function usePersistentWorkspace(
       setState((s) => (s.hasQueuedMcpV4 ? s : { ...s, hasQueuedMcpV4: true }));
     }
   }, [active]);
+  const { agentHubConfigured, requestMcpV4Authorization } = auth;
   useEffect(() => {
-    if (!active || !scope || !owner || !auth.agentHubConfigured) return;
+    if (!active || !scope || !vaultId || !owner || !agentHubConfigured) return;
     const persisted = readPersistedMcpV4Request();
     if (!persisted || mcpV4FetchedRef.current === persisted.requestId) return;
     mcpV4FetchedRef.current = persisted.requestId;
     const controller = new AbortController();
+    let settled = false;
     setState((s) => ({ ...s, mcpV4Busy: true, mcpV4Error: "" }));
-    void auth
-      .requestMcpV4Authorization("pending", persisted.requestId, {}, owner, {
-        signal: controller.signal,
-      })
+    void requestMcpV4Authorization("pending", persisted.requestId, {}, owner, {
+      signal: controller.signal,
+    })
       .then((raw) => {
         const pending = readMcpV4PendingState(raw);
-        if (pending.vaultId && pending.vaultId !== scope) {
+        const currentVaultId = live.current.workspace.vault?.vaultId ?? null;
+        if (pending.vaultId && pending.vaultId !== currentVaultId) {
           throw new Error("vault_mismatch");
         }
+        settled = true;
         setState((s) => ({
           ...s,
           mcpV4Pending: pending,
@@ -846,6 +850,7 @@ export function usePersistentWorkspace(
       })
       .catch((error) => {
         if (controller.signal.aborted) return;
+        settled = true;
         const message = error instanceof Error ? error.message : "request_failed";
         if (["not_found", "expired", "already_completed", "vault_mismatch"].includes(message)) {
           clearPersistedMcpV4Request();
@@ -858,8 +863,13 @@ export function usePersistentWorkspace(
           hasQueuedMcpV4: false,
         }));
       });
-    return () => controller.abort();
-  }, [active, auth, owner, scope]);
+    return () => {
+      controller.abort();
+      if (!settled && mcpV4FetchedRef.current === persisted.requestId) {
+        mcpV4FetchedRef.current = null;
+      }
+    };
+  }, [active, agentHubConfigured, owner, requestMcpV4Authorization, scope, vaultId]);
   const approveMcpV4Authorization = useCallback(
     async (includeHoldings = false) => {
       const pending = live.current.owner ? state.mcpV4Pending : null;
