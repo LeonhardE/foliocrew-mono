@@ -365,10 +365,23 @@ export function TaskCenterView({
     onEditingChange?.(mode === "edit");
     return () => onEditingChange?.(false);
   }, [mode, onEditingChange]);
+  const selectedOrchestrated = selected ? model.orchestratedById?.[selected.taskId] : undefined;
+  const pendingConsent = detectPendingConsent({
+    record: selectedOrchestrated?.pendingConsentAssignments
+      ? {
+          ...(record ?? {}),
+          pendingConsentAssignments: selectedOrchestrated.pendingConsentAssignments,
+        }
+      : record,
+    resourceBindings: model.bindings,
+  });
+  const pendingConsentVisible = Boolean(
+    pendingConsent.needed && writable && selected?.status === "active",
+  );
   useEffect(() => {
-    onRunAgentsChange?.(choosingRun || localBusy || approvingConsent);
+    onRunAgentsChange?.(choosingRun || localBusy || approvingConsent || pendingConsentVisible);
     return () => onRunAgentsChange?.(false);
-  }, [choosingRun, localBusy, approvingConsent, onRunAgentsChange]);
+  }, [choosingRun, localBusy, approvingConsent, pendingConsentVisible, onRunAgentsChange]);
   const runConnectionsPending = Boolean(
     persistent && persistent.loaded === false && !persistent.loadError,
   );
@@ -963,26 +976,19 @@ export function TaskCenterView({
       setLocalBusy(false);
     }
   };
-  const selectedOrchestrated = selected ? model.orchestratedById?.[selected.taskId] : undefined;
-  const pendingConsent = detectPendingConsent({
-    record: selectedOrchestrated?.pendingConsentAssignments
-      ? {
-          ...(record ?? {}),
-          pendingConsentAssignments: selectedOrchestrated.pendingConsentAssignments,
-        }
-      : record,
-    resourceBindings: model.bindings,
-  });
   const approvePendingConsent = async (targetProviders: ProviderId[]) => {
     if (!selected || !record || !persistent || busy) return;
     setApprovingConsent(true);
     setLocalError("");
+    setConsentNotice(false);
     try {
       const state = await center.api(center.base(selected.taskId));
       const previous = persistent.tasks.find((v) => v.taskId === selected.taskId)?.authority;
+      let approvedCount = 0;
       for (const provider of targetProviders) {
         const view = available.find((v) => v.connection.provider === provider);
         if (!view) continue;
+        approvedCount++;
         if (selectedOrchestrated && !selectedOrchestrated.ownerTaskExists) {
           await persistent.executeTaskActivation(async (controller, api) => {
             await controller.approveOrchestratedTask(view.connection, selected, {
@@ -1043,6 +1049,7 @@ export function TaskCenterView({
           return true;
         });
       }
+      if (!approvedCount) throw Error("connection_unavailable");
       await Promise.all([
         (
           center.load as (
@@ -2186,7 +2193,7 @@ export function TaskCenterView({
                           <button
                             type="button"
                             className={styles.primary}
-                            disabled={busy || approvingConsent}
+                            disabled={busy || approvingConsent || runConnectionsPending}
                             onClick={() => void approvePendingConsent(pendingConsent.providers)}
                           >
                             {approvingConsent ? t("approvingConsent") : t("approveConsentAction")}
