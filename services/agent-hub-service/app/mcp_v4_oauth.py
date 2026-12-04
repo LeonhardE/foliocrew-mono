@@ -52,7 +52,7 @@ from .agent_rollout import (
     owner_allowed,
     require_owner_enrollment,
 )
-from .native_origin import BRAND_MCP_V4_RESOURCE, BRAND_ORIGIN, branded_native_request
+from .native_origin import BRAND_ORIGIN, branded_native_request
 from .native_transport import (
     USER_AUTHORITY_TRANSITION,
     NativeConnectionOwnerService,
@@ -119,6 +119,7 @@ OFFICIAL_EXACT_REDIRECTS = {
     "https://muse.ai/oauth/callback": "muse",
     "https://www.muse.ai/oauth/callback": "muse",
     "https://poppy.muse.ai/oauth/callback": "muse",
+    "https://agent.meta.ai/api/hatch/oauth/callback": "muse",
 }
 GEMINI_REDIRECT_PREFIX = "https://oauth-redirect.googleusercontent.com/r/"
 
@@ -325,8 +326,16 @@ class McpV4OAuthService:
             "registration_endpoint": self.config.issuer + "/register",
             "response_types_supported": ["code"],
             "grant_types_supported": ["authorization_code", "refresh_token"],
-            "token_endpoint_auth_methods_supported": ["none", "client_secret_basic"],
-            "revocation_endpoint_auth_methods_supported": ["none", "client_secret_basic"],
+            "token_endpoint_auth_methods_supported": [
+                "none",
+                "client_secret_basic",
+                "client_secret_post",
+            ],
+            "revocation_endpoint_auth_methods_supported": [
+                "none",
+                "client_secret_basic",
+                "client_secret_post",
+            ],
             "code_challenge_methods_supported": ["S256"],
             "scopes_supported": [MCP_V4_SCOPE],
             "ui_locales_supported": list(SUPPORTED_LOCALES),
@@ -369,6 +378,7 @@ class McpV4OAuthService:
     def _authenticate_client(self, unit, form: dict, headers: dict[str, str]) -> _ResolvedClient:
         basic = _basic_auth(headers)
         form_id = form.get("client_id")
+        form_secret = form.get("client_secret")
         if basic is not None and form_id is not None and form_id != basic[0]:
             raise OAuthFailure("invalid_client", 401)
         client_id = basic[0] if basic is not None else form_id
@@ -377,30 +387,29 @@ class McpV4OAuthService:
             raise OAuthFailure("invalid_client", 401)
         if client.method == "client_secret_basic":
             if (
-                basic is None
+                form_secret is not None
+                or basic is None
                 or not client.secret_hash
                 or not secrets.compare_digest(client.secret_hash, digest(basic[1]))
             ):
                 raise OAuthFailure("invalid_client", 401)
-        elif basic is not None:
+        elif client.method == "client_secret_post":
+            if (
+                basic is not None
+                or type(form_secret) is not str
+                or not form_secret
+                or not client.secret_hash
+                or not secrets.compare_digest(client.secret_hash, digest(form_secret))
+            ):
+                raise OAuthFailure("invalid_client", 401)
+        elif basic is not None or form_secret is not None:
             raise OAuthFailure("invalid_client", 401)
         return client
 
     def register_client(self, payload: object) -> dict:
         if type(payload) is not dict or len(canonical_json(payload)) > 8192:
             raise OAuthFailure("invalid_client_metadata")
-        allowed_fields = {
-            "redirect_uris",
-            "client_name",
-            "token_endpoint_auth_method",
-            "grant_types",
-            "response_types",
-            "scope",
-            "contacts",
-            "software_id",
-            "software_version",
-        }
-        if not set(payload) <= allowed_fields or "redirect_uris" not in payload:
+        if "redirect_uris" not in payload:
             raise OAuthFailure("invalid_client_metadata")
         redirects = payload["redirect_uris"]
         if (
@@ -415,7 +424,7 @@ class McpV4OAuthService:
             raise OAuthFailure("invalid_redirect_uri")
         provider = next(iter(providers))
         method = payload.get("token_endpoint_auth_method", "none")
-        if method not in {"none", "client_secret_basic"}:
+        if method not in {"none", "client_secret_basic", "client_secret_post"}:
             raise OAuthFailure("invalid_client_metadata")
         grants = payload.get("grant_types", ["authorization_code", "refresh_token"])
         if (
@@ -428,8 +437,8 @@ class McpV4OAuthService:
         responses = payload.get("response_types", ["code"])
         if responses != ["code"]:
             raise OAuthFailure("invalid_client_metadata")
-        scope = payload.get("scope", MCP_V4_SCOPE)
-        if type(scope) is not str or set(scope.split()) != {MCP_V4_SCOPE}:
+        scope = payload.get("scope")
+        if scope is not None and (type(scope) is not str or len(scope) > 256):
             raise OAuthFailure("invalid_client_metadata")
         client_name = payload.get("client_name")
         if client_name is not None:
@@ -442,7 +451,9 @@ class McpV4OAuthService:
 
         now = self.now()
         client_id = _random("dcr_")
-        client_secret = _random("dcs_") if method == "client_secret_basic" else None
+        client_secret = (
+            _random("dcs_") if method in {"client_secret_basic", "client_secret_post"} else None
+        )
         secret_hash = None if client_secret is None else digest(client_secret)
 
         def write(unit):
@@ -503,11 +514,10 @@ class McpV4OAuthService:
                 "state",
                 "code_challenge",
                 "code_challenge_method",
-                "resource",
             }
             <= set(params)
             or params.get("response_type") != "code"
-            or params.get("resource") != self.config.resource
+            or ("resource" in params and params["resource"] != self.config.resource)
             or params.get("code_challenge_method") != "S256"
             or type(params.get("code_challenge")) is not str
             or _KEY_PART_RE.fullmatch(params["code_challenge"]) is None
@@ -516,11 +526,14 @@ class McpV4OAuthService:
             or _KEY_PART_RE.fullmatch(browser or "") is None
         ):
             raise OAuthFailure("invalid_request")
-        scope = params.get("scope", MCP_V4_SCOPE)
-        if type(scope) is not str or set(scope.split()) != {MCP_V4_SCOPE}:
+        raw_scope = params.get("scope")
+        if raw_scope not in {None, ""} and (
+            type(raw_scope) is not str or set(raw_scope.split()) != {MCP_V4_SCOPE}
+        ):
             raise OAuthFailure("invalid_scope")
         locale = normalize_ui_locales(params.get("ui_locales"))
         stored_params = {k: v for k, v in _copy(params).items() if k != "ui_locales"}
+        stored_params["resource"] = self.config.resource
         stored_params["scope"] = MCP_V4_SCOPE
         request_id = _random("v4_request_")
 
@@ -1124,21 +1137,17 @@ class McpV4OAuthService:
             "Referrer-Policy": "no-referrer",
         }
         if endpoint == "token":
-            if (
-                self.config.resource == BRAND_MCP_V4_RESOURCE
-                and form.get("grant_type") == "refresh_token"
-                and "resource" not in form
-            ):
-                form = {**form, "resource": BRAND_MCP_V4_RESOURCE}
+            if "resource" not in form:
+                form = {**form, "resource": self.config.resource}
             if form.get("resource") != self.config.resource:
                 raise OAuthFailure("invalid_target")
             grant_type = form.get("grant_type")
             if grant_type == "authorization_code":
                 required = {"grant_type", "resource", "code", "redirect_uri", "code_verifier"}
-                optional = {"client_id"}
+                optional = {"client_id", "client_secret"}
             elif grant_type == "refresh_token":
                 required = {"grant_type", "resource", "refresh_token"}
-                optional = {"client_id", "scope"}
+                optional = {"client_id", "client_secret", "scope"}
             else:
                 raise OAuthFailure("unsupported_grant_type")
             if not required <= set(form) or set(form) - required - optional:
@@ -1148,6 +1157,7 @@ class McpV4OAuthService:
         else:
             if "token" not in form or set(form) - {
                 "client_id",
+                "client_secret",
                 "token",
                 "token_type_hint",
                 "resource",
