@@ -117,6 +117,12 @@
             Removing an API key or trigger in Agent Management deletes the encrypted record
             immediately and stops all server-side use of that credential.
           </p>
+          <p>
+            Foliocrew never inspects, logs, or stores plaintext brokerage holdings on its servers
+            during scheduled runs. Any temporary decryption required to execute a user-authorized
+            scheduled task occurs ephemerally in memory and is discarded immediately without
+            persisting plaintext holdings.
+          </p>
         </section>
         <section>
           <h2>Hosting and service operations</h2>
@@ -246,6 +252,10 @@
             >。通过平台 Vertex AI 试用额度发起的执行不会将你的研究内容用于模型训练。
           </p>
           <p>在“Agent 管理”中删除 API 密钥或触发器后，系统会立即移除加密记录并停止后续使用。</p>
+          <p>
+            Foliocrew
+            在定时任务执行期间绝不人工审阅、记录或持久化存储用户的明文持仓数据。执行用户已授权定时任务所需的任何临时解密仅在内存中短暂发生，并会在执行完成后立即丢弃，不会留存任何明文持仓。
+          </p>
         </section>
         <section>
           <h2>基础设施、保留期限与永久删除</h2>
@@ -324,6 +334,10 @@
             >。透過平台 Vertex AI 試用額度執行的分析不會將你的研究資料用於模型訓練。
           </p>
           <p>在「Agent 管理」中移除 API 金鑰或觸發器後，系統會立即刪除加密紀錄並停止後續使用。</p>
+          <p>
+            Foliocrew
+            在排程任務執行期間絕不人工檢視、記錄或持久化儲存使用者的明文持倉資料。執行使用者已授權排程任務所需的任何臨時解密僅在記憶體中短暫發生，並會在執行完成後立即丟棄，不會留存任何明文持倉。
+          </p>
         </section>
         <section>
           <h2>託管服務、保留期間與永久刪除</h2>
