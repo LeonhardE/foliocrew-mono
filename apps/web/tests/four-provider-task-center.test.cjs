@@ -735,6 +735,8 @@ test("TaskCenterPanel renders 1-click needs_owner_consent banner, manual BYOK ov
   let openedUrl = "";
   let importedBody = null;
 
+  const enMsgs = require("../messages/en.json").taskCenter;
+  const consentAgentDemand = [];
   const htmlConsentAndFree = renderTaskCenter("en", {
     persistent: {
       ...pStateFree,
@@ -773,14 +775,61 @@ test("TaskCenterPanel renders 1-click needs_owner_consent banner, manual BYOK ov
       },
     },
     currentAssignments: [],
+    onRunAgentsChange: (needed) => consentAgentDemand.push(needed),
+    interact(draw) {
+      return draw();
+    },
   });
-  assert.match(htmlConsentAndFree, /Pending holdings access approval/);
-  assert.match(htmlConsentAndFree, /Approve &amp; sync inputs/);
-  assert.match(htmlConsentAndFree, /Copy analysis packet &amp; open ChatGPT/);
-  assert.match(htmlConsentAndFree, /Paste report back/);
+  const consentBannerText = JSON.stringify(htmlConsentAndFree);
+  assert.match(consentBannerText, /Pending holdings access approval/);
+  assert.match(consentBannerText, /Approve & sync inputs/);
+  assert.match(consentBannerText, /Copy analysis packet & open ChatGPT/);
+  assert.match(consentBannerText, /Paste report back/);
+  assert.equal(consentAgentDemand.includes(true), true);
+
+  const unloadedConsentTree = renderTaskCenter("en", {
+    persistent: {
+      ...pStateFree,
+      loaded: false,
+      loadError: "",
+    },
+    selectedRecord: {
+      taskId: "task_alpha",
+      taskVersion: 1,
+      executionEpoch: 1,
+      rules: {
+        definition: {
+          taskVersion: 1,
+          executionEpoch: 1,
+          ruleVersion: 1,
+          lifecycleEpoch: 1,
+          schedule: null,
+        },
+      },
+      assignments: [],
+      pendingConsentAssignments: {
+        claude: {
+          provider: "claude",
+          status: "needs_owner_consent",
+          missingRefs: ["watchlist:w_1"],
+        },
+      },
+    },
+    currentAssignments: [],
+    interact(draw) {
+      const tree = draw();
+      const btn = all(
+        tree,
+        (n) => n.type === "button" && n.props.children === enMsgs.approveConsentAction,
+      )[0];
+      assert.ok(btn);
+      assert.equal(btn.props.disabled, true);
+      return tree;
+    },
+  });
+  assert.ok(unloadedConsentTree);
 
   // Interactive test for ChatGPT Free copy & paste-back dialog + manual BYOK run without scheduled risk warning:
-  const enMsgs = require("../messages/en.json").taskCenter;
   const manualRuns = [];
   renderTaskCenter("en", {
     persistent: {
