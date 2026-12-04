@@ -508,4 +508,7 @@ test("public trilingual Privacy Policy HTML includes EN/ZH/ZH-Hant and zero inli
   assert.equal(/\son[a-z]+\s*=/i.test(html), false);
   assert.ok(html.includes("Google Cloud KMS"));
   assert.ok(html.includes("Vertex AI"));
+  assert.ok(html.includes("never inspects, logs, or stores plaintext brokerage holdings"));
+  assert.ok(html.includes("绝不人工审阅、记录或持久化存储用户的明文持仓数据"));
+  assert.ok(html.includes("絕不人工檢視、記錄或持久化儲存使用者的明文持倉資料"));
 });
