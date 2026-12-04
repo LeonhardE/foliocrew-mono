@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 
 from jwcrypto import jwe
 
@@ -48,6 +49,7 @@ from .errors import HubDomainError
 from .gemini_trial_executor import (
     extract_gemini_text,
     invoke_vertex_gemini,
+    release_trial_run,
     reserve_trial_run,
     trial_enabled,
 )
@@ -133,6 +135,21 @@ def _wipe_jwk(jwk_dict: object) -> None:
         for k in list(jwk_dict):
             jwk_dict[k] = ""
         jwk_dict.clear()
+
+
+logger = logging.getLogger(__name__)
+
+
+def _safe_release_trial(store, owner: str, trial_info: dict | None, now: int) -> None:
+    if not trial_info:
+        return
+    month = str(trial_info.get("month") or "")
+    if not month:
+        return
+    try:
+        release_trial_run(store, owner, month, now)
+    except Exception:
+        logger.warning("gemini_trial_release_failed month=%s", month)
 
 
 def resolve_language(locale: str | None, task_obj: dict | None = None) -> str:
@@ -499,6 +516,52 @@ class ByokExecutor:
             raise ContractError("version_conflict")
         return owner, now, vault_row, registry, meta
 
+    def _invoke_with_trial_guard(
+        self,
+        *,
+        owner: str,
+        vault: str,
+        provider: str,
+        route: str,
+        model_id: str | None,
+        api_row: dict | None,
+        sys_prompt: str,
+        usr_prompt: str,
+        now: int,
+    ) -> tuple[str, str, dict | None]:
+        """Execute provider inference or platform trial while refunding trial quota on failure."""
+        if route == "platform_trial":
+            trial_info = reserve_trial_run(self.store, owner, now)
+            try:
+                markdown, used_model = invoke_vertex_gemini(
+                    system_prompt=sys_prompt,
+                    user_prompt=usr_prompt,
+                    model_id=trial_info["model"],
+                    transport=self.transport,
+                    token_provider=self.token_provider,
+                )
+            except Exception:
+                _safe_release_trial(self.store, owner, trial_info, self.now())
+                raise
+            return markdown, used_model, trial_info
+        aad = self.cipher.api_key_aad(
+            owner_subject=owner,
+            vault_id=vault,
+            provider=provider,
+            slot_id=api_row["slotId"],
+            key_version=api_row["keyVersion"],
+        )
+        with self.cipher.unseal_secret(api_row, aad_bytes=aad) as key_bytes:
+            markdown = invoke_provider_model(
+                provider,
+                key_bytes.decode("utf-8"),
+                model_id=model_id,
+                system_prompt=sys_prompt,
+                user_prompt=usr_prompt,
+                transport=self.transport,
+            )
+        return markdown, model_id, None
+
     def execute_manual_live(
         self,
         uid: str,
@@ -572,42 +635,30 @@ class ByokExecutor:
         language, sys_prompt, usr_prompt = build_trilingual_prompts(
             task_plaintext, list(inputs), locale=locale
         )
-        if execution_route == "platform_trial":
-            trial_info = reserve_trial_run(self.store, owner, now)
-            markdown, used_model = invoke_vertex_gemini(
-                system_prompt=sys_prompt,
-                user_prompt=usr_prompt,
-                model_id=trial_info["model"],
-                transport=self.transport,
-                token_provider=self.token_provider,
-            )
-        else:
-            used_model = resolved_model
-            aad = self.cipher.api_key_aad(
-                owner_subject=owner,
-                vault_id=vault,
-                provider=provider,
-                slot_id=api_row["slotId"],
-                key_version=api_row["keyVersion"],
-            )
-            with self.cipher.unseal_secret(api_row, aad_bytes=aad) as key_bytes:
-                markdown = invoke_provider_model(
-                    provider,
-                    key_bytes.decode("utf-8"),
-                    model_id=used_model,
-                    system_prompt=sys_prompt,
-                    user_prompt=usr_prompt,
-                    transport=self.transport,
-                )
+        markdown, used_model, trial_info = self._invoke_with_trial_guard(
+            owner=owner,
+            vault=vault,
+            provider=provider,
+            route=execution_route,
+            model_id=resolved_model,
+            api_row=api_row,
+            sys_prompt=sys_prompt,
+            usr_prompt=usr_prompt,
+            now=now,
+        )
 
         task_title = str(task_plaintext.get("name") or f"{provider.title()} Analysis")
-        result_payload = _build_validated_result(
-            title=task_title,
-            markdown=markdown,
-            provider=provider,
-            execution_route=execution_route,
-            model_id=used_model,
-        )
+        try:
+            result_payload = _build_validated_result(
+                title=task_title,
+                markdown=markdown,
+                provider=provider,
+                execution_route=execution_route,
+                model_id=used_model,
+            )
+        except Exception:
+            _safe_release_trial(self.store, owner, trial_info, self.now())
+            raise
 
         def commit(unit):
             _, commit_now, _, registry, meta = self._vault_and_task(
@@ -709,7 +760,11 @@ class ByokExecutor:
             )
             return receipt
 
-        return self.store.transact(commit)
+        try:
+            return self.store.transact(commit)
+        except Exception:
+            _safe_release_trial(self.store, owner, trial_info, self.now())
+            raise
 
     def get_byok_result(self, uid: str, vault: str, task_id: str, result_id: str) -> dict:
         identifier(vault)
@@ -1026,42 +1081,29 @@ class ByokExecutor:
                 task_plain, dec_inputs, locale=locale
             )
             route = ctx["route"]
-            if route == "platform_trial":
-                trial_info = reserve_trial_run(self.store, owner, ctx["now"])
-                markdown, used_model = invoke_vertex_gemini(
-                    system_prompt=sys_prompt,
-                    user_prompt=usr_prompt,
-                    model_id=trial_info["model"],
-                    transport=self.transport,
-                    token_provider=self.token_provider,
-                )
-            else:
-                used_model = ctx["model_id"]
-                api_row = ctx["api_row"]
-                aad = self.cipher.api_key_aad(
-                    owner_subject=owner,
-                    vault_id=vault,
-                    provider=provider,
-                    slot_id=api_row["slotId"],
-                    key_version=api_row["keyVersion"],
-                )
-                with self.cipher.unseal_secret(api_row, aad_bytes=aad) as key_bytes:
-                    markdown = invoke_provider_model(
-                        provider,
-                        key_bytes.decode("utf-8"),
-                        model_id=used_model,
-                        system_prompt=sys_prompt,
-                        user_prompt=usr_prompt,
-                        transport=self.transport,
-                    )
-
-            result_payload = _build_validated_result(
-                title=str(task_plain.get("name") or f"{provider.title()} Scheduled Report"),
-                markdown=markdown,
+            markdown, used_model, trial_info = self._invoke_with_trial_guard(
+                owner=owner,
+                vault=vault,
                 provider=provider,
-                execution_route=route,
-                model_id=used_model,
+                route=route,
+                model_id=ctx["model_id"],
+                api_row=ctx["api_row"],
+                sys_prompt=sys_prompt,
+                usr_prompt=usr_prompt,
+                now=ctx["now"],
             )
+
+            try:
+                result_payload = _build_validated_result(
+                    title=str(task_plain.get("name") or f"{provider.title()} Scheduled Report"),
+                    markdown=markdown,
+                    provider=provider,
+                    execution_route=route,
+                    model_id=used_model,
+                )
+            except Exception:
+                _safe_release_trial(self.store, owner, trial_info, self.now())
+                raise
 
             sig_jwk = unsealed_keys["agentSigningPrivateJwk"]
             identity = ctx["identity_row"]["identity"]
@@ -1375,7 +1417,11 @@ class ByokExecutor:
                 )
                 return receipt
 
-            return self.store.transact(commit_scheduled)
+            try:
+                return self.store.transact(commit_scheduled)
+            except Exception:
+                _safe_release_trial(self.store, owner, trial_info, self.now())
+                raise
         finally:
             _wipe_bytearray(wrapping_buf)
             if isinstance(unsealed_keys, dict):

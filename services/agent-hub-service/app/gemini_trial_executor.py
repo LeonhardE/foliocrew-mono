@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from datetime import UTC, datetime
@@ -14,6 +15,7 @@ from .errors import HubDomainError
 from .store import document_path
 
 _LOCATION_PATTERN = re.compile(r"^[a-z0-9-]{4,40}\Z")
+logger = logging.getLogger(__name__)
 
 
 def trial_enabled() -> bool:
@@ -155,6 +157,38 @@ def reserve_trial_run(store, owner: str, now: int) -> dict:
     return store.transact(write)
 
 
+def release_trial_run(store, owner: str, month: str, now: int) -> None:
+    """Atomically refund one reserved trial slot when execution or commit fails."""
+    if not owner or not month:
+        return
+    path = trial_usage_path(month)
+
+    def write(unit):
+        row = unit.get(path)
+        if not isinstance(row, dict):
+            return
+        user_map = dict(row.get("userUsed") or {})
+        prev_user = int(user_map.get(owner, 0) or 0)
+        prev_global = int(row.get("globalUsed", 0) or 0)
+        if prev_user <= 0 and prev_global <= 0:
+            return
+        if prev_user > 0:
+            user_map[owner] = prev_user - 1
+        next_global = max(0, prev_global - 1) if prev_global > 0 else 0
+        unit.put(
+            path,
+            {
+                **row,
+                "month": month,
+                "globalUsed": next_global,
+                "userUsed": user_map,
+                "updatedAt": now,
+            },
+        )
+
+    store.transact(write)
+
+
 def _default_vertex_token() -> str:
     import google.auth
     from google.auth.transport.requests import Request as GoogleAuthRequest
@@ -172,14 +206,52 @@ def extract_gemini_text(body: object) -> str:
     candidates = body.get("candidates")
     if not isinstance(candidates, list) or not candidates:
         raise ContractError("source_unavailable")
-    parts = (candidates[0].get("content") or {}).get("parts") or []
+    parts = ((candidates[0] or {}).get("content") or {}).get("parts") or []
     chunks = [
-        p.get("text", "") for p in parts if isinstance(p, dict) and isinstance(p.get("text"), str)
+        p.get("text", "")
+        for p in parts
+        if isinstance(p, dict) and p.get("thought") is not True and isinstance(p.get("text"), str)
     ]
     text = "\n".join(c for c in chunks if c).strip()
     if not text:
         raise ContractError("source_unavailable")
     return text
+
+
+def _log_vertex_issue(model: str, attempt: str, status: int, body: object) -> None:
+    """Log non-PII diagnostic metadata when Vertex AI returns an error or empty candidate."""
+    if isinstance(body, dict):
+        candidates = body.get("candidates")
+        cand_count = len(candidates) if isinstance(candidates, list) else 0
+        first = candidates[0] if cand_count and isinstance(candidates[0], dict) else {}
+        finish_reason = first.get("finishReason")
+        block_reason = (body.get("promptFeedback") or {}).get("blockReason")
+        usage = body.get("usageMetadata") if isinstance(body.get("usageMetadata"), dict) else {}
+        err = body.get("error") if isinstance(body.get("error"), dict) else {}
+        err_status = err.get("status") or err.get("code")
+        logger.warning(
+            "vertex_gemini_issue model=%s attempt=%s status=%s candidates=%s "
+            "finishReason=%s blockReason=%s promptTokens=%s candidatesTokens=%s "
+            "thoughtsTokens=%s errorStatus=%s",
+            model,
+            attempt,
+            status,
+            cand_count,
+            finish_reason,
+            block_reason,
+            usage.get("promptTokenCount"),
+            usage.get("candidatesTokenCount"),
+            usage.get("thoughtsTokenCount"),
+            err_status,
+        )
+    else:
+        logger.warning(
+            "vertex_gemini_issue model=%s attempt=%s status=%s bodyType=%s",
+            model,
+            attempt,
+            status,
+            type(body).__name__,
+        )
 
 
 def invoke_vertex_gemini(
@@ -204,7 +276,7 @@ def invoke_vertex_gemini(
     base_payload = {
         "systemInstruction": {"parts": [{"text": system_prompt}]},
         "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-        "generationConfig": {"maxOutputTokens": 4096},
+        "generationConfig": {"maxOutputTokens": 8192},
     }
     status, body = pinned_json_request(
         host,
@@ -215,15 +287,30 @@ def invoke_vertex_gemini(
         timeout=45,
         transport=transport,
     )
-    if status == 400:
-        # Fallback if a specific model revision rejects google_search grounding tool
+    retry_reason: str | None = None
+    if status == 200:
+        try:
+            return extract_gemini_text(body), model
+        except ContractError:
+            retry_reason = "grounded_empty"
+    elif status in {400, 500, 502, 503}:
+        retry_reason = "grounded_retry"
+
+    if retry_reason is not None:
+        _log_vertex_issue(model, retry_reason, status, body)
         status, body = pinned_json_request(
             host, "POST", path, headers, base_payload, timeout=45, transport=transport
         )
+
     if status == 429:
         raise HubDomainError("rate_limited")
     if status in {401, 403}:
         raise ContractError("authorization_unavailable")
     if status != 200:
+        _log_vertex_issue(model, "final_error", status, body)
         raise ContractError("source_unavailable")
-    return extract_gemini_text(body), model
+    try:
+        return extract_gemini_text(body), model
+    except ContractError:
+        _log_vertex_issue(model, "final_empty", status, body)
+        raise

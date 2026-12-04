@@ -25,6 +25,7 @@ from app.byok_credentials import (
 from app.byok_executor import ByokExecutor
 from app.byok_routes import get_byok_credentials, get_byok_executor
 from app.gemini_trial_executor import (
+    extract_gemini_text,
     invoke_vertex_gemini,
     quota_status,
     reserve_trial_run,
@@ -771,3 +772,139 @@ class ByokAndGeminiTrialExecutorTests(unittest.TestCase):
                 )
             ],
         )
+
+    def test_extract_gemini_text_skips_thought_parts(self):
+        body = {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {"text": "Internal chain of thought", "thought": True},
+                            {"text": "Final answer line 1."},
+                            {"text": "Final answer line 2."},
+                        ]
+                    }
+                }
+            ]
+        }
+        self.assertEqual(
+            extract_gemini_text(body),
+            "Final answer line 1.\nFinal answer line 2.",
+        )
+        thought_only = {
+            "candidates": [{"content": {"parts": [{"text": "Only reasoning", "thought": True}]}}]
+        }
+        with self.assertRaises(ContractError):
+            extract_gemini_text(thought_only)
+
+    def test_vertex_gemini_retries_without_google_search_on_503_or_empty_grounded(self):
+        attempts = []
+
+        def transport_503(host, method, path, headers, payload_bytes, timeout):
+            payload = json.loads(payload_bytes.decode("utf-8"))
+            attempts.append("tools" in payload)
+            self.assertEqual(payload["generationConfig"]["maxOutputTokens"], 8192)
+            if len(attempts) == 1:
+                return 503, b'{"error":{"code":503,"status":"UNAVAILABLE"}}'
+            return 200, json.dumps(
+                {"candidates": [{"content": {"parts": [{"text": "## Fallback OK"}]}}]}
+            ).encode("utf-8")
+
+        with patch.dict(
+            os.environ,
+            {
+                "HUB_VERTEX_AI_LOCATION": "global",
+                "HUB_VERTEX_AI_PROJECT": "financial-analysis-512202",
+                "HUB_GEMINI_TRIAL_MODEL": "gemini-4-hydrogen",
+            },
+            clear=False,
+        ):
+            text, model = invoke_vertex_gemini(
+                system_prompt="Be concise.",
+                user_prompt="Summarize.",
+                transport=transport_503,
+                token_provider=lambda: "synthetic-vertex-token",
+            )
+        self.assertEqual(model, "gemini-4-hydrogen")
+        self.assertEqual(text, "## Fallback OK")
+        self.assertEqual(attempts, [True, False])
+
+        empty_attempts = []
+
+        def transport_empty_then_ok(host, method, path, headers, payload_bytes, timeout):
+            payload = json.loads(payload_bytes.decode("utf-8"))
+            empty_attempts.append("tools" in payload)
+            if len(empty_attempts) == 1:
+                return 200, json.dumps(
+                    {
+                        "candidates": [
+                            {
+                                "finishReason": "MAX_TOKENS",
+                                "content": {"parts": [{"text": "thinking...", "thought": True}]},
+                            }
+                        ]
+                    }
+                ).encode("utf-8")
+            return 200, json.dumps(
+                {"candidates": [{"content": {"parts": [{"text": "## Ungrounded OK"}]}}]}
+            ).encode("utf-8")
+
+        with patch.dict(
+            os.environ,
+            {
+                "HUB_VERTEX_AI_LOCATION": "global",
+                "HUB_VERTEX_AI_PROJECT": "financial-analysis-512202",
+                "HUB_GEMINI_TRIAL_MODEL": "gemini-4-hydrogen",
+            },
+            clear=False,
+        ):
+            text2, _ = invoke_vertex_gemini(
+                system_prompt="Be concise.",
+                user_prompt="Summarize.",
+                transport=transport_empty_then_ok,
+                token_provider=lambda: "synthetic-vertex-token",
+            )
+        self.assertEqual(text2, "## Ungrounded OK")
+        self.assertEqual(empty_attempts, [True, False])
+
+    def test_manual_platform_trial_refunds_quota_on_vertex_failure(self):
+        self.enroll_slot("gemini", with_kms_server_keys=False)
+        self.create_owner_task("task_trial_refund")
+        owner = owner_key(UID)
+
+        def always_fail(host, method, path, headers, payload_bytes, timeout):
+            return 503, b'{"error":{"code":503,"status":"UNAVAILABLE"}}'
+
+        executor = ByokExecutor(
+            self.store,
+            transport=always_fail,
+            clock=lambda: self.fx.now,
+            token_provider=lambda: "synthetic-vertex-token",
+            catalogue_factory=lambda: self.catalogue,
+        )
+        with patch.dict(
+            os.environ,
+            {
+                "HUB_BYOK_DISPATCH_ENABLED": "1",
+                "HUB_GEMINI_TRIAL_ENABLED": "1",
+                "HUB_VERTEX_AI_PROJECT": "test-project",
+                "HUB_VERTEX_AI_LOCATION": "global",
+            },
+            clear=False,
+        ):
+            with self.assertRaises(ContractError):
+                executor.execute_manual_live(
+                    UID,
+                    self.f.vault,
+                    "task_trial_refund",
+                    "gemini",
+                    "op_trial_refund_123456789012345678",
+                    execution_route="platform_trial",
+                    locale="zh-Hant",
+                    task_plaintext={"name": "Trial Fail", "goal": "Check refund"},
+                )
+
+        q = self.store.transact(lambda u: quota_status(u, owner, self.fx.now))
+        self.assertEqual(q["userUsed"], 0)
+        self.assertEqual(q["globalUsed"], 0)
+        self.assertEqual(q["remainingRuns"], 3)
