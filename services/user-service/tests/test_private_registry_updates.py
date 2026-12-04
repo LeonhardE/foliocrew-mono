@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 import test_registry_transition as fixture
+from jwcrypto import jwk
 
 from app.private_resources import registry_pages
 from app.private_resources.authority_cutover import UserAuthorityCutover
@@ -15,10 +16,19 @@ from app.private_resources.registry_updates import (
     RegistryUpdates,
 )
 from app.private_resources.source_registrations import current_registry
-from folioview_shared.encrypted.constants import CONTRACT_VERSION
-from folioview_shared.encrypted.crypto import verify_jws
+from folioview_shared.encrypted.constants import (
+    CONTRACT_VERSION,
+    MAX_READ_BYTES,
+    MAX_STORED_DOCUMENT_BYTES,
+)
+from folioview_shared.encrypted.crypto import jwk_thumbprint, verify_jws
 from folioview_shared.encrypted.errors import ContractError
+from folioview_shared.encrypted.jsonutil import canonical_json
 from folioview_shared.encrypted.private_resources import PRIVATE_AUTHORITY_PROFILE
+from folioview_shared.encrypted.reference_history_v2 import (
+    TRANSPORT_HISTORY_FORMAT,
+    decode_transport_history,
+)
 
 
 class RegistryUpdateTests(unittest.TestCase):
@@ -157,3 +167,151 @@ class RegistryUpdateTests(unittest.TestCase):
             self.assertRaisesRegex(ContractError, "authorization_unavailable"),
         ):
             current_registry(self.cutover, fixture.UID, fixture.VAULT, 1001)
+
+    def test_registry_advance_and_compact_reads_support_expanded_history_over_1mib(self):
+        root = self.fixture.vault["rootJwk"]
+        first = self.fixture.packet["firstBundle"]
+        entries = copy.deepcopy(first["entries"])
+        for index in range(18):
+            for suffix, role in (("sig", "agent_sig"), ("enc", "agent_enc")):
+                pub = jwk.JWK.generate(kty="EC", crv="P-256").export(
+                    private_key=False, as_dict=True
+                )
+                kid = jwk_thumbprint(pub)
+                cert = {
+                    "contractVersion": CONTRACT_VERSION,
+                    "artifactType": "key_certificate",
+                    "ownerSubject": fixture.OWNER,
+                    "vaultId": fixture.VAULT,
+                    "certificateId": f"synthetic_agent_{index}_{suffix}",
+                    "keyId": kid,
+                    "issuerKeyId": self.fixture.vault["rootKeyId"],
+                    "publicJwk": pub,
+                    "role": role,
+                    "principalId": f"agent_{index}",
+                    "connectionId": f"conn_{index}",
+                    "keyEpoch": 1,
+                    "notBefore": 200,
+                    "expiresAt": 2000,
+                    "capabilities": (
+                        ["run_request", "result_write", "task_orchestrate"]
+                        if role == "agent_sig"
+                        else []
+                    ),
+                }
+                entries.append({"certificate": self.fixture.sign(cert), "active": True})
+        descriptions = []
+        for entry in entries:
+            payload = verify_jws(entry["certificate"], root, typ="fv-control+jws")
+            descriptions.append(
+                {
+                    "certificateId": payload["certificateId"],
+                    "payloadDigest": fixture.digest(payload),
+                    "active": entry["active"],
+                }
+            )
+        descriptions.sort(key=lambda row: row["certificateId"])
+        entries_digest = fixture.digest(descriptions)
+
+        checkpoint = verify_jws(first["checkpoint"], root, typ="fv-control+jws")
+        previous_digest = checkpoint.get("previousDigest")
+        sequence = checkpoint["registrySequence"]
+        vault_version = self.request.expectedVaultVersion
+        previous_digest = self.fixture.heads.read(fixture.OWNER)["registry"]["checkpointDigest"]
+
+        bundles = [first]
+        for step in range(28):
+            sequence += 1
+            next_cp = {
+                **checkpoint,
+                "registrySequence": sequence,
+                "previousDigest": previous_digest,
+                "entriesDigest": entries_digest,
+                "issuedAt": 1001,
+            }
+            next_bundle = {
+                "contractVersion": CONTRACT_VERSION,
+                "checkpoint": self.fixture.sign(next_cp),
+                "entries": copy.deepcopy(entries),
+            }
+            req = RegistryUpdate(
+                contractVersion=CONTRACT_VERSION,
+                profile=REGISTRY_UPDATE_PROFILE,
+                ownerSubject=fixture.OWNER,
+                vaultId=fixture.VAULT,
+                operationId=f"synthetic_large_advance_{step:04d}",
+                expectedVaultVersion=vault_version,
+                registryBundle=next_bundle,
+            )
+            receipt = self.writer.update(fixture.UID, req)
+            bundles.append(next_bundle)
+            vault_version = receipt["vaultVersion"]
+            previous_digest = receipt["registry"]["checkpointDigest"]
+
+        self.assertGreater(len(canonical_json(bundles)), MAX_READ_BYTES)
+        viewer = PrivateAuthorityViews(self.fixture.store)
+        lookup_req = {
+            "contractVersion": CONTRACT_VERSION,
+            "profile": PRIVATE_AUTHORITY_PROFILE,
+            "consumer": "hub",
+            "ownerSubject": fixture.OWNER,
+            "vaultId": fixture.VAULT,
+            "sourceId": None,
+            "minimumRegistryEpoch": 2,
+            "nonce": "synthetic_large_history_read_01",
+        }
+        with self.assertRaisesRegex(ContractError, "payload_too_large"):
+            viewer.lookup(fixture.UID, lookup_req, now=1001)
+        with self.assertRaisesRegex(ContractError, "payload_too_large"):
+            viewer.owner_current(fixture.UID, lookup_req["nonce"], now=1001)
+
+        compact_lookup = viewer.lookup(fixture.UID, lookup_req, now=1001, compact_history=True)
+        self.assertEqual(
+            compact_lookup["authority"]["registryHistory"]["format"], TRANSPORT_HISTORY_FORMAT
+        )
+        self.assertLessEqual(len(canonical_json(compact_lookup)), MAX_READ_BYTES)
+        self.assertEqual(
+            decode_transport_history(compact_lookup["authority"]["registryHistory"]), bundles
+        )
+
+        compact_owner = viewer.owner_current(
+            fixture.UID, lookup_req["nonce"], now=1001, compact_history=True
+        )
+        self.assertEqual(
+            compact_owner["vault"]["registryHistory"]["format"], TRANSPORT_HISTORY_FORMAT
+        )
+        self.assertLessEqual(len(canonical_json(compact_owner)), MAX_READ_BYTES)
+        self.assertEqual(
+            decode_transport_history(compact_owner["vault"]["registryHistory"]), bundles
+        )
+
+        # Oversized compact encoding still fails closed with payload_too_large.
+        next_cp = {
+            **checkpoint,
+            "registrySequence": sequence + 1,
+            "previousDigest": previous_digest,
+            "entriesDigest": entries_digest,
+            "issuedAt": 1001,
+        }
+        next_bundle = {
+            "contractVersion": CONTRACT_VERSION,
+            "checkpoint": self.fixture.sign(next_cp),
+            "entries": copy.deepcopy(entries),
+        }
+        oversized_req = RegistryUpdate(
+            contractVersion=CONTRACT_VERSION,
+            profile=REGISTRY_UPDATE_PROFILE,
+            ownerSubject=fixture.OWNER,
+            vaultId=fixture.VAULT,
+            operationId="synthetic_large_advance_oversized",
+            expectedVaultVersion=vault_version,
+            registryBundle=next_bundle,
+        )
+        with (
+            patch(
+                "app.private_resources.registry_updates.encode_transport_history",
+                return_value={"oversized": "x" * (MAX_STORED_DOCUMENT_BYTES - 65_000)},
+            ),
+            self.assertRaisesRegex(ContractError, "payload_too_large"),
+        ):
+            self.writer.update(fixture.UID, oversized_req)

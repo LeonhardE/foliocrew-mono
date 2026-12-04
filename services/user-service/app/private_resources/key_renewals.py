@@ -1,7 +1,7 @@
 """Apply a Root-approved Owner key renewal in the transferred User vault."""
 
 from folioview_shared.encrypted.authority import RegistryCertificateMemo, verify_registry
-from folioview_shared.encrypted.constants import MAX_READ_BYTES, MAX_SAFE_INTEGER
+from folioview_shared.encrypted.constants import MAX_SAFE_INTEGER
 from folioview_shared.encrypted.crypto import signing_input_fingerprint
 from folioview_shared.encrypted.errors import ContractError
 from folioview_shared.encrypted.jsonutil import canonical_json
@@ -34,6 +34,7 @@ from .recovery import COLLECTION as HEADS
 from .recovery import build_recovery_head
 from .registry_pages import COLLECTION as HISTORY
 from .registry_pages import MAX_ENTRY_BYTES, _index
+from .registry_updates import check_history_advance_budget
 from .source_invalidations import SOURCE_INDEX
 from .source_registrations import _MAX_REGISTRY_EXTENSION
 
@@ -218,8 +219,7 @@ class PrivateKeyRenewals(PrivateArchiveLifecycle):
         tail = public["registryHistory"][len(original) :]
         if len(tail) > _MAX_REGISTRY_EXTENSION or state["version"] >= MAX_LIFECYCLE_OPERATIONS:
             raise ContractError("version_conflict")
-        if len(canonical_json([*tail, bundle])) > MAX_READ_BYTES - 65_536:
-            raise ContractError("payload_too_large")
+        check_history_advance_budget([*tail, bundle])
         existing = public["archive"]
         if any(replacement[key] != existing[key] for key in ("credentialId", "prfSalt")) or any(
             replacement[key] == existing[key] for key in ("iv", "ciphertext")
