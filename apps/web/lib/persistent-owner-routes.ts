@@ -196,7 +196,7 @@ export function taskCenterRoute(path: string, method: string) {
     method === "GET" &&
     (path === "/api/v3/task-center/capabilities" ||
       new RegExp(
-        `^/api/v3/task-center/${ID}/(?:trash|tasks/${ID}(?:/operations/${OP}|/manual(?:/${OP})?|/(?:byok-results|local-report-imports)/${ID})?)$`,
+        `^/api/v3/task-center/${ID}/(?:trash|orchestrated-tasks|tasks/${ID}(?:/operations/${OP}|/manual(?:/${OP})?|/(?:byok-results|local-report-imports)/${ID})?)$`,
       ).test(path))
   )
     return { kind: "read" as const, max: 0, responseStatus: 200 as const };

@@ -51,6 +51,9 @@ export function createVaultKernel(
             case "verifyTaskCenterState":
               result = await core.verifyTaskCenterState(args);
               break;
+            case "openOrchestratedTask":
+              result = await core.openOrchestratedTask(args);
+              break;
             case "prepareTaskCenterControl":
               result = await core.prepareTaskCenterControl(args);
               break;

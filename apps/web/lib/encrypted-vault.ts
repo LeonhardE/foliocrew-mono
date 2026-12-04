@@ -1819,6 +1819,12 @@ export class EncryptedVaultSession {
     this.assert(g);
     return value;
   }
+  async openOrchestratedTask(item: Json): Promise<TaskContent> {
+    const g = this.generation,
+      value = await this.rpc("openOrchestratedTask", { item });
+    this.assert(g);
+    return value;
+  }
   async loadTaskCenterPending(taskId: string) {
     const g = this.generation,
       row = await this.storage.get(this.taskCenterKey(taskId));

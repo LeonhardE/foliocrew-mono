@@ -6269,6 +6269,13 @@ export class VaultCore {
     exact(args, ["state"]);
     return (await this.persistentOwner(undefined, false)).taskCenterState(args.state);
   }
+  async openOrchestratedTask(args: { item: Json }): Promise<TaskContent> {
+    exact(args, ["item"]);
+    const raw = await (
+      await this.persistentOwner(undefined, false)
+    ).openOrchestratedTaskCarrier(args.item);
+    return checkedTaskContent(raw as TaskContent, args.item.resourceBindings);
+  }
   async prepareTaskCenterControl(args: Json) {
     const packet = await (await this.persistentOwner()).taskCenterControl(args);
     if (!this.wrapping || !this.vault) throw new VaultError("locked");

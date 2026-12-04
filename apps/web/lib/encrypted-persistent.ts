@@ -1,4 +1,5 @@
 /** Trusted owner Worker composition. Root/reader handles never leave this module's caller. */
+import { generalDecrypt } from "jose";
 import {
   Registry,
   CONTRACT,
@@ -143,6 +144,63 @@ export class PersistentOwner {
   private async centerControlProof(signed: Json, taskId: string) {
     const p = parsed(bytes(signed.payload), true),
       registry = await this.registry();
+    if (p?.artifactType === "task_center_agent_orchestration") {
+      exact(p, [
+        "contractVersion",
+        "profile",
+        "ownerSubject",
+        "vaultId",
+        "taskId",
+        "artifactType",
+        "rootKeyId",
+        "connectionId",
+        "agentId",
+        "agentSigningKeyId",
+        "stableOperationId",
+        "action",
+        "taskVersion",
+        "executionEpoch",
+        "expectedDefinitionVersion",
+        "registrySequence",
+        "checkpointDigest",
+        "keyEpoch",
+        "issuedAt",
+        "schedule",
+        "assignment",
+        "assignmentId",
+        "expectedAssignmentVersion",
+        "resourceBindings",
+        "intent",
+      ]);
+      if (
+        p.contractVersion !== CONTRACT ||
+        p.profile !== "folioview.task-center.v1" ||
+        p.ownerSubject !== this.ctx.ownerSubject ||
+        p.vaultId !== this.ctx.vault.vaultId ||
+        p.taskId !== taskId ||
+        p.rootKeyId !== this.ctx.vault.rootKeyId ||
+        p.action === "purge"
+      )
+        fail();
+      const snapshot = registry.snapshots.get(p.registrySequence);
+      if (
+        !snapshot ||
+        snapshot.digest !== p.checkpointDigest ||
+        snapshot.keyEpoch !== p.keyEpoch ||
+        p.issuedAt < snapshot.issuedAt
+      )
+        fail();
+      const cert = registry.cert(
+        p.agentSigningKeyId,
+        "agent_sig",
+        p.connectionId,
+        p.issuedAt,
+        p.registrySequence,
+      );
+      if (!cert.capabilities.includes("task_orchestrate")) fail();
+      await verify(signed, cert.publicJwk, "fv-control+jws");
+      return p;
+    }
     exact(p, [
       "contractVersion",
       "profile",
@@ -2889,5 +2947,88 @@ export class PersistentOwner {
       fail();
     const key = await this.ctx.reader(c.recipients.map((r: Json) => r.keyId));
     return openLocalReportImport(record.envelope, key, c);
+  }
+  async openOrchestratedTaskCarrier(item: Json): Promise<Json> {
+    if (!item || typeof item !== "object" || !item.carrier || typeof item.carrier !== "object")
+      fail("invalid_data");
+    const { proof, jwe, context: c } = item.carrier;
+    if (!proof || !jwe || !c || typeof c !== "object") fail("invalid_data");
+    exact(c, [
+      "ownerSubject",
+      "vaultId",
+      "taskId",
+      "taskVersion",
+      "executionEpoch",
+      "callerConnectionId",
+      "issuedAt",
+      "recipients",
+    ]);
+    validate("Identifier", c.taskId);
+    validate("Identifier", c.callerConnectionId);
+    integer(c.taskVersion, 1);
+    integer(c.executionEpoch, 1);
+    integer(c.issuedAt, 1);
+    if (
+      c.ownerSubject !== this.ctx.ownerSubject ||
+      c.vaultId !== this.ctx.vault.vaultId ||
+      c.taskId !== item.taskId ||
+      c.taskVersion !== item.taskVersion ||
+      c.executionEpoch !== item.executionEpoch ||
+      !Array.isArray(c.recipients) ||
+      !c.recipients.length ||
+      !c.recipients.every((k: unknown) => typeof k === "string" && k.length > 0)
+    )
+      fail();
+    const proofHeader = parsed(bytes(proof.protected));
+    const proofPayload = parsed(bytes(proof.payload), true);
+    exact(proofPayload, [
+      "contractVersion",
+      "profile",
+      "artifactType",
+      "context",
+      "ciphertextDigest",
+    ]);
+    if (
+      typeof proofHeader?.kid !== "string" ||
+      !proofHeader.kid ||
+      proofPayload.contractVersion !== CONTRACT ||
+      proofPayload.profile !== "folioview.task-center.v1" ||
+      proofPayload.artifactType !== "agent_orchestrated_task" ||
+      !same(proofPayload.context, c) ||
+      proofPayload.ciphertextDigest !== (await digest(jwe))
+    )
+      fail();
+    const registry = await this.registry();
+    const cert = registry.cert(proofHeader.kid, "agent_sig", c.callerConnectionId, c.issuedAt);
+    if (!cert.capabilities.includes("task_orchestrate")) fail();
+    await verify(proof, cert.publicJwk, "fv-control+jws");
+    const key = await this.ctx.reader(c.recipients);
+    let plaintext: Uint8Array | undefined;
+    try {
+      const opened = await generalDecrypt(jwe, key, {
+        keyManagementAlgorithms: ["ECDH-ES+A256KW"],
+        contentEncryptionAlgorithms: ["A256GCM"],
+      });
+      plaintext = opened.plaintext;
+      const hdr = opened.protectedHeader;
+      const validHeader =
+        hdr &&
+        hdr.alg === "ECDH-ES+A256KW" &&
+        hdr.enc === "A256GCM" &&
+        hdr.typ === "fv-mcp-v4-task+jwe" &&
+        hdr.cty === "application/json" &&
+        Object.keys(hdr).every((k) => ["alg", "enc", "typ", "cty", "epk"].includes(k));
+      if (
+        !validHeader ||
+        !same(Array.from(opened.additionalAuthenticatedData ?? []), Array.from(canonical(c)))
+      )
+        fail();
+      return parsed(plaintext);
+    } catch (error) {
+      if (error instanceof VaultError) throw error;
+      throw new VaultError("decryption_failed");
+    } finally {
+      plaintext?.fill(0);
+    }
   }
 }

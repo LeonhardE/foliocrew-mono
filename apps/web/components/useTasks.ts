@@ -52,6 +52,37 @@ type PendingSummary = {
 type Context = { signal: AbortSignal; assert: () => void };
 const TASK_LIST_TIMEOUT_MS = 15_000;
 type ReadRegion = "tasks" | "catalogue";
+export type OrchestratedTaskRecord = {
+  taskId: string;
+  vaultId: string;
+  taskVersion: number;
+  executionEpoch: number;
+  status: string;
+  resourceBindings: ResourceBindingMetadata[];
+  envelopeFingerprint: string;
+  pendingConsentAssignments: Record<string, any>;
+  carrier: Record<string, any>;
+  ownerTaskExists: boolean;
+  createdAt: string;
+  updatedAt: string;
+};
+function orchestratedToMetadata(item: OrchestratedTaskRecord, keyEpoch: number): TaskMetadata {
+  return {
+    contractVersion: TASK_CONTRACT,
+    vaultId: item.vaultId,
+    taskId: item.taskId,
+    taskVersion: item.taskVersion,
+    executionEpoch: item.executionEpoch,
+    status: item.status === "active" ? "active" : "archived",
+    resourceBindings: item.resourceBindings,
+    objectRevision: item.taskVersion,
+    deliveryRevision: 1,
+    envelopeFingerprint: item.envelopeFingerprint,
+    keyEpoch,
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+  };
+}
 type Editor = {
   scope: string;
   slot: string;
@@ -60,12 +91,14 @@ type Editor = {
   taskId: string;
   packet: EncryptedTask | null;
   savedForm?: TaskContent;
+  savedBindings?: ResourceBindingMetadata[];
 };
 function isEditorDirty(current: Editor, form: TaskContent, bindings: ResourceBindingMetadata[]) {
-  if (!current.packet || !current.savedForm) return true;
+  const savedBindings = current.savedBindings ?? current.packet?.metadata.resourceBindings;
+  if (!savedBindings || !current.savedForm) return true;
   return (
     JSON.stringify(form) !== JSON.stringify(current.savedForm) ||
-    bindingsKey(bindings) !== bindingsKey(current.packet.metadata.resourceBindings)
+    bindingsKey(bindings) !== bindingsKey(savedBindings)
   );
 }
 type State = {
@@ -79,6 +112,7 @@ type State = {
   error: string;
   notice: string;
   items: TaskMetadata[];
+  orchestratedById: Record<string, OrchestratedTaskRecord>;
   catalogue: TaskResourceOption[];
   opening: TaskMetadata | null;
   selected: TaskMetadata | null;
@@ -106,6 +140,7 @@ const initial: State = {
   error: "",
   notice: "",
   items: [],
+  orchestratedById: {},
   catalogue: [],
   opening: null,
   selected: null,
@@ -132,6 +167,7 @@ export function useTasks(
     catalogueOnDemand = false,
     catalogueRequested = false,
     overview: overviewEnabled = false,
+    orchestratedTasks = false,
     preferredTaskId,
     readDetail,
   }: {
@@ -139,6 +175,7 @@ export function useTasks(
     catalogueOnDemand?: boolean;
     catalogueRequested?: boolean;
     overview?: boolean;
+    orchestratedTasks?: boolean;
     preferredTaskId?: string;
     readDetail?: typeof readTaskDetail;
   },
@@ -189,6 +226,13 @@ export function useTasks(
     new DisplayLru<{ at: number; packet: EncryptedTask; form: TaskContent }>(8, 4 * 1024 * 1024),
   );
   const inlinePackets = useRef(new Map<string, any>());
+  const orchestratedRef = useRef<{
+    scope: string | null;
+    byId: Map<string, OrchestratedTaskRecord>;
+  }>({
+    scope: null,
+    byId: new Map(),
+  });
   const selectedDetail = useRef<SelectedTaskDetail | null>(null);
   const linkedFallback = useRef<AbortController | null>(null);
   const clearSelectedDetail = useCallback(() => {
@@ -509,6 +553,42 @@ export function useTasks(
     },
     [updatePrivate],
   );
+  const fetchOrchestratedTasks = useCallback(
+    async (context: Context): Promise<Map<string, OrchestratedTaskRecord>> => {
+      const vaultId = live.current.workspace.vault?.vaultId;
+      if (
+        !orchestratedTasks ||
+        typeof live.current.workspace.openOrchestratedTask !== "function" ||
+        !vaultId ||
+        !scope
+      )
+        return new Map();
+      try {
+        const response = (await api(`/api/v3/task-center/${vaultId}/orchestrated-tasks`, context, {
+          retryAdmission: true,
+        })) as { items?: OrchestratedTaskRecord[] };
+        context.assert();
+        const map = new Map<string, OrchestratedTaskRecord>();
+        if (Array.isArray(response?.items)) {
+          for (const item of response.items) {
+            if (item && typeof item.taskId === "string") map.set(item.taskId, item);
+          }
+        }
+        if (live.current.scope === scope) {
+          orchestratedRef.current = { scope, byId: map };
+          const byIdObj = Object.fromEntries(map.entries());
+          setState((previous) =>
+            previous.owner === owner ? { ...previous, orchestratedById: byIdObj } : previous,
+          );
+        }
+        return map;
+      } catch (error) {
+        if (taskError(error) === "cancelled") throw error;
+        return orchestratedRef.current.scope === scope ? orchestratedRef.current.byId : new Map();
+      }
+    },
+    [api, orchestratedTasks, owner, scope],
+  );
   const loadRead = useCallback(
     async (region: ReadRegion, force = false) => {
       if (
@@ -544,9 +624,14 @@ export function useTasks(
               overview.current!.invalidate(false);
               inlinePackets.current.clear();
             }
-            const snapshot = withOverview
-              ? await overview.current!.acquireWithFallback(context.signal)
-              : null;
+            const [snapshot, orchestrated] = await Promise.all([
+              withOverview
+                ? overview.current!.acquireWithFallback(context.signal)
+                : Promise.resolve(null),
+              region === "tasks" && orchestratedTasks
+                ? fetchOrchestratedTasks(context)
+                : Promise.resolve(null),
+            ]);
             const body =
               snapshot?.data.tasks ??
               (await api(
@@ -555,7 +640,22 @@ export function useTasks(
                 { retryAdmission: true },
               ));
             const data =
-              region === "tasks" ? { items: taskPage(body) } : { catalogue: taskCatalogue(body) };
+              region === "tasks"
+                ? {
+                    items: (() => {
+                      const ownerItems = taskPage(body);
+                      if (!orchestrated?.size) return ownerItems;
+                      const ownerIds = new Set(ownerItems.map((item) => item.taskId));
+                      const extra: TaskMetadata[] = [];
+                      for (const row of orchestrated.values()) {
+                        if (!row.ownerTaskExists && !ownerIds.has(row.taskId))
+                          extra.push(orchestratedToMetadata(row, 1));
+                      }
+                      return extra.length ? [...ownerItems, ...extra] : ownerItems;
+                    })(),
+                    orchestratedById: Object.fromEntries((orchestrated ?? new Map()).entries()),
+                  }
+                : { catalogue: taskCatalogue(body) };
             context.assert();
             if (serial !== readSerial.current[region]) return;
             if (snapshot) {
@@ -604,9 +704,25 @@ export function useTasks(
           setState((previous) => ({ ...previous, [loading]: false }));
       }
     },
-    [api, operation, owner, scope, updatePrivate, overviewEnabled],
+    [
+      api,
+      fetchOrchestratedTasks,
+      operation,
+      orchestratedTasks,
+      owner,
+      scope,
+      updatePrivate,
+      overviewEnabled,
+    ],
   );
   const reloadTasks = useCallback(() => loadRead("tasks", true), [loadRead]);
+  const reloadOrchestratedTasks = useCallback(async () => {
+    if (!scope || live.current.scope !== scope || !live.current.active || !live.current.visible)
+      return;
+    await operation(true, async (context) => {
+      await fetchOrchestratedTasks(context);
+    });
+  }, [fetchOrchestratedTasks, operation, scope]);
   const reloadCatalogue = useCallback(() => loadRead("catalogue", true), [loadRead]);
   const reload = useCallback(
     async (force = true) => {
@@ -866,7 +982,16 @@ export function useTasks(
       const localPacket = knownPacket ? knownPacket.packet : matchingRead?.packet;
       let detail: SelectedTaskDetail | null = null;
       let verifiedReceiptAt: number | undefined;
-      if (readDetail && listedHead && vaultVersion !== undefined) {
+      const listedOrchestrated =
+        listedHead && orchestratedRef.current.scope === scope
+          ? orchestratedRef.current.byId.get(listedHead.taskId)
+          : undefined;
+      if (
+        readDetail &&
+        listedHead &&
+        vaultVersion !== undefined &&
+        !(listedOrchestrated && !listedOrchestrated.ownerTaskExists)
+      ) {
         const controller = new AbortController();
         const includePacket = !cached && !localPacket;
         let pending: Promise<TaskDetailRead> | undefined;
@@ -973,6 +1098,56 @@ export function useTasks(
       }));
       try {
         await operation(true, async (context) => {
+          if (version === undefined && orchestratedTasks) {
+            let orch =
+              orchestratedRef.current.scope === scope
+                ? orchestratedRef.current.byId.get(taskId)
+                : undefined;
+            if (!orch && !detail && orchestratedRef.current.scope !== scope) {
+              const map = await fetchOrchestratedTasks(context);
+              context.assert();
+              if (serial !== selection.current) return;
+              orch = map.get(taskId);
+            }
+            if (orch && !orch.ownerTaskExists) {
+              const meta = orchestratedToMetadata(orch, 1);
+              const decrypted = await live.current.workspace.openOrchestratedTask(orch);
+              context.assert();
+              if (serial !== selection.current) return;
+              names.current.set(nameKey(meta), decrypted.name);
+              const existingDrafts = await live.current.workspace.listTaskDrafts();
+              context.assert();
+              if (serial !== selection.current) return;
+              const draft = existingDrafts.find((row) => row.slot === taskId);
+              editor.current = {
+                scope: live.current.scope!,
+                slot: taskId,
+                taskId,
+                revision: draft?.revision ?? 0,
+                baseVersion: meta.taskVersion,
+                packet: null,
+                savedForm: clone(decrypted),
+                savedBindings: clone(meta.resourceBindings),
+              };
+              reviewed.current = null;
+              updatePrivate((previous) => ({
+                ...previous,
+                opening: null,
+                selected: meta,
+                form: decrypted,
+                bindings: meta.resourceBindings,
+                dirty: false,
+                historical: false,
+                conflictCurrent: null,
+                history: [meta],
+                drafts: existingDrafts,
+                confirmation: null,
+                confirmationReasons: [],
+                notice: "",
+              }));
+              return;
+            }
+          }
           let head: EncryptedTask, packet: EncryptedTask, form: TaskContent;
           let inlineAt: number | undefined;
           if (cached) {
@@ -1113,6 +1288,7 @@ export function useTasks(
       auth.requestPrivate,
       clearSelectedDetail,
       fail,
+      fetchOrchestratedTasks,
       operation,
       owner,
       readDetail,
@@ -1750,6 +1926,7 @@ export function useTasks(
     nameFailures.current.clear();
     namePending.current.clear();
     inlinePackets.current.clear();
+    orchestratedRef.current = { scope: null, byId: new Map() };
     freshReads.current = {};
     tabReturn.current = false;
     editor.current = null;
@@ -1774,6 +1951,7 @@ export function useTasks(
       history: [],
       historical: false,
       conflictCurrent: null,
+      orchestratedById: {},
       busy: false,
       loading: false,
       catalogueLoading: false,
@@ -1849,7 +2027,37 @@ export function useTasks(
                 if (overviewEnabled && freshReads.current.tasks !== receipt)
                   throw new TaskError("cancelled");
               };
-              let remaining = batch.map((item) => item.taskId);
+              let remaining = batch
+                .filter((item) => {
+                  const orch = orchestratedRef.current.byId.get(item.taskId);
+                  return !(orch && !orch.ownerTaskExists);
+                })
+                .map((item) => item.taskId);
+              for (const item of batch) {
+                const orch = orchestratedRef.current.byId.get(item.taskId);
+                if (!orch || orch.ownerTaskExists) continue;
+                const key = nameKey(item);
+                try {
+                  const content = await live.current.workspace.openOrchestratedTask(orch);
+                  assertNameRead();
+                  if (
+                    stateRef.current.items.some((current) => nameKey(current) === key) &&
+                    !hiddenTaskIds.current.has(item.taskId)
+                  ) {
+                    names.current.set(key, content.name);
+                    nameFailures.current.delete(key);
+                  }
+                } catch (error) {
+                  assertNameRead();
+                  if (!names.current.get(key)) nameFailures.current.set(key, taskError(error));
+                } finally {
+                  pendingKeys.delete(key);
+                  if (live.current.scope === scope) {
+                    namePending.current.delete(key);
+                    setState((previous) => ({ ...previous }));
+                  }
+                }
+              }
               // The exact suffix must shrink on every response; at most four
               // requests even when large encrypted packets need smaller pages.
               while (remaining.length) {
@@ -2067,6 +2275,7 @@ export function useTasks(
         historical: false,
         conflictCurrent: null,
         busy: false,
+        orchestratedById: {},
       };
   const catalogueReady = Boolean(
     scope && freshReads.current.catalogue?.scope === `${owner}:${scope}`,
@@ -2075,6 +2284,7 @@ export function useTasks(
     ...output,
     ...(!scope && {
       items: [],
+      orchestratedById: {},
       catalogue: [],
       loading: false,
       listError: "",
@@ -2131,6 +2341,7 @@ export function useTasks(
     nextExpectedAt: output.form ? reviewTask(output.form, output.bindings).nextExpectedAt : null,
     reload,
     reloadTasks,
+    reloadOrchestratedTasks,
     reloadCatalogue,
     startNew,
     openTask,

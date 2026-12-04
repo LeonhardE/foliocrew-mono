@@ -3877,6 +3877,10 @@ export function useHoldingsWorkspace(
     (task: EncryptedTask) => taskCall((instance) => instance.openTask(task)),
     [taskCall],
   );
+  const openOrchestratedTask = useCallback(
+    (item: Record<string, any>) => taskCall((instance) => instance.openOrchestratedTask(item)),
+    [taskCall],
+  );
   const taskAuthority = useCallback(
     (current: EncryptedTask | null) => taskCall((instance) => instance.taskAuthority(current)),
     [taskCall],
@@ -6126,6 +6130,7 @@ export function useHoldingsWorkspace(
     finishPersistentPending,
     hasConfirmedResourcePublication,
     openTask,
+    openOrchestratedTask,
     listAgentOutbox,
     publicAgentAnchor,
     inspectAgentOffer,
