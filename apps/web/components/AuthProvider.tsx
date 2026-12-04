@@ -35,7 +35,7 @@ import {
 } from "firebase/auth";
 import { getBrowserAuth } from "@/lib/firebase-client";
 import { channelInputs, exact } from "@/lib/resource-library";
-import { loadAgentLinkConfiguration } from "@/lib/agent-link";
+import { loadAgentLinkConfiguration, mcpV4AuthorizationOrigin } from "@/lib/agent-link";
 import {
   verifiedNativeBridge,
   validateNativeCommand,
@@ -1373,14 +1373,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       let hubBase: string | null = null;
       try {
         const configuration = await loadAgentLinkConfiguration(options.signal);
-        if (configuration.enabled) {
-          hubBase =
-            configuration.schemaVersion === 2
-              ? (configuration.preferredOrigin ??
-                configuration.brandOrigin ??
-                configuration.hubOrigin)
-              : configuration.hubOrigin;
-        }
+        hubBase = mcpV4AuthorizationOrigin(configuration);
       } catch {
         hubBase = developmentEncryptedOrigin("agent-hub");
       }
