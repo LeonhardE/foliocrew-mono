@@ -391,6 +391,23 @@ def _build_orchestration_control(
     return sign_jws(payload, _private_key(signing_jwk), typ="fv-control+jws")
 
 
+def _workspace_resources(vault_row: dict) -> list[dict]:
+    """Normalize legacy hub_vaults and transferred User-authority source entries."""
+    resources = []
+    for entry in vault_row.get("sources", []):
+        if "binding" in entry:
+            if entry.get("state") != "active":
+                continue
+            binding = entry["binding"]
+            ref = binding["ref"]
+            epoch = binding.get("sourceEpoch", 1)
+        else:
+            ref = entry["resourceRef"]
+            epoch = entry.get("sourceEpoch", 1)
+        resources.append({"ref": ref, "kind": ref["kind"], "sourceEpoch": epoch})
+    return resources
+
+
 class McpV4Service:
     """Domain backend for the 8 compact /mcp/v4 execution and orchestration tools."""
 
@@ -1313,14 +1330,7 @@ class McpV4Service:
             "vaultId": vault,
             "callingProvider": principal.provider,
             "providers": summary["providers"],
-            "resources": [
-                {
-                    "ref": s["resourceRef"],
-                    "kind": s["resourceRef"]["kind"],
-                    "sourceEpoch": s.get("sourceEpoch", 1),
-                }
-                for s in vault_row.get("sources", [])
-            ],
+            "resources": _workspace_resources(vault_row),
             "geminiTrial": summary.get("geminiTrial", {"available": False}),
             "pickupPhrases": _PICKUP_PHRASES,
         }
