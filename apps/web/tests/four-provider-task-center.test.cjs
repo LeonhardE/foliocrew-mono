@@ -212,6 +212,7 @@ function renderTaskCenter(locale = "en", state = {}) {
     unreadCounts: {},
     results: "Results",
     onNavigate: state.onNavigate,
+    onRunAgentsChange: state.onRunAgentsChange,
   };
   if (ui) {
     try {
@@ -1466,4 +1467,108 @@ test("PersistentOwner.taskCenterState verifies executionRoute and modelId and re
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("Run Now dialog demands Agent connections on /tasks, waits while loading, then executes Gemini platform_trial and refreshes quota", async () => {
+  const loadedState = makeProviderPersistentState();
+  const byokCalls = [];
+  const demandEvents = [];
+  let quotaRefreshes = 0;
+
+  // Keep only Gemini platform_trial (no API key) so we verify the trial-only route population path.
+  delete loadedState.providerStates.gemini.tracks.apiKey;
+  delete loadedState.providerStates.gemini.tracks.apiKeyModelCount;
+  delete loadedState.providerStates.gemini.tracks.preferredRoute;
+  delete loadedState.providerStates.gemini.apiKey;
+  loadedState.providerStates.gemini.availableModels = [];
+  loadedState.views[0] = {
+    ...loadedState.views[0],
+    connection: { ...loadedState.views[0].connection, clientId: "direct_gemini" },
+  };
+
+  const livePersistent = {
+    ...loadedState,
+    views: [],
+    providerStates: {},
+    geminiTrial: null,
+    loaded: false,
+    loadError: false,
+    readTaskPlaintextInputs: async () => [{ symbol: "NVDA" }],
+    refreshGeminiTrialQuota: async () => {
+      quotaRefreshes++;
+      return true;
+    },
+  };
+
+  renderTaskCenter("en", {
+    persistent: livePersistent,
+    onRunAgentsChange: (needed) => {
+      demandEvents.push(needed);
+    },
+    currentAssignments: [
+      {
+        assignment: {
+          assignmentId: "assign_gemini_trial",
+          assignmentVersion: 1,
+          provider: "gemini",
+          status: "active",
+          executionRoute: "platform_trial",
+        },
+        plan: { currentAssignment: true },
+      },
+    ],
+    manualByokRun: async (args) => {
+      byokCalls.push(args);
+      return { resultId: "bresult_trial" };
+    },
+    interact(draw) {
+      let tree = draw();
+      const runBtn = all(
+        tree,
+        (n) => n.type === "button" && n.props.children === "Request a run",
+      )[0];
+      assert.ok(runBtn);
+      runBtn.props.onClick();
+      tree = draw();
+      assert.equal(demandEvents.at(-1), true, "opening Run Now requests Agent connection loading");
+      // While persistent.loaded is false, no empty route <select> renders and submit stays disabled.
+      assert.equal(all(tree, (n) => n.type === "select").length, 0);
+      const pendingSubmitBtns = all(
+        tree,
+        (n) => n.type === "button" && n.props.children === "Request a run",
+      );
+      assert.equal(pendingSubmitBtns[pendingSubmitBtns.length - 1].props.disabled, true);
+
+      // Simulate persistent connections + Gemini trial quota finishing load:
+      Object.assign(livePersistent, {
+        views: loadedState.views,
+        providerStates: loadedState.providerStates,
+        geminiTrial: loadedState.geminiTrial,
+        loaded: true,
+      });
+      tree = draw();
+      const selects = all(tree, (n) => n.type === "select");
+      assert.equal(selects.length, 1);
+      const trialOpt = all(
+        selects[0],
+        (n) => n.type === "option" && n.props.value === "platform_trial",
+      )[0];
+      assert.ok(trialOpt, "Gemini Free Trial option must populate once connections load");
+
+      const submitBtns = all(
+        tree,
+        (n) => n.type === "button" && n.props.children === "Request a run",
+      );
+      assert.equal(submitBtns[submitBtns.length - 1].props.disabled, false);
+      submitBtns[submitBtns.length - 1].props.onClick();
+    },
+  });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(byokCalls.length, 1);
+  assert.equal(byokCalls[0].provider, "gemini");
+  assert.equal(byokCalls[0].executionRoute, "platform_trial");
+  assert.equal(byokCalls[0].modelId, undefined);
+  assert.deepEqual(byokCalls[0].inputs, [{ symbol: "NVDA" }]);
+  assert.equal(quotaRefreshes, 1);
 });

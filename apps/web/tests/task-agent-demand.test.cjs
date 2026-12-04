@@ -117,6 +117,15 @@ test("real TasksPanel requests executors only for creation and editing while pre
   edit(false);
   draw();
   assert.equal(demands.at(-1), false);
+  const runAgents = all(draw(), (n) => n.type === TaskCenterView)[0].props.onRunAgentsChange;
+  assert.equal(typeof runAgents, "function");
+  runAgents(true);
+  draw();
+  assert.equal(catalogueDemand.at(-1), false, "Run Now does not fetch full resource catalogue");
+  assert.equal(demands.at(-1), true, "Run Now loads eligible Agent connections and trial quota");
+  runAgents(false);
+  draw();
+  assert.equal(demands.at(-1), false);
   model.form = null;
   model.selected = null;
   draw();
