@@ -656,13 +656,14 @@ class ByokExecutor:
                 execution_route=execution_route,
                 model_id=used_model,
             )
+            commit_user_scope = self.user_vaults.read(uid, vault)
         except Exception:
             _safe_release_trial(self.store, owner, trial_info, self.now())
             raise
 
         def commit(unit):
             _, commit_now, _, registry, meta = self._vault_and_task(
-                unit, uid, vault, task_id, user_scope, write=True
+                unit, uid, vault, task_id, commit_user_scope, write=True
             )
             op_path = byok_result_operation_path(owner, vault, task_id, operation_id)
             old_op = unit.get(op_path)

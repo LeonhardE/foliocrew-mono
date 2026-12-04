@@ -35,10 +35,11 @@ from app.main import app
 from app.manual_intents import ManualOwnerService
 from app.provider_connection_routes import get_provider_service
 from app.provider_connections import ProviderConnectionService, sealed_keys_path
-from app.store import SQLiteHubStore, document_path
+from app.store import SQLiteHubStore, document_path, private_resource_writer_fence_path
 from app.task_center import assignment_path, task_path
 from app.task_center_routes import get_owner_center
 from app.tasks import TaskService
+from app.user_vault_authority import CurrentUserVault
 from app.vaults import _current
 from folioview_shared.encrypted.agent_credentials import AGENT_CREDENTIAL_PROFILE
 from folioview_shared.encrypted.constants import CONTRACT_VERSION
@@ -908,3 +909,67 @@ class ByokAndGeminiTrialExecutorTests(unittest.TestCase):
         self.assertEqual(q["userUsed"], 0)
         self.assertEqual(q["globalUsed"], 0)
         self.assertEqual(q["remainingRuns"], 3)
+
+    def test_manual_byok_run_refreshes_user_vault_scope_after_slow_llm_call(self):
+        self.enroll_slot("gemini", with_kms_server_keys=False)
+        self.create_owner_task("task_slow_vault_refresh")
+        owner = owner_key(UID)
+        now = [self.fx.now]
+        fence = {"state": "transferred", "epoch": 2}
+        self.store.transact(lambda u: u.put(private_resource_writer_fence_path(owner), fence))
+        read_calls = 0
+
+        class SlowWindowUserVaults:
+            def read(vault_self, uid, vault, **kwargs):
+                nonlocal read_calls
+                read_calls += 1
+                vault_row, registry = self.store.transact(
+                    lambda u: _current(u, owner, now[0], vault)
+                )
+                return CurrentUserVault(
+                    vault_row,
+                    SimpleNamespace(registry=registry),
+                    dict(fence),
+                    now[0] + 8.0,
+                )
+
+        def slow_vertex(host, method, path, headers, payload_bytes, timeout):
+            now[0] += 10
+            return 200, json.dumps(
+                {"candidates": [{"content": {"parts": [{"text": "## Slow Vertex OK\nDone."}]}}]}
+            ).encode("utf-8")
+
+        executor = ByokExecutor(
+            self.store,
+            transport=slow_vertex,
+            clock=lambda: now[0],
+            token_provider=lambda: "synthetic-vertex-token",
+            catalogue_factory=lambda: self.catalogue,
+            user_vaults=SlowWindowUserVaults(),
+        )
+        with patch.dict(
+            os.environ,
+            {
+                "HUB_BYOK_DISPATCH_ENABLED": "1",
+                "HUB_GEMINI_TRIAL_ENABLED": "1",
+                "HUB_VERTEX_AI_PROJECT": "test-project",
+                "HUB_VERTEX_AI_LOCATION": "global",
+            },
+            clear=False,
+        ):
+            receipt = executor.execute_manual_live(
+                UID,
+                self.f.vault,
+                "task_slow_vault_refresh",
+                "gemini",
+                "op_slow_vault_refresh_1234567890",
+                execution_route="platform_trial",
+                locale="en",
+                task_plaintext={"name": "Slow Trial", "goal": "Verify post-LLM vault refresh"},
+            )
+
+        self.assertEqual(receipt["language"], "en")
+        self.assertEqual(read_calls, 2)
+        q = self.store.transact(lambda u: quota_status(u, owner, now[0]))
+        self.assertEqual(q["userUsed"], 1)
+        self.assertEqual(q["remainingRuns"], 2)
