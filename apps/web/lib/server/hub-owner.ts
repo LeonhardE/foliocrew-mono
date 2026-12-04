@@ -15,7 +15,14 @@ import {
   taskCenterResponse,
   trialQuotaResponse,
 } from "./task-center-owner";
-import { isManualPreflightRead, persistentOwnerRoute } from "../persistent-owner-routes";
+import {
+  BYOK_PROBE_PROXY_MS,
+  BYOK_RUN_PROXY_MS,
+  isByokModelProbe,
+  isByokRunWrite,
+  isManualPreflightRead,
+  persistentOwnerRoute,
+} from "../persistent-owner-routes";
 import { connectionSummary, connectionDisplay } from "../connection-summary";
 import {
   persistentRequest,
@@ -646,9 +653,13 @@ export function createHubProxy(options: Options = {}) {
         options.deadlineMs ??
         (rule.kind === "task-overview"
           ? TASK_OVERVIEW_PROXY_MS
-          : isManualPreflightRead(path, request.method)
-            ? 20_000
-            : 12_000);
+          : isByokRunWrite(path, request.method)
+            ? BYOK_RUN_PROXY_MS
+            : isByokModelProbe(path, request.method)
+              ? BYOK_PROBE_PROXY_MS
+              : isManualPreflightRead(path, request.method)
+                ? 20_000
+                : 12_000);
       const setBudget = (ms: number) => {
         clearTimeout(timer);
         const remaining = ms - (proxyClock() - started);

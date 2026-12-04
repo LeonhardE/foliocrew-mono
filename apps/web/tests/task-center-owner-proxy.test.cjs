@@ -79,3 +79,38 @@ test("persistent owner route table allows read-only activation-context GET only"
   for (const method of ["POST", "PUT", "PATCH", "DELETE"])
     assert.equal(routes.persistentOwnerRoute(path, method), null);
 });
+
+test("exact byok-run POST and BYOK model probe routes receive extended proxy and client budgets", () => {
+  assert.ok(routes.BYOK_RUN_PROXY_MS >= 60_000);
+  assert.ok(routes.BYOK_RUN_CLIENT_MS > routes.BYOK_RUN_PROXY_MS);
+  assert.ok(routes.BYOK_PROBE_PROXY_MS >= 20_000);
+
+  const byokRun = base + "/byok-run";
+  assert.equal(routes.isByokRunWrite(byokRun, "POST"), true);
+  for (const method of ["GET", "PUT", "PATCH", "DELETE"])
+    assert.equal(routes.isByokRunWrite(byokRun, method), false);
+  for (const path of [
+    byokRun + "/",
+    byokRun + "?x=1",
+    "/api/private/agent-hub" + byokRun,
+    byokRun.replace("vault_A", "%2Fvault_A"),
+    base + "/commands",
+    base + "/local-report-import",
+  ])
+    assert.equal(routes.isByokRunWrite(path, "POST"), false);
+
+  for (const provider of ["muse", "chatgpt", "claude", "gemini"]) {
+    const byokPath = `/api/v3/provider-connections/vault_A/${provider}/byok`;
+    const refreshPath = `${byokPath}/refresh-models`;
+    assert.equal(routes.isByokModelProbe(byokPath, "PUT"), true);
+    assert.equal(routes.isByokModelProbe(refreshPath, "POST"), true);
+    for (const method of ["GET", "POST", "DELETE"])
+      assert.equal(routes.isByokModelProbe(byokPath, method), false);
+    for (const method of ["GET", "PUT", "DELETE"])
+      assert.equal(routes.isByokModelProbe(refreshPath, method), false);
+  }
+  assert.equal(
+    routes.isByokModelProbe("/api/v3/provider-connections/vault_A/other/byok", "PUT"),
+    false,
+  );
+});

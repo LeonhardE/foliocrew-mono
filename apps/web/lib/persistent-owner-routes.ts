@@ -78,6 +78,24 @@ export function isManualPreflightRead(path: string, method: string) {
 export const OWNER_PROVIDERS = ["muse", "chatgpt", "claude", "gemini"] as const;
 const PROVIDERS_RE = "(?:muse|chatgpt|claude|gemini)";
 
+const byokRunPath = new RegExp(`^/api/v3/task-center/${ID}/tasks/${ID}/byok-run$`);
+const byokProbePath = new RegExp(
+  `^/api/v3/provider-connections/${ID}/${PROVIDERS_RE}/byok(?:/refresh-models)?$`,
+);
+export const BYOK_RUN_PROXY_MS = 75_000;
+export const BYOK_RUN_CLIENT_MS = BYOK_RUN_PROXY_MS + 5_000;
+export const BYOK_PROBE_PROXY_MS = 25_000;
+export function isByokRunWrite(path: string, method: string) {
+  return method === "POST" && byokRunPath.test(path);
+}
+export function isByokModelProbe(path: string, method: string) {
+  return (
+    ((method === "PUT" && path.endsWith("/byok")) ||
+      (method === "POST" && path.endsWith("/byok/refresh-models"))) &&
+    byokProbePath.test(path)
+  );
+}
+
 /** Shared by the browser admission boundary and the server proxy. Only allowlisted query params. */
 export function taskCenterRoute(path: string, method: string) {
   if (
