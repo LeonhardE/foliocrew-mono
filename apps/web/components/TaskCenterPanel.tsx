@@ -963,8 +963,14 @@ export function TaskCenterView({
       setLocalBusy(false);
     }
   };
+  const selectedOrchestrated = selected ? model.orchestratedById?.[selected.taskId] : undefined;
   const pendingConsent = detectPendingConsent({
-    record,
+    record: selectedOrchestrated?.pendingConsentAssignments
+      ? {
+          ...(record ?? {}),
+          pendingConsentAssignments: selectedOrchestrated.pendingConsentAssignments,
+        }
+      : record,
     resourceBindings: model.bindings,
   });
   const approvePendingConsent = async (targetProviders: ProviderId[]) => {
@@ -977,6 +983,37 @@ export function TaskCenterView({
       for (const provider of targetProviders) {
         const view = available.find((v) => v.connection.provider === provider);
         if (!view) continue;
+        if (selectedOrchestrated && !selectedOrchestrated.ownerTaskExists) {
+          await persistent.executeTaskActivation(async (controller, api) => {
+            await controller.approveOrchestratedTask(view.connection, selected, {
+              beforeAssign: async (context) => {
+                const current = await center.api(center.base(selected.taskId));
+                const slot = await api(
+                  `/api/v3/provider-connections/${selected.vaultId}/${provider}`,
+                );
+                if (!slot.slot?.currentCredential) throw Error("connection_unavailable");
+                const pendingEntry = selectedOrchestrated.pendingConsentAssignments?.[provider];
+                await center.command(
+                  selected.taskId,
+                  "set_assignment",
+                  {
+                    slot: slot.slot,
+                    identityState: context.identityState,
+                    authorityFingerprint: selectedOrchestrated.envelopeFingerprint,
+                    ...(pendingEntry?.executionRoute
+                      ? { executionRoute: pendingEntry.executionRoute }
+                      : {}),
+                    ...(pendingEntry?.modelId ? { modelId: pendingEntry.modelId } : {}),
+                  },
+                  current,
+                  false,
+                );
+              },
+            });
+            return true;
+          });
+          continue;
+        }
         await persistent.executeTaskActivation(async (controller, api) => {
           await controller.approveTask(view.connection, selected, {
             state,
@@ -1006,9 +1043,16 @@ export function TaskCenterView({
           return true;
         });
       }
-      await (
-        center.load as (task: string, force?: boolean, preferCombined?: boolean) => Promise<unknown>
-      )(selected.taskId, true, true);
+      await Promise.all([
+        (
+          center.load as (
+            task: string,
+            force?: boolean,
+            preferCombined?: boolean,
+          ) => Promise<unknown>
+        )(selected.taskId, true, true),
+        model.reloadOrchestratedTasks?.(),
+      ]);
       setConsentNotice(true);
     } catch (e) {
       setLocalError(e instanceof Error ? e.message : "request_failed");

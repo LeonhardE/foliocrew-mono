@@ -114,3 +114,23 @@ test("exact byok-run POST and BYOK model probe routes receive extended proxy and
     false,
   );
 });
+
+test("orchestrated-tasks GET route is allowlisted and strictly typed", () => {
+  const path = "/api/v3/task-center/vault_A/orchestrated-tasks";
+  assert.deepEqual(JSON.parse(JSON.stringify(routes.taskCenterRoute(path, "GET"))), {
+    kind: "read",
+    max: 0,
+    responseStatus: 200,
+  });
+  for (const method of ["POST", "PUT", "PATCH", "DELETE"])
+    assert.equal(routes.taskCenterRoute(path, method), null);
+  const valid = {
+    contractVersion: t.CONTRACT,
+    profile: "folioview.task-center.v1",
+    vaultId: "vault_A",
+    items: [],
+  };
+  assert.equal(dto.taskCenterResponse(path, valid), true);
+  assert.equal(dto.taskCenterResponse(path, { ...valid, extra: 1 }), false);
+  assert.equal(dto.taskCenterResponse(path, { contractVersion: t.CONTRACT, items: [] }), false);
+});

@@ -1792,6 +1792,237 @@ test("PersistentOwner MCP v4 and direct slot enrollment issue task_orchestrate o
       "result_write",
       "task_orchestrate",
     ]);
+
+    const agentSigPair = await ecKey();
+    const agentSigPub = await exportPub(agentSigPair);
+    const agentSigKid = await core.keyId(agentSigPub);
+    const devEncPair = await crypto.webcrypto.subtle.generateKey(
+      { name: "ECDH", namedCurve: "P-256" },
+      true,
+      ["deriveBits", "deriveKey"],
+    );
+    const devEncPub = await exportPub(devEncPair);
+    const devEncKid = await core.keyId(devEncPub);
+    const cert2Payload = {
+      artifactType: "key_certificate",
+      contractVersion: core.CONTRACT,
+      ownerSubject,
+      vaultId,
+      issuerKeyId: rootKid,
+      keyEpoch: 1,
+      notBefore: now - 10,
+      expiresAt: now + 86400,
+      connectionId: "conn_claude_1",
+      certificateId: "cert_agent_sig_1",
+      keyId: agentSigKid,
+      role: "agent_sig",
+      principalId: "agent_1",
+      publicJwk: agentSigPub,
+      capabilities: ["run_request", "result_write", "task_orchestrate"],
+    };
+    const cert3Payload = {
+      artifactType: "key_certificate",
+      contractVersion: core.CONTRACT,
+      ownerSubject,
+      vaultId,
+      issuerKeyId: rootKid,
+      keyEpoch: 1,
+      notBefore: now - 10,
+      expiresAt: now + 86400,
+      connectionId: null,
+      certificateId: "cert_dev_enc_1",
+      keyId: devEncKid,
+      role: "device_enc",
+      principalId: "dev_1",
+      publicJwk: devEncPub,
+      capabilities: [],
+    };
+    const cp2Payload = {
+      artifactType: "registry_checkpoint",
+      contractVersion: core.CONTRACT,
+      ownerSubject,
+      vaultId,
+      rootKeyId: rootKid,
+      rootEpoch: 1,
+      registrySequence: 2,
+      previousDigest: await core.digest(cpPayload),
+      entriesDigest: await core.digest([
+        {
+          certificateId: "cert_agent_sig_1",
+          payloadDigest: await core.digest(cert2Payload),
+          active: true,
+        },
+        {
+          certificateId: "cert_dev_enc_1",
+          payloadDigest: await core.digest(cert3Payload),
+          active: true,
+        },
+      ]),
+      keyEpoch: 1,
+      revokedKeyIds: [],
+      issuedAt: now,
+    };
+    const bundle2 = {
+      contractVersion: core.CONTRACT,
+      checkpoint: await core.sign(cp2Payload, rootPair.privateKey, rootKid, "fv-control+jws"),
+      entries: [
+        {
+          certificate: await core.sign(
+            cert2Payload,
+            rootPair.privateKey,
+            rootKid,
+            "fv-control+jws",
+          ),
+          active: true,
+        },
+        {
+          certificate: await core.sign(
+            cert3Payload,
+            rootPair.privateKey,
+            rootKid,
+            "fv-control+jws",
+          ),
+          active: true,
+        },
+      ],
+    };
+    const orchOwner = new PersistentOwner({
+      ownerSubject,
+      vault: {
+        vaultId,
+        rootKeyId: rootKid,
+        rootJwk: rootPub,
+        version: 2,
+        registryHistory: [initialBundle, bundle2],
+      },
+      root: rootPair.privateKey,
+      deviceSigningKey: devSigPair.privateKey,
+      deviceSigningKeyId: devSigKid,
+      now: () => now,
+      reader: async () => devEncPair.privateKey,
+    });
+    const orchCtrl = await core.sign(
+      {
+        contractVersion: core.CONTRACT,
+        profile: "folioview.task-center.v1",
+        ownerSubject,
+        vaultId,
+        taskId: "task_orch_1",
+        artifactType: "task_center_agent_orchestration",
+        rootKeyId: rootKid,
+        connectionId: "conn_claude_1",
+        agentId: "agent_1",
+        agentSigningKeyId: agentSigKid,
+        stableOperationId: "m4ctrl_" + "a".repeat(40),
+        action: "set_rules",
+        taskVersion: 1,
+        executionEpoch: 1,
+        expectedDefinitionVersion: 0,
+        registrySequence: 2,
+        checkpointDigest: await core.digest(cp2Payload),
+        keyEpoch: 1,
+        issuedAt: now,
+        schedule: null,
+        assignment: null,
+        assignmentId: null,
+        expectedAssignmentVersion: 0,
+        resourceBindings: [],
+        intent: null,
+      },
+      agentSigPair.privateKey,
+      agentSigKid,
+      "fv-control+jws",
+    );
+    const verifiedState = await orchOwner.taskCenterState({
+      contractVersion: core.CONTRACT,
+      profile: "folioview.task-center.v1",
+      taskId: "task_orch_1",
+      taskVersion: 1,
+      executionEpoch: 1,
+      rules: {
+        definition: {
+          contractVersion: core.CONTRACT,
+          profile: "folioview.task-center.v1",
+          ownerSubject,
+          vaultId,
+          taskId: "task_orch_1",
+          taskVersion: 1,
+          executionEpoch: 1,
+          ruleVersion: 1,
+          lifecycleEpoch: 1,
+          definitionVersion: 1,
+          status: "active",
+          schedule: null,
+          updatedAt: now,
+        },
+        control: orchCtrl,
+      },
+      assignments: [],
+      dispatchSupported: false,
+      nativeScheduleAttested: false,
+    });
+    assert.equal(verifiedState.taskId, "task_orch_1");
+
+    const { GeneralEncrypt, generalDecrypt } = await import(
+      pathToFileURL(require.resolve("jose")).href
+    );
+    const carrierCtx = {
+      ownerSubject,
+      vaultId,
+      taskId: "task_orch_1",
+      taskVersion: 1,
+      executionEpoch: 1,
+      callerConnectionId: "conn_claude_1",
+      issuedAt: now,
+      recipients: [devEncKid],
+    };
+    const encTaskPayload = {
+      name: "Agent Watchlist Task",
+      template: "custom",
+      goal: "Summarize watchlist moves",
+      inputPolicy: { allowPartial: false, allowUnknownAsOf: false, maxFetchedAgeSeconds: 86400 },
+      outputSpec: {
+        label: "standard",
+        sections: [{ sectionId: "overview", title: "Overview", instructions: "" }],
+        language: "en",
+        verbosity: "standard",
+      },
+      deliveryExpectation: null,
+    };
+    const jweMsg = await new GeneralEncrypt(core.canonical(encTaskPayload))
+      .setProtectedHeader({
+        alg: "ECDH-ES+A256KW",
+        enc: "A256GCM",
+        typ: "fv-mcp-v4-task+jwe",
+        cty: "application/json",
+      })
+      .setAdditionalAuthenticatedData(core.canonical(carrierCtx))
+      .addRecipient(devEncPair.publicKey)
+      .setUnprotectedHeader({ kid: devEncKid })
+      .encrypt();
+    const orchProof = await core.sign(
+      {
+        contractVersion: core.CONTRACT,
+        profile: "folioview.task-center.v1",
+        artifactType: "agent_orchestrated_task",
+        context: carrierCtx,
+        ciphertextDigest: await core.digest(jweMsg),
+      },
+      agentSigPair.privateKey,
+      agentSigKid,
+      "fv-control+jws",
+    );
+    const decryptedOrch = await orchOwner.openOrchestratedTaskCarrier(
+      {
+        taskId: "task_orch_1",
+        taskVersion: 1,
+        executionEpoch: 1,
+        carrier: { proof: orchProof, jwe: jweMsg, context: carrierCtx },
+      },
+      generalDecrypt,
+    );
+    assert.equal(decryptedOrch.name, "Agent Watchlist Task");
+    assert.equal(decryptedOrch.goal, "Summarize watchlist moves");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -971,6 +971,59 @@ export class PersistentExperienceController {
       await this.synchronize(connection);
       return;
     }
+    await this.publishMissingResources(connection, current, selectedItems, catalogue);
+  }
+
+  async approveOrchestratedTask(
+    connection: PersistentConnection,
+    metadata: Pick<TaskMetadata, "taskId" | "resourceBindings">,
+    options: { beforeAssign?: (context: Json) => Promise<void> } = {},
+  ): Promise<void> {
+    const [context, catalogue] = await Promise.all([this.context(connection), this.catalogue()]);
+    const selectedItems = new Map<string, Json>();
+    for (const b of metadata.resourceBindings) {
+      const item = catalogue.groups
+        .flatMap((g) => g.items)
+        .find((i) => (i.ref ? sourceKey(i.ref) : "") === sourceKey(b.ref));
+      if (
+        !item ||
+        item.sourceEpoch !== b.sourceEpoch ||
+        item.revision === null ||
+        !["active", "ready", "empty"].includes(item.state)
+      )
+        fail("source_unavailable");
+      selectedItems.set(sourceKey(b.ref), item!);
+    }
+    let packet: Json | null = null;
+    if (selectedItems.size > 0) {
+      packet = await this.workspace().preparePersistentConsent({
+        ...this.control(context),
+        resources: [...selectedItems.values()].map(({ ref, sourceEpoch, revision }) => ({
+          ref,
+          sourceEpoch,
+          revision,
+          state: "active",
+        })),
+      });
+      this.assert();
+      await this.send(connection, packet, false);
+    }
+    const current =
+      !packet || packet.kind === "no_change" ? context : await this.context(connection);
+    if (options.beforeAssign) {
+      await options.beforeAssign(current);
+      this.assert();
+    }
+    if (selectedItems.size > 0)
+      await this.publishMissingResources(connection, current, selectedItems, catalogue);
+  }
+
+  private async publishMissingResources(
+    connection: PersistentConnection,
+    current: Json,
+    selectedItems: Map<string, Json>,
+    catalogue: Awaited<ReturnType<PersistentExperienceController["catalogue"]>>,
+  ): Promise<void> {
     const serverPublished = Array.isArray(current.publishedResources)
       ? current.publishedResources
       : [];

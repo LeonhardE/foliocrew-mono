@@ -923,6 +923,7 @@ export default function TasksPanel({
     active,
     catalogueOnDemand: true,
     overview: true,
+    orchestratedTasks: true,
     preferredTaskId: linkedTask ?? undefined,
     readDetail: readTaskDetail,
     catalogueRequested: editing || Boolean(request && request.owner === workspace.owner),

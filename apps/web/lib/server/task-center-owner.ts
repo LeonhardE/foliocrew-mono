@@ -675,70 +675,72 @@ export function taskCenterResponse(path: string, value: unknown, operation?: str
         ? ["requestId", "cancelled"]
         : path.endsWith("/maintenance")
           ? ["contractVersion", "complete", "reviewRequired", "phase"]
-          : /\/trash(?:\/query)?$/.test(path)
-            ? ["contractVersion", "items", "nextCursor"]
-            : path.endsWith("/manual") && "items" in value
-              ? ["contractVersion", "items"]
-              : /\/manual(?:\/[^/]+)?$/.test(path) && "snapshot" in value
-                ? [
-                    "receipt",
-                    "snapshot",
-                    "aggregate",
-                    "reasons",
-                    "expiresAt",
-                    "canCancel",
-                    "dispatchSupported",
-                    "continuation",
-                    "nativeScheduleAttested",
-                  ]
-                : path.endsWith("/manual")
+          : path.endsWith("/orchestrated-tasks")
+            ? ["contractVersion", "profile", "vaultId", "items"]
+            : /\/trash(?:\/query)?$/.test(path)
+              ? ["contractVersion", "items", "nextCursor"]
+              : path.endsWith("/manual") && "items" in value
+                ? ["contractVersion", "items"]
+                : /\/manual(?:\/[^/]+)?$/.test(path) && "snapshot" in value
                   ? [
-                      "contractVersion",
-                      "requestId",
-                      "taskId",
-                      "fingerprint",
-                      "acceptedAt",
+                      "receipt",
+                      "snapshot",
+                      "aggregate",
+                      "reasons",
                       "expiresAt",
+                      "canCancel",
                       "dispatchSupported",
                       "continuation",
                       "nativeScheduleAttested",
                     ]
-                  : path.endsWith("/results/query")
+                  : path.endsWith("/manual")
                     ? [
                         "contractVersion",
-                        "profile",
-                        "items",
-                        "nextCursor",
-                        "total",
-                        "historyScanPending",
-                        "ordering",
+                        "requestId",
+                        "taskId",
+                        "fingerprint",
+                        "acceptedAt",
+                        "expiresAt",
+                        "dispatchSupported",
+                        "continuation",
                         "nativeScheduleAttested",
                       ]
-                    : path.endsWith("/progress/query")
-                      ? ["snapshot", "aggregate", "nativeScheduleAttested"]
-                      : /\/(commands|operations\/[^/]+)$/.test(path)
-                        ? [
-                            "contractVersion",
-                            "profile",
-                            "taskId",
-                            "operationId",
-                            "fingerprint",
-                            "definition",
-                            "assignment",
-                            "requiresFreshDelivery",
-                            "nativeScheduleAttested",
-                          ]
-                        : [
-                            "contractVersion",
-                            "profile",
-                            "taskId",
-                            "taskVersion",
-                            "executionEpoch",
-                            "rules",
-                            "assignments",
-                            "dispatchSupported",
-                            "nativeScheduleAttested",
-                          ];
+                    : path.endsWith("/results/query")
+                      ? [
+                          "contractVersion",
+                          "profile",
+                          "items",
+                          "nextCursor",
+                          "total",
+                          "historyScanPending",
+                          "ordering",
+                          "nativeScheduleAttested",
+                        ]
+                      : path.endsWith("/progress/query")
+                        ? ["snapshot", "aggregate", "nativeScheduleAttested"]
+                        : /\/(commands|operations\/[^/]+)$/.test(path)
+                          ? [
+                              "contractVersion",
+                              "profile",
+                              "taskId",
+                              "operationId",
+                              "fingerprint",
+                              "definition",
+                              "assignment",
+                              "requiresFreshDelivery",
+                              "nativeScheduleAttested",
+                            ]
+                          : [
+                              "contractVersion",
+                              "profile",
+                              "taskId",
+                              "taskVersion",
+                              "executionEpoch",
+                              "rules",
+                              "assignments",
+                              "dispatchSupported",
+                              "nativeScheduleAttested",
+                            ];
   if (
     !fields(value, fieldsFor) ||
     ("contractVersion" in value && value.contractVersion !== CONTRACT) ||
