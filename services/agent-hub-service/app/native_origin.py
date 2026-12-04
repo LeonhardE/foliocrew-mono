@@ -98,6 +98,8 @@ def _allowed(method, path, query=b""):
         return True
     if path == "/mcp/v4" and method in {"GET", "DELETE"}:
         return True
+    if method == "OPTIONS":
+        return MCP_V4_FLOW.fullmatch(path) is not None
     if method == "GET":
         return path in GET_PATHS or GET_ASSET.fullmatch(path) is not None
     return method == "POST" and (

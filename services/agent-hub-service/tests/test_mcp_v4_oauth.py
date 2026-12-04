@@ -837,3 +837,100 @@ class McpV4OAuthTests(unittest.TestCase):
             },
         )
         self.assertEqual(rev.status_code, 200)
+
+    def test_mcp_v4_flow_scoped_credentialed_cors_preflight_and_post(self):
+        client_id = self.register_client("https://claude.ai/api/mcp/auth_callback")["client_id"]
+        verifier = "c" * 48
+        auth_res = self.client.get(
+            "/oauth/v4/authorize",
+            params={
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": "https://claude.ai/api/mcp/auth_callback",
+                "state": "claude_state_cors_01",
+                "code_challenge": _s256(verifier),
+                "code_challenge_method": "S256",
+            },
+        )
+        self.assertEqual(auth_res.status_code, 303)
+        request_id = parse_qs(urlsplit(auth_res.headers["location"]).query)["mcpV4Request"][0]
+
+        for suffix in ("pending", "complete"):
+            path = f"/api/v4/mcp-authorizations/{request_id}/{suffix}"
+            ok = self.client.options(
+                path,
+                headers={
+                    "Origin": OWNER_ORIGIN,
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": (
+                        "authorization, content-type, x-folioview-contract, idempotency-key"
+                    ),
+                },
+            )
+            self.assertEqual(ok.status_code, 204)
+            self.assertEqual(ok.headers["access-control-allow-origin"], OWNER_ORIGIN)
+            self.assertEqual(ok.headers["access-control-allow-credentials"], "true")
+            self.assertEqual(ok.headers["access-control-allow-methods"], "POST")
+            self.assertEqual(ok.headers["cache-control"], "no-store")
+
+            for bad_headers in (
+                {
+                    "Origin": "https://evil.example",
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "authorization",
+                },
+                {
+                    "Origin": OWNER_ORIGIN,
+                    "Access-Control-Request-Method": "GET",
+                    "Access-Control-Request-Headers": "authorization",
+                },
+                {
+                    "Origin": OWNER_ORIGIN,
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "authorization, x-unexpected",
+                },
+            ):
+                rejected = self.client.options(path, headers=bad_headers)
+                self.assertEqual(rejected.status_code, 403)
+                self.assertNotIn("access-control-allow-origin", rejected.headers)
+                self.assertNotIn("access-control-allow-credentials", rejected.headers)
+
+        pending_path = f"/api/v4/mcp-authorizations/{request_id}/pending"
+        pending_ok = self.client.post(
+            pending_path,
+            headers=self.owner_headers(),
+            json={"contractVersion": CONTRACT_VERSION},
+        )
+        self.assertEqual(pending_ok.status_code, 200)
+        self.assertEqual(pending_ok.headers["access-control-allow-origin"], OWNER_ORIGIN)
+        self.assertEqual(pending_ok.headers["access-control-allow-credentials"], "true")
+        self.assertIn("Origin", pending_ok.headers["vary"])
+
+        wrong_origin = self.client.post(
+            pending_path,
+            headers={"X-FolioView-Contract": CONTRACT_VERSION, "Origin": "https://evil.example"},
+            json={"contractVersion": CONTRACT_VERSION},
+        )
+        self.assertEqual(wrong_origin.status_code, 403)
+        self.assertNotIn("access-control-allow-origin", wrong_origin.headers)
+        self.assertNotIn("access-control-allow-credentials", wrong_origin.headers)
+
+        missing_path = "/api/v4/mcp-authorizations/v4_request_" + ("z" * 43) + "/pending"
+        err_with_cors = self.client.post(
+            missing_path,
+            headers=self.owner_headers(),
+            json={"contractVersion": CONTRACT_VERSION},
+        )
+        self.assertEqual(err_with_cors.status_code, 404)
+        self.assertEqual(err_with_cors.headers["access-control-allow-origin"], OWNER_ORIGIN)
+        self.assertEqual(err_with_cors.headers["access-control-allow-credentials"], "true")
+
+        for non_flow in ("/health", "/api/v4/mcp-authorizations/capabilities"):
+            res = self.client.options(
+                non_flow,
+                headers={
+                    "Origin": OWNER_ORIGIN,
+                    "Access-Control-Request-Method": "GET",
+                },
+            )
+            self.assertNotEqual(res.headers.get("access-control-allow-credentials"), "true")
