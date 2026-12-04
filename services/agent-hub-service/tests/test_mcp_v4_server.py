@@ -21,9 +21,10 @@ from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
 from app.api import require_owner
+from app.byok_credentials import ByokCipher
 from app.catalogue import failure as catalogue_failure
 from app.catalogue import item as catalogue_item
-from app.manual_intents import ManualOwnerService
+from app.manual_intents import ManualOwnerService, intent_path
 from app.mcp_v4_oauth import McpV4OAuthService
 from app.mcp_v4_orchestration import McpV4Service, _workspace_resources
 from app.mcp_v4_routes import get_mcp_v4_oauth
@@ -32,7 +33,7 @@ from app.mcp_v4_routes import router as mcp_v4_router
 from app.mcp_v4_server import install_mcp_v4, serialized_tool_catalog
 from app.persistent_agents import stored_identity
 from app.persistent_results import PersistentOwnerResultService
-from app.provider_connections import api_key_path
+from app.provider_connections import api_key_path, sealed_keys_path, stored_slot
 from app.resource_consents import ResourceConsentService
 from app.store import SQLiteHubStore, document_path, private_resource_writer_fence_path
 from app.task_center_routes import get_owner_center
@@ -56,7 +57,10 @@ from folioview_shared.encrypted.provider_connections import (
     provider_review_digest,
 )
 from folioview_shared.encrypted.resource_consents import RESOURCE_CONSENT_PROFILE
-from folioview_shared.encrypted.sealed_agent_keys import seal_token_agent_keys
+from folioview_shared.encrypted.sealed_agent_keys import (
+    seal_server_agent_keys,
+    seal_token_agent_keys,
+)
 from folioview_shared.encrypted.task_center import TASK_CENTER_PROFILE, assignment_id
 
 PRIMARY = "https://synthetic-hub.example"
@@ -1295,3 +1299,311 @@ class McpV4ServerTests(unittest.IsolatedAsyncioTestCase):
                 markdown="## Summary\nAAPL active.",
             )
             self.assertEqual(rep["status"], "submitted")
+
+    def test_trigger_gemini_platform_trial_dispatches_and_marks_waiting_when_unsealed(self):
+        # Part (a): Unsealed Gemini platform_trial reports conversational_pickup / waiting_pickup
+        claude = self.connect_provider(
+            "https://claude.ai/api/mcp/auth_callback",
+            "claude_orch",
+            orchestrate=True,
+            consent_refs=[self.watchlist_ref],
+        )
+        gemini = self.connect_provider(
+            "https://oauth-redirect.googleusercontent.com/r/gemini-app",
+            "gemini_exec",
+            orchestrate=False,
+            consent_refs=[self.watchlist_ref],
+        )
+        svc = McpV4Service(self.oauth, catalogue_factory=lambda: self.catalogue)
+
+        with patch.dict(
+            os.environ,
+            {
+                "HUB_BYOK_DISPATCH_ENABLED": "1",
+                "HUB_GEMINI_TRIAL_ENABLED": "1",
+                "HUB_VERTEX_AI_PROJECT": "test-project",
+                "HUB_VERTEX_AI_LOCATION": "global",
+            },
+            clear=False,
+        ):
+            saved_unsealed = svc.save_task(
+                claude["access_token"],
+                {
+                    "taskId": "task_gemini_unsealed_01",
+                    "name": "Unsealed Gemini Trial",
+                    "instructions": "Run AAPL watchlist review.",
+                    "template": "brief",
+                    "resourceBindings": [{"ref": self.watchlist_ref, "sourceEpoch": 1}],
+                    "executors": [{"provider": "gemini", "executionRoute": "platform_trial"}],
+                },
+            )
+            self.assertEqual(saved_unsealed["status"], "saved")
+            trig_unsealed = svc.trigger_task_run(
+                claude["access_token"], {"taskId": "task_gemini_unsealed_01"}
+            )
+            self.assertEqual(trig_unsealed["status"], "triggered")
+            gem_unsealed = next(p for p in trig_unsealed["providers"] if p["provider"] == "gemini")
+            self.assertEqual(gem_unsealed["executionRoute"], "platform_trial")
+            self.assertEqual(gem_unsealed["dispatchMode"], "conversational_pickup")
+            self.assertEqual(gem_unsealed["wakeStatus"], "waiting_pickup")
+
+            # Confirm platform_trial tasks do not leak into MCP list_due_runs
+            gem_due = svc.list_due_runs(gemini["access_token"])
+            self.assertEqual(gem_due["dueRuns"], [])
+
+    def test_trigger_gemini_platform_trial_auto_wakes_on_transferred_vault(self):
+        import secrets
+
+        marker = {
+            "ownerSubject": self.f.owner,
+            "vaultId": self.f.vault,
+            "state": "transferred",
+            "writerEpoch": 2,
+            "transitionFingerprint": "d" * 64,
+        }
+
+        proof_holder: list[CurrentUserVault] = []
+
+        class DynamicTransferredUserVaults:
+            owner = self.f.owner
+
+            def read(vault_self, uid, vault=None, **kwargs):
+                return proof_holder[0]
+
+        def sync_transferred_authority():
+            vault_row, registry = self.store.transact(
+                lambda u: _current(u, self.f.owner, self.fx.now, self.f.vault)
+            )
+            self.store.transact(
+                lambda u: u.put(private_resource_writer_fence_path(self.f.owner), marker)
+            )
+            transferred_authority = {
+                **vault_row,
+                "vaultVersion": vault_row["version"],
+                "registry": self.f.bundle,
+                "sourcesDigest": vault_row.get("sourcesDigest", "0" * 64),
+                "sources": [
+                    {
+                        "state": "active",
+                        "binding": {"ref": self.watchlist_ref, "sourceEpoch": 1},
+                    }
+                ],
+            }
+            proof_holder[:] = [
+                CurrentUserVault(
+                    transferred_authority,
+                    PrivateRegistryCursor(registry, 2),
+                    marker,
+                    float(self.fx.now) + 60.0,
+                )
+            ]
+            self.oauth.user_vaults = DynamicTransferredUserVaults()
+
+        sync_transferred_authority()
+        with (
+            patch("app.vaults.require_legacy_private_writer"),
+            patch("app.vaults.require_legacy_archive_reader"),
+        ):
+            gemini = self.connect_provider(
+                "https://oauth-redirect.googleusercontent.com/r/gemini-app",
+                "gemini_exec",
+                orchestrate=False,
+                consent_refs=[self.watchlist_ref],
+                before_complete=sync_transferred_authority,
+            )
+            muse = self.connect_provider(
+                "https://muse.ai/oauth/callback",
+                "muse_exec",
+                orchestrate=False,
+                consent_refs=[self.watchlist_ref],
+                before_complete=sync_transferred_authority,
+            )
+            claude_bg = self.connect_provider(
+                "https://claude.ai/api/mcp/auth_callback",
+                "claude_orch_transferred",
+                orchestrate=True,
+                consent_refs=[self.watchlist_ref],
+                before_complete=sync_transferred_authority,
+            )
+
+        gemini_slot = self.store.transact(
+            lambda u: stored_slot(u, self.f.owner, self.f.vault, "gemini")["slot"]
+        )
+        muse_slot = self.store.transact(
+            lambda u: stored_slot(u, self.f.owner, self.f.vault, "muse")["slot"]
+        )
+        dek = secrets.token_bytes(32)
+        env = seal_server_agent_keys(
+            {
+                "privateSchemaVersion": 1,
+                "agentSigningKeyId": self.f.kid(gemini["sigName"]),
+                "agentSigningPrivateJwk": _private_jwk(self.f.keys[gemini["sigName"]]),
+                "agentEncryptionKeyId": self.f.kid(gemini["encName"]),
+                "agentEncryptionPrivateJwk": _private_jwk(self.f.keys[gemini["encName"]]),
+            },
+            wrapping_key=dek,
+            owner_subject=self.f.owner,
+            vault_id=self.f.vault,
+            provider="gemini",
+            slot_id=gemini_slot["slotId"],
+            credential_fingerprint=gemini_slot["currentCredential"]["credentialFingerprint"],
+        )
+        cipher = ByokCipher()
+        kms_wrapped = cipher.seal_secret(
+            dek,
+            aad_bytes=cipher.server_wrapping_aad(
+                owner_subject=self.f.owner,
+                vault_id=self.f.vault,
+                provider="gemini",
+                slot_id=gemini_slot["slotId"],
+                credential_fingerprint=gemini_slot["currentCredential"]["credentialFingerprint"],
+            ),
+        )
+        self.store.transact(
+            lambda u: u.put(
+                sealed_keys_path(self.f.owner, self.f.vault, "gemini"),
+                {
+                    "ownerSubject": self.f.owner,
+                    "vaultId": self.f.vault,
+                    "provider": "gemini",
+                    "slotId": gemini_slot["slotId"],
+                    "credentialFingerprint": gemini_slot["currentCredential"][
+                        "credentialFingerprint"
+                    ],
+                    "serverSealedAgentKeys": env,
+                    "kmsWrappedServerKey": kms_wrapped,
+                },
+            )
+        )
+        self.publish_resource_for_connection(
+            gemini,
+            self.watchlist_ref,
+            {
+                "kind": "watchlist",
+                "items": [
+                    {
+                        "symbol": "AAPL",
+                        "name": "Apple",
+                        "instrumentType": "stock",
+                        "currency": "USD",
+                        "addedAt": "2026-12-03T10:00:00Z",
+                    }
+                ],
+            },
+        )
+        oauth_bg = McpV4OAuthService(
+            self.store,
+            clock=lambda: float(self.fx.now) + 0.25,
+            user_vaults=self.oauth.user_vaults,
+        )
+        svc_bg = McpV4Service(oauth_bg)
+        sources = SimpleNamespace(
+            clock=lambda: float(self.fx.now),
+            discover=lambda uid, before_sources, deadline=None: {
+                "portfolio": [],
+                "user": {
+                    "watchlist": catalogue_item(
+                        self.watchlist_ref, state="active", revision=2, epoch=1
+                    ),
+                    "channel_follows": catalogue_failure(),
+                },
+            },
+        )
+
+        with patch.dict(
+            os.environ,
+            {
+                "HUB_BYOK_DISPATCH_ENABLED": "1",
+                "HUB_GEMINI_TRIAL_ENABLED": "1",
+                "HUB_VERTEX_AI_PROJECT": "test-project",
+                "HUB_VERTEX_AI_LOCATION": "global",
+            },
+            clear=False,
+        ):
+            with patch("app.catalogue.get_sources", return_value=sources):
+                saved_bg = svc_bg.save_task(
+                    claude_bg["access_token"],
+                    {
+                        "taskId": "task_gemini_bg_muse_01",
+                        "name": "Cross-Agent Watchlist Brief",
+                        "instructions": "Analyze AAPL watchlist catalysts.",
+                        "template": "brief",
+                        "schedule": {
+                            "frequency": "daily",
+                            "days": [],
+                            "timeZone": "UTC",
+                            "localTime": "09:00",
+                            "effectiveFrom": self.fx.now,
+                            "graceMinutes": 180,
+                            "dstGap": "skip",
+                            "dstFold": "first",
+                        },
+                        "resourceBindings": [{"ref": self.watchlist_ref, "sourceEpoch": 1}],
+                        "executors": [
+                            {"provider": "gemini", "executionRoute": "platform_trial"},
+                            {"provider": "muse", "executionRoute": "mcp"},
+                        ],
+                    },
+                )
+                self.assertEqual(saved_bg["status"], "saved")
+
+                vertex_calls = []
+
+                def fake_vertex(
+                    *, system_prompt, user_prompt, model_id, transport=None, token_provider=None
+                ):
+                    vertex_calls.append(
+                        {"system": system_prompt, "user": user_prompt, "model": model_id}
+                    )
+                    return "## Cross-Agent Gemini Result\nAAPL catalyst check complete.", model_id
+
+                with patch("app.byok_executor.invoke_vertex_gemini", side_effect=fake_vertex):
+                    trig_bg = svc_bg.trigger_task_run(
+                        claude_bg["access_token"], {"taskId": "task_gemini_bg_muse_01"}
+                    )
+
+            self.assertEqual(trig_bg["status"], "triggered")
+            by_prov = {p["provider"]: p for p in trig_bg["providers"]}
+            self.assertEqual(by_prov["gemini"]["dispatchMode"], "auto_wake")
+            self.assertEqual(by_prov["gemini"]["wakeStatus"], "dispatched")
+            self.assertEqual(by_prov["muse"]["dispatchMode"], "conversational_pickup")
+            self.assertEqual(by_prov["muse"]["wakeStatus"], "waiting_pickup")
+            self.assertEqual(len(vertex_calls), 1)
+            self.assertIn("Cross-Agent Watchlist Brief", vertex_calls[0]["user"])
+            self.assertIn("AAPL", vertex_calls[0]["user"])
+
+            intent_row = self.store.transact(
+                lambda u: u.get(
+                    intent_path(
+                        self.f.owner,
+                        self.f.vault,
+                        "task_gemini_bg_muse_01",
+                        trig_bg["requestId"],
+                    )
+                )
+            )
+            gem_aid = assignment_id(
+                self.f.owner, self.f.vault, "task_gemini_bg_muse_01", gemini_slot["slotId"]
+            )
+            muse_aid = assignment_id(
+                self.f.owner, self.f.vault, "task_gemini_bg_muse_01", muse_slot["slotId"]
+            )
+            self.assertEqual(intent_row["progress"][gem_aid]["stage"], "result_received")
+            self.assertEqual(intent_row["progress"][muse_aid]["stage"], "waiting")
+            res_id = intent_row["progress"][gem_aid]["resultId"]
+            owner_results = PersistentOwnerResultService(
+                self.store, clock=lambda: self.fx.now, user_vaults=self.oauth.user_vaults
+            )
+            fetched = owner_results.owner_get(UID, self.f.vault, res_id)
+            decrypted = open_persistent_content(
+                fetched["envelope"]["jwe"],
+                self.f.keys["device_enc"],
+                context=json.loads(
+                    b64url_decode(fetched["envelope"]["jwe"]["aad"]).decode("utf-8")
+                ),
+            )
+            self.assertEqual(decrypted["payload"]["title"], "Cross-Agent Watchlist Brief")
+            self.assertIn(
+                "AAPL catalyst check complete", decrypted["payload"]["sections"][0]["markdown"]
+            )
+            self.assertEqual(muse["provider"], "muse")

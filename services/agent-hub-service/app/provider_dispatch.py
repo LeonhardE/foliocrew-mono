@@ -283,8 +283,13 @@ def reconcile_provider_schedules(unit, owner: str, vault: str, provider: str, no
         return
     slot_id = slot["slot"]["slotId"]
     tasks = _index(unit, owner, vault)["tasks"]
-    for task_id, meta in tasks.items():
-        if meta.get("status") != "active":
+    orch_idx = unit.get(document_path("hub_agent_orchestrated_tasks", owner, vault)) or {}
+    all_task_ids = list(dict.fromkeys([*tasks.keys(), *orch_idx.get("taskIds", [])]))
+    from .task_center import _orchestrated_task_metadata
+
+    for task_id in all_task_ids:
+        meta = tasks.get(task_id) or _orchestrated_task_metadata(unit, owner, vault, task_id)
+        if not meta or meta.get("status") != "active":
             path = job_path(owner, vault, task_id, job_key("scheduled", "", provider))
             if unit.get(path) is not None:
                 unit.delete(path)
@@ -306,8 +311,9 @@ def manual(
     intent_assignments: list[dict] | tuple[dict, ...] | None = None,
     route_overrides: dict[str, str] | None = None,
     model_overrides: dict[str, str] | None = None,
+    allow_platform_trial: bool = False,
 ) -> list[str]:
-    """Stage wake jobs for manual MCP auto-wake providers only (never BYOK server keys)."""
+    """Stage wake jobs for manual MCP auto-wake providers (plus agent-triggered Gemini trial)."""
     staged: list[str] = []
     if not scheduler_enabled():
         return staged
@@ -331,6 +337,32 @@ def manual(
             manual_route=manual_route,
             manual_model_id=manual_model,
         )
+        if (
+            allow_platform_trial
+            and route == "platform_trial"
+            and provider == "gemini"
+            and gemini_trial_executor.trial_enabled()
+        ):
+            sk_row = unit.get(sealed_keys_path(owner, vault, "gemini"))
+            cred_fp = assignment["credential"]["credentialFingerprint"]
+            if (
+                sk_row
+                and sk_row.get("serverSealedAgentKeys")
+                and sk_row.get("kmsWrappedServerKey")
+                and sk_row.get("credentialFingerprint") == cred_fp
+            ):
+                staged.append(
+                    stage(
+                        unit,
+                        assignment,
+                        "manual",
+                        receipt["requestId"],
+                        receipt["acceptedAt"],
+                        receipt["expiresAt"],
+                        execution_route="platform_trial",
+                    )
+                )
+            continue
         if route != "mcp":
             continue
         if provider == "chatgpt" and work_events.configured():
@@ -452,7 +484,11 @@ def authorized(unit, row: dict, now: int):
         )
     ):
         return None
-    scope = _index(unit, owner, vault)["tasks"].get(task)
+    from .task_center import _orchestrated_task_metadata
+
+    scope = _index(unit, owner, vault)["tasks"].get(task) or _orchestrated_task_metadata(
+        unit, owner, vault, task
+    )
     if not scope or scope["status"] != "active":
         return None
     try:
@@ -524,6 +560,7 @@ def dispatch(
     fire_claude=claude_routine_trigger.fire_claude_routine,
     byok_executor_factory=None,
     catalogue_factory=None,
+    user_vaults=None,
 ):
     """Claim one due dispatch item atomically and deliver via its resolved route."""
 
@@ -611,7 +648,7 @@ def dispatch(
 
         if (
             route == "platform_trial"
-            and row["kind"] == "scheduled"
+            and row["kind"] in {"scheduled", "manual"}
             and provider == "gemini"
             and gemini_trial_executor.trial_enabled()
         ):
@@ -777,7 +814,9 @@ def dispatch(
     executor = (
         byok_executor_factory()
         if byok_executor_factory is not None
-        else ByokExecutor(store, clock=clock, catalogue_factory=catalogue_factory)
+        else ByokExecutor(
+            store, clock=clock, catalogue_factory=catalogue_factory, user_vaults=user_vaults
+        )
     )
     done = False
     outcome = "ok"
@@ -788,6 +827,7 @@ def dispatch(
             provider,
             row["taskId"],
             row["triggerId"],
+            kind=row["kind"],
             execution_route=route,
             model_id=model_id,
             locale=definition.get("language") if isinstance(definition, dict) else None,

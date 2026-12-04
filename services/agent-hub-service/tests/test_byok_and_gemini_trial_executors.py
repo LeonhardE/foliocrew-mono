@@ -32,11 +32,11 @@ from app.gemini_trial_executor import (
     vertex_host,
 )
 from app.main import app
-from app.manual_intents import ManualOwnerService
+from app.manual_intents import ManualOwnerService, intent_path, queue_path
 from app.provider_connection_routes import get_provider_service
 from app.provider_connections import ProviderConnectionService, sealed_keys_path
 from app.store import SQLiteHubStore, document_path, private_resource_writer_fence_path
-from app.task_center import assignment_path, task_path
+from app.task_center import assignment_path, center_reference, task_path
 from app.task_center_routes import get_owner_center
 from app.tasks import TaskService
 from app.user_vault_authority import CurrentUserVault
@@ -973,3 +973,250 @@ class ByokAndGeminiTrialExecutorTests(unittest.TestCase):
         q = self.store.transact(lambda u: quota_status(u, owner, now[0]))
         self.assertEqual(q["userUsed"], 1)
         self.assertEqual(q["remainingRuns"], 2)
+
+    def test_execute_scheduled_manual_kind_with_transferred_vault_and_float_clock(self):
+        info = self.enroll_slot("gemini", with_kms_server_keys=True)
+        task_id = "task_sched_manual_01"
+        self.create_owner_task(task_id, resources=[])
+        owner = owner_key(UID)
+        now = [self.fx.now]
+        fence = {"state": "transferred", "epoch": 2}
+        read_calls = 0
+
+        class SlowWindowUserVaults:
+            def read(vault_self, uid, vault, **kwargs):
+                nonlocal read_calls
+                read_calls += 1
+                vault_row, registry = self.store.transact(
+                    lambda u: _current(u, owner, now[0], vault)
+                )
+                return CurrentUserVault(
+                    vault_row,
+                    SimpleNamespace(registry=registry),
+                    dict(fence),
+                    now[0] + 8.0,
+                )
+
+        rules_ctrl = self.f.sign(
+            {
+                "contractVersion": CONTRACT_VERSION,
+                "profile": "folioview.task-center.v1",
+                "ownerSubject": owner,
+                "vaultId": self.f.vault,
+                "taskId": task_id,
+                "artifactType": "task_center_control",
+                "action": "set_rules",
+                "rootKeyId": self.f.root_id,
+                "deviceSigningKeyId": self.f.kid("device_sig"),
+                "registrySequence": self.f.registry.registry_sequence,
+                "checkpointDigest": self.f.registry.checkpoint_digest,
+                "keyEpoch": self.f.registry.key_epoch,
+                "issuedAt": self.fx.now,
+                "stableOperationId": "sched_manual_rules_op_0001",
+                "expectedDefinitionVersion": 0,
+                "expectedAssignmentVersion": None,
+                "assignmentId": None,
+                "schedule": None,
+                "assignment": None,
+                "intent": None,
+                "taskVersion": 1,
+                "executionEpoch": 1,
+            },
+            "device_sig",
+        )
+        planned_def = plan_task_rules(
+            rules_ctrl,
+            registry=self.f.registry,
+            owner_subject=owner,
+            vault_id=self.f.vault,
+            task_id=task_id,
+            task_version=1,
+            execution_epoch=1,
+            current_definition=None,
+            now=self.fx.now,
+        )
+        aid = assignment_id(owner, self.f.vault, task_id, info["slotId"])
+        slot = self.provider_service.state(UID, self.f.vault, "gemini")["slot"]
+        assign_ctrl = self.f.sign(
+            {
+                "contractVersion": CONTRACT_VERSION,
+                "profile": "folioview.task-center.v1",
+                "ownerSubject": owner,
+                "vaultId": self.f.vault,
+                "taskId": task_id,
+                "artifactType": "task_center_control",
+                "action": "set_assignment",
+                "rootKeyId": self.f.root_id,
+                "deviceSigningKeyId": self.f.kid("device_sig"),
+                "registrySequence": self.f.registry.registry_sequence,
+                "checkpointDigest": self.f.registry.checkpoint_digest,
+                "keyEpoch": self.f.registry.key_epoch,
+                "issuedAt": self.fx.now,
+                "stableOperationId": "sched_manual_assign_op_0001",
+                "expectedDefinitionVersion": 1,
+                "expectedAssignmentVersion": 0,
+                "assignmentId": aid,
+                "schedule": None,
+                "assignment": {
+                    "slotId": info["slotId"],
+                    "provider": "gemini",
+                    "slotGeneration": slot["slotGeneration"],
+                    "credential": slot["currentCredential"],
+                    "agentId": info["agentId"],
+                    "authorityFingerprint": "a" * 64,
+                    "executionRoute": "platform_trial",
+                    "modelId": None,
+                },
+                "intent": None,
+                "taskVersion": 1,
+                "executionEpoch": 1,
+            },
+            "device_sig",
+        )
+        ident_row = self.store.transact(
+            lambda u: u.get(
+                document_path("hub_agent_identities", owner, self.f.vault, info["connectionId"])
+            )
+        )
+        planned_assign = plan_assignment(
+            assign_ctrl,
+            registry=self.f.registry,
+            owner_subject=owner,
+            vault_id=self.f.vault,
+            task_id=task_id,
+            current_definition=planned_def,
+            current_assignment=None,
+            current_slot=slot,
+            current_identity=ident_row["identity"],
+            now=self.fx.now,
+        )
+        req_id = "op_sched_manual_trial_0001"
+        manual_ctrl = self.f.sign(
+            {
+                "contractVersion": CONTRACT_VERSION,
+                "profile": "folioview.task-center.v1",
+                "ownerSubject": owner,
+                "vaultId": self.f.vault,
+                "taskId": task_id,
+                "artifactType": "task_center_control",
+                "action": "manual_intent",
+                "rootKeyId": self.f.root_id,
+                "deviceSigningKeyId": self.f.kid("device_sig"),
+                "registrySequence": self.f.registry.registry_sequence,
+                "checkpointDigest": self.f.registry.checkpoint_digest,
+                "keyEpoch": self.f.registry.key_epoch,
+                "issuedAt": self.fx.now,
+                "stableOperationId": req_id,
+                "expectedDefinitionVersion": planned_def["definitionVersion"],
+                "expectedAssignmentVersion": None,
+                "assignmentId": None,
+                "schedule": None,
+                "assignment": None,
+                "intent": {
+                    "expiresAt": self.fx.now + 600,
+                    "assignments": [
+                        {
+                            "assignmentId": aid,
+                            "assignmentVersion": planned_assign["assignmentVersion"],
+                        }
+                    ],
+                },
+                "taskVersion": 1,
+                "executionEpoch": 1,
+            },
+            "device_sig",
+        )
+        receipt_m = {
+            "contractVersion": CONTRACT_VERSION,
+            "requestId": req_id,
+            "taskId": task_id,
+            "fingerprint": "d" * 64,
+            "acceptedAt": self.fx.now,
+            "expiresAt": self.fx.now + 600,
+            "dispatchSupported": True,
+            "continuation": "open_agent",
+            "nativeScheduleAttested": False,
+        }
+
+        def seed_center_and_intent(unit):
+            unit.put(
+                task_path(owner, self.f.vault, task_id),
+                {
+                    "definition": planned_def,
+                    "control": rules_ctrl,
+                    "assignmentIds": [aid],
+                    "legacyHead": None,
+                },
+            )
+            unit.put(
+                assignment_path(owner, self.f.vault, task_id, aid),
+                {"assignment": planned_assign, "control": assign_ctrl},
+            )
+            unit.put(
+                intent_path(owner, self.f.vault, task_id, req_id),
+                {
+                    "taskId": task_id,
+                    "requestId": req_id,
+                    "control": manual_ctrl,
+                    "fingerprint": "d" * 64,
+                    "createdAt": self.fx.now,
+                    "expiresAt": self.fx.now + 600,
+                    "assignments": [planned_assign],
+                    "bindings": {aid: center_reference(planned_def, planned_assign)},
+                    "progress": {
+                        aid: {
+                            "stage": "waiting",
+                            "claimedAt": None,
+                            "runId": None,
+                            "resultId": None,
+                        }
+                    },
+                    "cancelled": False,
+                    "receipt": receipt_m,
+                },
+            )
+            unit.put(queue_path(owner, self.f.vault, task_id), {"ids": [req_id]})
+
+        self.store.transact(seed_center_and_intent)
+        self.store.transact(lambda u: u.put(private_resource_writer_fence_path(owner), fence))
+
+        def slow_vertex(host, method, path, headers, payload_bytes, timeout):
+            now[0] += 10
+            return 200, json.dumps(
+                {"candidates": [{"content": {"parts": [{"text": "## Manual Vertex OK\nDone."}]}}]}
+            ).encode("utf-8")
+
+        executor = ByokExecutor(
+            self.store,
+            transport=slow_vertex,
+            clock=lambda: float(now[0]) + 0.5,
+            token_provider=lambda: "synthetic-vertex-token",
+            catalogue_factory=lambda: self.catalogue,
+            user_vaults=SlowWindowUserVaults(),
+        )
+        receipt = executor.execute_scheduled(
+            owner,
+            self.f.vault,
+            "gemini",
+            task_id,
+            req_id,
+            kind="manual",
+            execution_route="platform_trial",
+            locale="en",
+            task_plaintext_override={
+                "name": "Scheduled Manual Trial",
+                "goal": "Verify transferred vault + float clock",
+            },
+        )
+        self.assertEqual(receipt["executionRoute"], "platform_trial")
+        self.assertEqual(receipt["triggerKind"], "manual")
+        self.assertTrue(receipt["resultId"].startswith("bresult_"))
+        self.assertEqual(read_calls, 2)
+        q = self.store.transact(lambda u: quota_status(u, owner, now[0]))
+        self.assertEqual(q["userUsed"], 1)
+        self.assertEqual(q["globalUsed"], 1)
+        intent_row = self.store.transact(
+            lambda u: u.get(intent_path(owner, self.f.vault, task_id, req_id))
+        )
+        self.assertEqual(intent_row["progress"][aid]["stage"], "result_received")
+        self.assertEqual(intent_row["progress"][aid]["resultId"], receipt["resultId"])
