@@ -123,16 +123,45 @@ def protected_metadata(service: Service):
 
 @router.post("/oauth/v4/register", status_code=201)
 async def register(request: Request, service: Service):
-    payload = await _json_register(request)
-    created = await run_in_threadpool(service.register_client, payload)
-    return JSONResponse(created, status_code=201, headers=PRIVATE)
+    payload: object | None = None
+    try:
+        payload = await _json_register(request)
+        created = await run_in_threadpool(service.register_client, payload)
+        return JSONResponse(created, status_code=201, headers=PRIVATE)
+    except OAuthFailure as failure:
+        if isinstance(payload, dict):
+            keys = ",".join(sorted(str(k) for k in list(payload)[:20]))
+            method = payload.get("token_endpoint_auth_method")
+            redirects = payload.get("redirect_uris")
+            logging.getLogger("uvicorn.error.hub_mcp_v4_oauth").warning(
+                "MCP v4 DCR rejected error=%s keys=%s authMethod=%s redirectCount=%s",
+                failure.code,
+                keys,
+                method if isinstance(method, str) else type(method).__name__,
+                len(redirects) if isinstance(redirects, list) else None,
+            )
+        else:
+            logging.getLogger("uvicorn.error.hub_mcp_v4_oauth").warning(
+                "MCP v4 DCR rejected error=%s payloadType=%s",
+                failure.code,
+                type(payload).__name__,
+            )
+        raise
 
 
 @router.get("/oauth/v4/authorize")
 async def authorize(request: Request, service: Service):
-    values = _pairs(request.scope["query_string"], AUTHORIZE_FIELDS | {"ui_locales"})
-    browser = secrets.token_urlsafe(32)
-    request_id, locale = await run_in_threadpool(service.authorize, values, browser)
+    try:
+        values = _pairs(request.scope["query_string"], AUTHORIZE_FIELDS | {"ui_locales"})
+        browser = secrets.token_urlsafe(32)
+        request_id, locale = await run_in_threadpool(service.authorize, values, browser)
+    except OAuthFailure as failure:
+        logging.getLogger("uvicorn.error.hub_mcp_v4_oauth").warning(
+            "MCP v4 authorize rejected error=%s queryKeys=%s",
+            failure.code,
+            ",".join(sorted(str(k) for k in request.query_params.keys())[:20]),
+        )
+        raise
     query = {"mcpV4Request": request_id}
     if locale is not None:
         query["locale"] = locale
@@ -186,14 +215,14 @@ async def token(request: Request, service: Service):
         request,
         service,
         "token",
-        TOKEN_FIELDS,
+        TOKEN_FIELDS | {"client_secret"},
         on_rejection=_log_v4_token_rejection,
     )
 
 
 @router.post("/oauth/v4/revoke")
 async def revoke(request: Request, service: Service):
-    return await _protocol(request, service, "revoke", REVOKE_FIELDS)
+    return await _protocol(request, service, "revoke", REVOKE_FIELDS | {"client_secret"})
 
 
 @owner_router.get("/capabilities")

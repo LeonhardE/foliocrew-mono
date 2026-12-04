@@ -728,3 +728,112 @@ class McpV4OAuthTests(unittest.TestCase):
                 lambda u: u.get(sealed_keys_path(self.f.owner, self.f.vault, "gemini"))
             )
         )
+
+    def test_dcr_accepts_optional_rfc7591_fields_muse_hatch_and_client_secret_post(self):
+        self.assertEqual(
+            infer_provider_for_redirect_uri("https://agent.meta.ai/api/hatch/oauth/callback"),
+            "muse",
+        )
+        as_meta = self.client.get("/.well-known/oauth-authorization-server/oauth/v4").json()
+        self.assertIn("client_secret_post", as_meta["token_endpoint_auth_methods_supported"])
+        self.assertIn("client_secret_post", as_meta["revocation_endpoint_auth_methods_supported"])
+
+        dcr = self.client.post(
+            "/oauth/v4/register",
+            json={
+                "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"],
+                "client_name": "Claude",
+                "client_uri": "https://claude.ai",
+                "logo_uri": "https://claude.ai/favicon.ico",
+                "tos_uri": "https://www.anthropic.com/legal/terms",
+                "policy_uri": "https://www.anthropic.com/legal/privacy",
+                "token_endpoint_auth_method": "client_secret_post",
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+                "scope": "claudeai",
+            },
+        )
+        self.assertEqual(dcr.status_code, 201, dcr.text)
+        body = dcr.json()
+        client_id = body["client_id"]
+        client_secret = body["client_secret"]
+        self.assertEqual(body["provider"], "claude")
+        self.assertEqual(body["token_endpoint_auth_method"], "client_secret_post")
+        self.assertEqual(body["scope"], "mcp:v4")
+
+        verifier = "verifier_" + "c" * 45
+        auth_res = self.client.get(
+            "/oauth/v4/authorize",
+            params={
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": "https://claude.ai/api/mcp/auth_callback",
+                "state": "claude_state_" + "s" * 16,
+                "code_challenge": _s256(verifier),
+                "code_challenge_method": "S256",
+            },
+        )
+        self.assertEqual(auth_res.status_code, 303, auth_res.text)
+        request_id = parse_qs(urlsplit(auth_res.headers["location"]).query)["mcpV4Request"][0]
+
+        pending = self.client.post(
+            f"/api/v4/mcp-authorizations/{request_id}/pending",
+            headers=self.owner_headers(),
+            json={"contractVersion": CONTRACT_VERSION},
+        ).json()
+        agent_id, sig_name, enc_name, _ = self.add_provider_keys(
+            pending["connectionId"], client_id, "claude_v4"
+        )
+        op_id = "claude_v4_post_complete_op_0001"
+        payload = self.build_complete_payload(
+            pending=pending,
+            agent_id=agent_id,
+            sig_name=sig_name,
+            enc_name=enc_name,
+            operation=op_id,
+            token_key=secrets.token_bytes(32),
+        )
+        done = self.client.post(
+            f"/api/v4/mcp-authorizations/{request_id}/complete",
+            headers=self.owner_headers(operation=op_id),
+            json={"contractVersion": CONTRACT_VERSION, "payload": payload},
+        )
+        self.assertEqual(done.status_code, 200, done.text)
+        code = parse_qs(urlsplit(done.json()["redirectTo"]).query)["code"][0]
+
+        bad_secret = self.client.post(
+            "/oauth/v4/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": "https://claude.ai/api/mcp/auth_callback",
+                "code_verifier": verifier,
+                "client_id": client_id,
+                "client_secret": "wrong_secret",
+            },
+        )
+        self.assertEqual(bad_secret.status_code, 401)
+
+        tok = self.client.post(
+            "/oauth/v4/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": "https://claude.ai/api/mcp/auth_callback",
+                "code_verifier": verifier,
+                "client_id": client_id,
+                "client_secret": client_secret,
+            },
+        )
+        self.assertEqual(tok.status_code, 200, tok.text)
+        refresh_tok = tok.json()["refresh_token"]
+
+        rev = self.client.post(
+            "/oauth/v4/revoke",
+            data={
+                "token": refresh_tok,
+                "client_id": client_id,
+                "client_secret": client_secret,
+            },
+        )
+        self.assertEqual(rev.status_code, 200)
