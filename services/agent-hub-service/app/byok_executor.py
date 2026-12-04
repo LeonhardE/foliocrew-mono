@@ -26,6 +26,7 @@ from folioview_shared.encrypted.persistent_content import (
 )
 from folioview_shared.encrypted.private import _result as validate_result_plaintext
 from folioview_shared.encrypted.provider_connections import PROVIDERS
+from folioview_shared.encrypted.reference_history_v2 import snapshot_registry_history
 from folioview_shared.encrypted.schema import validate_schema
 from folioview_shared.encrypted.sealed_agent_keys import unseal_server_agent_keys
 from folioview_shared.encrypted.task_center import (
@@ -1314,8 +1315,8 @@ class ByokExecutor:
                             "state": "submitted",
                             "resultId": res_id,
                             "identity": snapshot(identity),
-                            "registryHistory": strict_json_loads(
-                                canonical_json(vault_row["registryHistory"])
+                            "registryHistory": snapshot_registry_history(
+                                vault_row["registryHistory"]
                             ),
                             "taskCenter": binding,
                         },

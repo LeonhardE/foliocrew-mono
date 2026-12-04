@@ -23,6 +23,7 @@ from folioview_shared.encrypted.private_resources import (
     report_source_request,
     require_report_source_permit,
 )
+from folioview_shared.encrypted.reference_history_v2 import encode_transport_history
 from folioview_shared.encrypted.schema import validate_schema
 from folioview_shared.identity import owner_key
 
@@ -528,7 +529,7 @@ class PersistentOwnerResultService:
     now = PersistentAgentService.now
     _page = PersistentResultService._page
 
-    def owner_get(self, uid, vault, result):
+    def owner_get(self, uid, vault, result, *, compact_history=False):
         for value in (vault, result):
             validate_schema("Identifier", value)
         owner = owner_key(uid)
@@ -594,7 +595,9 @@ class PersistentOwnerResultService:
                 "identity": run["identity"],
                 "binding": identity["binding"],
                 "rootJwk": v["rootJwk"],
-                "registryHistory": history,
+                "registryHistory": (
+                    encode_transport_history(history) if compact_history else history
+                ),
             }
             check_read_response(response)
             return response

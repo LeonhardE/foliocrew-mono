@@ -29,6 +29,10 @@ from folioview_shared.encrypted.private_resources import (
     PrivateRegistryCursor,
     decide_report_sources,
 )
+from folioview_shared.encrypted.reference_history_v2 import (
+    TRANSPORT_HISTORY_FORMAT,
+    decode_transport_history,
+)
 
 
 class PersistentResultTests(unittest.TestCase):
@@ -553,3 +557,14 @@ class PersistentResultTests(unittest.TestCase):
                 break
             page = self.history.owner_list(UID, self.f.vault, limit=17, cursor=page["nextCursor"])
         self.assertEqual(seen, list(reversed(ids)))
+
+    def test_owner_get_can_return_transport_v1_history(self):
+        receipt = self.submit()
+        raw = self.history.owner_get(UID, self.f.vault, receipt["resultId"])
+        compact = self.history.owner_get(
+            UID, self.f.vault, receipt["resultId"], compact_history=True
+        )
+        self.assertEqual(compact["registryHistory"]["format"], TRANSPORT_HISTORY_FORMAT)
+        self.assertEqual(
+            decode_transport_history(compact["registryHistory"]), raw["registryHistory"]
+        )

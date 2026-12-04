@@ -9,6 +9,7 @@ from starlette.concurrency import run_in_threadpool
 
 from folioview_shared.encrypted.constants import CONTRACT_VERSION
 from folioview_shared.encrypted.errors import ContractError
+from folioview_shared.encrypted.reference_history_v2 import TRANSPORT_HISTORY_FORMAT
 from folioview_shared.http import PrivateRoute
 
 from .agent_transport import recovery_transport
@@ -120,10 +121,21 @@ def results(vault_id: str, request: Request, user: Owner, service: History):
     )
 
 
+def _compact_history(request: Request) -> bool:
+    values = request.headers.getlist("x-folioview-history-encoding")
+    if not values:
+        return False
+    if values == [TRANSPORT_HISTORY_FORMAT]:
+        return True
+    raise ContractError("malformed_request")
+
+
 @owner_router.get("/{vault_id}/{result_id}")
 def result(vault_id: str, result_id: str, request: Request, user: Owner, service: History):
     _invoke(lambda: _protocol(request))
-    return _invoke(lambda: service.owner_get(user.uid, vault_id, result_id))
+    compact_history = _invoke(lambda: _compact_history(request))
+    options = {"compact_history": True} if compact_history else {}
+    return _invoke(lambda: service.owner_get(user.uid, vault_id, result_id, **options))
 
 
 @owner_router.patch("/{vault_id}/{result_id}/state")
