@@ -425,8 +425,13 @@ class McpV4Service:
         if self._catalogue_factory is not None:
             return self._catalogue_factory()
         from .catalogue import CatalogueService, get_sources
+        from .vaults import VaultService
 
-        return CatalogueService(None, get_sources())
+        return CatalogueService(
+            VaultService(self.store, clock=self.clock),
+            get_sources(),
+            user_vaults=self.user_vaults,
+        )
 
     def _provider_service(self) -> ProviderConnectionService:
         return ProviderConnectionService(

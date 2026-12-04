@@ -21,6 +21,8 @@ from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
 from app.api import require_owner
+from app.catalogue import failure as catalogue_failure
+from app.catalogue import item as catalogue_item
 from app.manual_intents import ManualOwnerService
 from app.mcp_v4_oauth import McpV4OAuthService
 from app.mcp_v4_orchestration import McpV4Service, _workspace_resources
@@ -1213,3 +1215,83 @@ class McpV4ServerTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(results.status_code, 200, results.text)
                 self.assertEqual(results.json()["items"][0]["metadata"]["resultId"], result_id)
+
+    async def test_default_catalogue_wires_vault_service_and_runs_execution_loop(self):
+        claude = self.connect_provider(
+            "https://claude.ai/api/mcp/auth_callback",
+            "claude_default_cat",
+            orchestrate=True,
+            consent_refs=[self.watchlist_ref],
+        )
+        self.publish_resource_for_connection(
+            claude,
+            self.watchlist_ref,
+            {
+                "kind": "watchlist",
+                "items": [
+                    {
+                        "symbol": "AAPL",
+                        "name": "Apple",
+                        "instrumentType": "stock",
+                        "currency": "USD",
+                        "addedAt": "2026-12-03T10:00:00Z",
+                    }
+                ],
+            },
+        )
+        sources = SimpleNamespace(
+            clock=lambda: float(self.fx.now),
+            discover=lambda uid, before_sources, deadline=None: {
+                "portfolio": [],
+                "user": {
+                    "watchlist": catalogue_item(
+                        self.watchlist_ref, state="active", revision=2, epoch=1
+                    ),
+                    "channel_follows": catalogue_failure(),
+                },
+            },
+        )
+        # Replicate production wiring where catalogue_factory is omitted (None).
+        svc = McpV4Service(self.oauth)
+        with patch("app.catalogue.get_sources", return_value=sources):
+            cat = svc._catalogue()
+            self.assertIs(cat.user_vaults, self.oauth.user_vaults)
+            self.assertIs(cat.vaults.store, self.store)
+
+            saved = svc.save_task(
+                claude["access_token"],
+                {
+                    "taskId": "task_default_cat_01",
+                    "name": "Default Catalogue Loop",
+                    "instructions": "Summarize AAPL watchlist.",
+                    "template": "brief",
+                    "resourceBindings": [{"ref": self.watchlist_ref, "sourceEpoch": 1}],
+                    "executors": [{"provider": "claude"}],
+                },
+            )
+            self.assertEqual(saved["status"], "saved")
+
+            trig = svc.trigger_task_run(claude["access_token"], {"taskId": "task_default_cat_01"})
+            self.assertEqual(trig["status"], "triggered")
+
+            due = svc.list_due_runs(claude["access_token"])
+            due_item = next(r for r in due["dueRuns"] if r["taskId"] == "task_default_cat_01")
+            begun = svc.begin_task_run(
+                claude["access_token"],
+                due_item["taskId"],
+                due_item["triggerId"],
+                due_item["kind"],
+            )
+            self.assertEqual(begun["state"], "ready")
+
+            inputs = svc.read_task_inputs(claude["access_token"], begun["runId"])
+            self.assertEqual(inputs["task"]["name"], "Default Catalogue Loop")
+            self.assertEqual(inputs["inputs"][0]["data"]["items"][0]["symbol"], "AAPL")
+
+            rep = svc.submit_task_report(
+                claude["access_token"],
+                begun["runId"],
+                title="Watchlist Default Catalogue Report",
+                markdown="## Summary\nAAPL active.",
+            )
+            self.assertEqual(rep["status"], "submitted")
