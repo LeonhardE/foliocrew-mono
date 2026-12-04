@@ -301,7 +301,7 @@ export class PersistentOwner {
       )
         fail();
       ids.add(a.assignmentId);
-      const target = Object.fromEntries(
+      const target: Json = Object.fromEntries(
         [
           "slotId",
           "provider",
@@ -311,6 +311,8 @@ export class PersistentOwner {
           "authorityFingerprint",
         ].map((k) => [k, a[k]]),
       );
+      if (a.executionRoute !== undefined) target.executionRoute = a.executionRoute;
+      if (a.modelId !== undefined) target.modelId = a.modelId;
       if (
         p.assignmentId !== a.assignmentId ||
         p.expectedAssignmentVersion + 1 !== a.assignmentVersion ||

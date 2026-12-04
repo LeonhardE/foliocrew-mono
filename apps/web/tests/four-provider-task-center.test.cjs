@@ -1196,3 +1196,274 @@ test("TaskCenterPanel Settings Wizard renders 4 providers, dual-track MCP defaul
   assert.match(wizardText, /\/privacy/);
   assert.match(wizardText, /Confirm & save/);
 });
+
+test("PersistentOwner.taskCenterState verifies executionRoute and modelId and rejects tampering", async () => {
+  const repo = path.resolve(__dirname, "../../..");
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "folioview-center-verify-"));
+  try {
+    for (const name of ["encrypted-types", "encrypted-persistent"]) {
+      const filename = path.join(repo, "apps/web/lib", name + ".ts");
+      let { code } = transformSync(fs.readFileSync(filename, "utf8"), {
+        filename,
+        jsc: { parser: { syntax: "typescript" }, target: "es2022" },
+        module: { type: "es6" },
+      });
+      code = code
+        .replace(/from "\.\/encrypted-types"/g, 'from "./encrypted-types.mjs"')
+        .replace(
+          '"../../../packages/encrypted-workspace/dist/core.mjs"',
+          JSON.stringify(
+            pathToFileURL(path.join(repo, "packages/encrypted-workspace/dist/core.mjs")).href,
+          ),
+        );
+      code = require("./shared-contract-imports.cjs").rewrite(code);
+      fs.writeFileSync(path.join(dir, name + ".mjs"), code);
+    }
+    const { PersistentOwner } = await import(
+      pathToFileURL(path.join(dir, "encrypted-persistent.mjs")).href
+    );
+    const core = await import(
+      pathToFileURL(path.join(repo, "packages/encrypted-workspace/dist/core.mjs")).href
+    );
+    const ecKey = () =>
+      crypto.webcrypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
+        "sign",
+        "verify",
+      ]);
+    const exportPub = async (kp) => {
+      const jwk = await crypto.webcrypto.subtle.exportKey("jwk", kp.publicKey);
+      return core.publicKey({ kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y });
+    };
+    const rootPair = await ecKey(),
+      devSigPair = await ecKey();
+    const rootPub = await exportPub(rootPair),
+      rootKid = await core.keyId(rootPub),
+      devSigPub = await exportPub(devSigPair),
+      devSigKid = await core.keyId(devSigPub);
+
+    const ownerSubject = "b".repeat(64);
+    const vaultId = "vault_test_route_1";
+    const taskId = "task_route_1";
+    const now = 1_760_000_000;
+    const certPayload = {
+      artifactType: "key_certificate",
+      contractVersion: core.CONTRACT,
+      ownerSubject,
+      vaultId,
+      issuerKeyId: rootKid,
+      keyEpoch: 1,
+      notBefore: now - 10,
+      expiresAt: now + 86400,
+      connectionId: null,
+      certificateId: "cert_sig_1",
+      keyId: devSigKid,
+      role: "device_sig",
+      principalId: "dev_1",
+      publicJwk: devSigPub,
+      capabilities: ["control_write", "task_grant", "object_write"],
+    };
+    const certEntry = {
+      certificate: await core.sign(certPayload, rootPair.privateKey, rootKid, "fv-control+jws"),
+      active: true,
+    };
+    const cpPayload = {
+      artifactType: "registry_checkpoint",
+      contractVersion: core.CONTRACT,
+      ownerSubject,
+      vaultId,
+      rootKeyId: rootKid,
+      rootEpoch: 1,
+      registrySequence: 1,
+      previousDigest: null,
+      entriesDigest: await core.digest([
+        {
+          certificateId: "cert_sig_1",
+          payloadDigest: await core.digest(certPayload),
+          active: true,
+        },
+      ]),
+      keyEpoch: 1,
+      revokedKeyIds: [],
+      issuedAt: now - 10,
+    };
+    const checkpoint = await core.sign(cpPayload, rootPair.privateKey, rootKid, "fv-control+jws");
+    const cpDigest = await core.digest(cpPayload);
+
+    const owner = new PersistentOwner({
+      ownerSubject,
+      vault: {
+        vaultId,
+        rootKeyId: rootKid,
+        rootJwk: rootPub,
+        registryHistory: [{ contractVersion: core.CONTRACT, checkpoint, entries: [certEntry] }],
+      },
+      root: rootPair.privateKey,
+      deviceSigningKey: devSigPair.privateKey,
+      deviceSigningKeyId: devSigKid,
+      now: () => now,
+      reader: async () => {
+        throw new Error("unused");
+      },
+    });
+
+    const baseControl = {
+      contractVersion: core.CONTRACT,
+      profile: "folioview.task-center.v1",
+      artifactType: "task_center_control",
+      ownerSubject,
+      vaultId,
+      taskId,
+      taskVersion: 1,
+      executionEpoch: 1,
+      rootKeyId: rootKid,
+      keyEpoch: 1,
+      deviceSigningKeyId: devSigKid,
+      registrySequence: 1,
+      checkpointDigest: cpDigest,
+      issuedAt: now,
+    };
+    const rulesControl = await core.sign(
+      {
+        ...baseControl,
+        action: "set_rules",
+        stableOperationId: "center_rules_01",
+        expectedDefinitionVersion: 0,
+        expectedAssignmentVersion: null,
+        assignmentId: null,
+        schedule: null,
+        assignment: null,
+        intent: null,
+      },
+      devSigPair.privateKey,
+      devSigKid,
+      "fv-control+jws",
+    );
+
+    const makeAssignmentRow = async ({
+      provider,
+      slotId,
+      assignmentId,
+      clientId,
+      connectionId,
+      executionRoute,
+      modelId,
+    }) => {
+      const target = {
+        slotId,
+        provider,
+        slotGeneration: 1,
+        credential: {
+          connectionId,
+          clientId,
+          credentialFingerprint: "c".repeat(64),
+          credentialGeneration: 1,
+        },
+        agentId: "agent_" + provider,
+        authorityFingerprint: "d".repeat(64),
+        executionRoute,
+        ...(modelId !== undefined ? { modelId } : {}),
+      };
+      const control = await core.sign(
+        {
+          ...baseControl,
+          action: "set_assignment",
+          stableOperationId: "center_assign_" + provider,
+          expectedDefinitionVersion: 1,
+          expectedAssignmentVersion: 0,
+          assignmentId,
+          schedule: null,
+          assignment: target,
+          intent: null,
+        },
+        devSigPair.privateKey,
+        devSigKid,
+        "fv-control+jws",
+      );
+      return {
+        assignment: {
+          contractVersion: core.CONTRACT,
+          profile: "folioview.task-center.v1",
+          ownerSubject,
+          vaultId,
+          taskId,
+          taskVersion: 1,
+          executionEpoch: 1,
+          ruleVersion: 1,
+          lifecycleEpoch: 1,
+          assignmentId,
+          assignmentVersion: 1,
+          status: "active",
+          ...target,
+        },
+        control,
+      };
+    };
+
+    const geminiRow = await makeAssignmentRow({
+      provider: "gemini",
+      slotId: "provider_" + "1".repeat(64),
+      assignmentId: "assignment_" + "1".repeat(64),
+      clientId: "direct_gemini",
+      connectionId: "conn_gemini_1",
+      executionRoute: "platform_trial",
+    });
+    const claudeRow = await makeAssignmentRow({
+      provider: "claude",
+      slotId: "provider_" + "2".repeat(64),
+      assignmentId: "assignment_" + "2".repeat(64),
+      clientId: "direct_claude",
+      connectionId: "conn_claude_1",
+      executionRoute: "api_key",
+      modelId: "claude-sonnet-4",
+    });
+
+    const validState = {
+      contractVersion: core.CONTRACT,
+      profile: "folioview.task-center.v1",
+      taskId,
+      taskVersion: 1,
+      executionEpoch: 1,
+      dispatchSupported: false,
+      nativeScheduleAttested: false,
+      rules: {
+        definition: {
+          contractVersion: core.CONTRACT,
+          profile: "folioview.task-center.v1",
+          ownerSubject,
+          vaultId,
+          taskId,
+          taskVersion: 1,
+          executionEpoch: 1,
+          ruleVersion: 1,
+          lifecycleEpoch: 1,
+          definitionVersion: 1,
+          status: "active",
+          schedule: null,
+          deletedAt: null,
+          purgeAfter: null,
+        },
+        control: rulesControl,
+      },
+      assignments: [geminiRow, claudeRow],
+    };
+
+    const verified = await owner.taskCenterState(validState);
+    assert.equal(verified.assignments[0].assignment.executionRoute, "platform_trial");
+    assert.equal(verified.assignments[1].assignment.executionRoute, "api_key");
+    assert.equal(verified.assignments[1].assignment.modelId, "claude-sonnet-4");
+
+    const tamperedRoute = structuredClone(validState);
+    tamperedRoute.assignments[0].assignment.executionRoute = "api_key";
+    await assert.rejects(() => owner.taskCenterState(tamperedRoute));
+
+    const tamperedModel = structuredClone(validState);
+    tamperedModel.assignments[1].assignment.modelId = "claude-opus-4";
+    await assert.rejects(() => owner.taskCenterState(tamperedModel));
+
+    const strippedRoute = structuredClone(validState);
+    delete strippedRoute.assignments[0].assignment.executionRoute;
+    await assert.rejects(() => owner.taskCenterState(strippedRoute));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
