@@ -337,6 +337,9 @@ test("/oauth/v4 handoff validates URL safety, persists across unlock, and render
     },
   });
   assert.equal(approvedWithHoldings, false);
+
+  const errorHtml = renderPanel("en", { model: { mcpV4Error: "vault_mismatch" } });
+  assert.match(errorHtml, /role="alert"[^>]*><span>vault_mismatch<\/span>/);
 });
 
 test("BYOK drawer, Gemini 3-point Free Tier notice, model badges, wallet-safe default route, and Claude curl trigger render cleanly", () => {

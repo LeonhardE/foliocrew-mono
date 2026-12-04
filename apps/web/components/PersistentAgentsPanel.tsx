@@ -690,6 +690,18 @@ export function PersistentAgentsPanel({
           {t("mcpV4Preparing")}
         </div>
       )}
+      {model.unlocked && !model.mcpV4Pending && !model.mcpV4Busy && model.mcpV4Error && (
+        <div className={styles.fallbackNotice} role="alert">
+          <span>{model.mcpV4Error}</span>
+          <button
+            className={styles.textButton}
+            type="button"
+            onClick={() => model.dismissMcpV4Authorization?.()}
+          >
+            {t("cancel")}
+          </button>
+        </div>
+      )}
       {model.unlocked && model.mcpV4Pending && (
         <div
           className={styles.mcpV4Card}
