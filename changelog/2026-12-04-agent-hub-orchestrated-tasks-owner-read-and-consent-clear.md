@@ -10,7 +10,7 @@ Allow the Workspace Owner to list active agent-orchestrated tasks (`GET /api/v3/
 
 - Added `_orchestrated_task_metadata`, updated `task_metadata`, added `TaskCenterOwnerService.orchestrated_tasks`, and updated `TaskCenterOwnerService.command` in [task_center.py](../services/agent-hub-service/app/task_center.py).
 - Added `@owner_router.get("/{vault}/orchestrated-tasks")` in [task_center_routes.py](../services/agent-hub-service/app/task_center_routes.py).
-- Added end-to-end test `test_owner_orchestrated_tasks_read_approve_assignment_and_execute` in [test_mcp_v4_server.py](../services/agent-hub-service/tests/test_mcp_v4_server.py).
+- Added end-to-end test `test_owner_orchestrated_tasks_read_approve_assignment_and_execute` in [test_mcp_v4_server.py](../services/agent-hub-service/tests/test_mcp_v4_server.py) and registered the new route in [test_service_boundary.py](../services/agent-hub-service/tests/test_service_boundary.py).
 
 ## Validation
 

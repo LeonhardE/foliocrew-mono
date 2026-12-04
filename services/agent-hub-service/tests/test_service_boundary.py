@@ -37,6 +37,7 @@ class AgentHubBoundaryTests(unittest.TestCase):
                     "/api/v3/task-center/{vault}/tasks/{task}/manual/{intent}/cancel",
                     "/agent/v3/persistent/owners/{owner}/vaults/{vault}/connections/{connection}/task-center/manual/query",
                     "/api/v3/task-center/{vault}/trash/query",
+                    "/api/v3/task-center/{vault}/orchestrated-tasks",
                     "/api/v3/task-center/{vault}/tasks/{task}/maintenance",
                     "/api/v3/task-center/{vault}/tasks/{task}",
                     "/api/v3/task-center/{vault}/tasks/{task}/detail/query",
