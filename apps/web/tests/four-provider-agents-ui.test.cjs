@@ -277,6 +277,131 @@ test("v2 connectionSummary validates four providers, BYOK metadata, Claude routi
     ),
     true,
   );
+  assert.equal(
+    taskCenterOwner.taskCenterResponse(
+      "/api/v3/provider-connections/vault_A/claude/routine-trigger",
+      {
+        contractVersion: "folioview.agent-workspace.v2.0",
+        provider: "claude",
+        configured: false,
+        autoWakeStatus: null,
+        deleted: true,
+      },
+    ),
+    true,
+  );
+  assert.equal(
+    taskCenterOwner.taskCenterResponse(
+      "/api/v3/provider-connections/vault_A/claude/routine-trigger",
+      {
+        contractVersion: "folioview.agent-workspace.v2.0",
+        provider: "claude",
+        configured: true,
+        autoWakeStatus: null,
+        deleted: true,
+      },
+    ),
+    false,
+  );
+  assert.equal(
+    taskCenterOwner.taskCenterResponse(
+      "/api/v3/provider-connections/vault_A/claude/routine-trigger",
+      {
+        contractVersion: "folioview.agent-workspace.v2.0",
+        provider: "claude",
+        configured: false,
+        autoWakeStatus: null,
+        deleted: false,
+      },
+    ),
+    false,
+  );
+  assert.equal(
+    taskCenterOwner.taskCenterResponse(
+      "/api/v3/provider-connections/vault_A/claude/routine-trigger",
+      {
+        contractVersion: "folioview.agent-workspace.v2.0",
+        provider: "muse",
+        configured: false,
+        autoWakeStatus: null,
+        deleted: true,
+      },
+    ),
+    false,
+  );
+  assert.equal(
+    taskCenterOwner.taskCenterResponse(
+      "/api/v3/provider-connections/vault_A/claude/routine-trigger",
+      {
+        contractVersion: "folioview.agent-workspace.v2.0",
+        provider: "claude",
+        configured: false,
+        autoWakeStatus: null,
+        deleted: true,
+        extra: 1,
+      },
+    ),
+    false,
+  );
+  assert.equal(
+    taskCenterOwner.taskCenterResponse("/api/v3/provider-connections/vault_A/claude", {
+      ...v2.providers.claude,
+      routineTrigger: {
+        contractVersion: "folioview.agent-workspace.v2.0",
+        provider: "claude",
+        configured: false,
+        autoWakeStatus: null,
+        deleted: true,
+      },
+    }),
+    false,
+  );
+  const byokBase = {
+    contractVersion: "folioview.agent-workspace.v2.0",
+    provider: "gemini",
+    configured: false,
+    keyHint: null,
+    fingerprint: null,
+    encryptionScheme: null,
+    keyVersion: 0,
+    availableModels: [],
+    defaultModelId: null,
+    paidTierConfirmed: null,
+    modelsUpdatedAt: null,
+    updatedAt: null,
+  };
+  assert.equal(
+    taskCenterOwner.taskCenterResponse(
+      "/api/v3/provider-connections/vault_A/gemini/byok",
+      byokBase,
+    ),
+    true,
+  );
+  assert.equal(
+    taskCenterOwner.taskCenterResponse("/api/v3/provider-connections/vault_A/gemini/byok", {
+      ...byokBase,
+      configured: true,
+      keyHint: "••••1234",
+      fingerprint: "b".repeat(64),
+      encryptionScheme: "gcp_kms_aes256gcm_v1",
+      keyVersion: 2,
+      updatedAt: 1800000000,
+    }),
+    true,
+  );
+  assert.equal(
+    taskCenterOwner.taskCenterResponse(
+      "/api/v3/provider-connections/vault_A/gemini/server-sealed-keys",
+      {
+        contractVersion: "folioview.agent-workspace.v2.0",
+        provider: "gemini",
+        slotId: "slot_1",
+        hasTokenSealedKeys: false,
+        hasServerSealedKeys: false,
+      },
+    ),
+    true,
+  );
 });
 
 test("/oauth/v4 handoff validates URL safety, persists across unlock, and renders single-screen consent", async () => {
