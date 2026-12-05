@@ -508,7 +508,10 @@ export function TaskCenterView({
           record.executionEpoch === selected.executionEpoch &&
           record.rules,
         );
-        const skipLegacyAuthority = isNewTask && selected.taskVersion === 1;
+        const isOrchestratedOnly = Boolean(
+          selectedOrchestrated && !selectedOrchestrated.ownerTaskExists,
+        );
+        const skipLegacyAuthority = isOrchestratedOnly || (isNewTask && selected.taskVersion === 1);
         let previous = persistent?.tasks.find((v) => v.taskId === selected.taskId)?.authority;
         const authorityPromise =
           !hasRecord && !skipLegacyAuthority && providers.length
@@ -613,94 +616,115 @@ export function TaskCenterView({
               (value) => ({ ok: true as const, value }),
               (error) => ({ ok: false as const, error }),
             );
+            const syncAssignment = async (
+              context: J,
+              fingerprint: string,
+              allowReuse: boolean,
+              reviewedAuthorityFingerprint?: string | null,
+            ) => {
+              assert();
+              assertScope();
+              const loadSlot = async () => {
+                const prefetched = await slotPromise;
+                if (!prefetched.ok) throw prefetched.error;
+                return prefetched.value;
+              };
+              const willAssign =
+                !allowReuse ||
+                !reviewed ||
+                reviewed.status !== "active" ||
+                reviewed.credential.connectionId !== view.connection.connectionId ||
+                reviewed.ruleVersion !== state.rules?.definition.ruleVersion ||
+                routeChanged ||
+                modelChanged;
+              const [current, prefetchedSlot] = await Promise.all([
+                center.api(center.base(selected.taskId)),
+                willAssign ? loadSlot() : null,
+              ]);
+              const verified = await workspace.verifyTaskCenterState(current);
+              assert();
+              assertScope();
+              const assigned = verified.assignments.find(
+                ({ assignment }: J) => assignment.provider === provider,
+              );
+              if (
+                state.taskVersion !== verified.taskVersion ||
+                state.executionEpoch !== verified.executionEpoch ||
+                state.rules?.definition.definitionVersion !==
+                  verified.rules?.definition.definitionVersion ||
+                reviewed?.assignmentId !== assigned?.assignment.assignmentId ||
+                reviewed?.assignmentVersion !== assigned?.assignment.assignmentVersion ||
+                (reviewedAuthorityFingerprint !== undefined &&
+                  assigned?.assignment.credential.connectionId === view.connection.connectionId &&
+                  (assigned.authority?.fingerprint ?? null) !== reviewedAuthorityFingerprint)
+              )
+                throw Error("version_conflict");
+              if (allowReuse && !routeChanged && !modelChanged) {
+                const credential = view.credential?.reference;
+                if (
+                  credential &&
+                  verified.assignments.some(
+                    ({ assignment, plan }: J) =>
+                      plan?.currentAssignment === true &&
+                      assignment.status === "active" &&
+                      assignment.provider === provider &&
+                      ["taskVersion", "executionEpoch", "ruleVersion", "lifecycleEpoch"].every(
+                        (key) => assignment[key] === verified.rules.definition[key],
+                      ) &&
+                      assignment.authorityFingerprint === fingerprint &&
+                      Object.keys(credential).every(
+                        (key) => credential[key] === assignment.credential[key],
+                      ),
+                  )
+                )
+                  return;
+              }
+              const slot = prefetchedSlot ?? (await loadSlot());
+              assert();
+              assertScope();
+              if (
+                !slot.slot?.currentCredential ||
+                slot.slot.currentCredential.connectionId !== view.connection.connectionId
+              )
+                throw Error("connection_unavailable");
+              await center.command(
+                selected.taskId,
+                "set_assignment",
+                {
+                  slot: slot.slot,
+                  identityState: context.identityState,
+                  authorityFingerprint: fingerprint,
+                  ...(multiTrack ? { executionRoute: desiredRoute } : {}),
+                  ...(includeModel ? { modelId: desiredModel } : {}),
+                },
+                current,
+                false,
+              );
+              assert();
+              assertScope();
+            };
+            if (isOrchestratedOnly) {
+              await controller.approveOrchestratedTask(view.connection, selected, {
+                beforeAssign: (context) =>
+                  syncAssignment(
+                    context,
+                    reviewed?.authorityFingerprint ?? selectedOrchestrated!.envelopeFingerprint,
+                    true,
+                  ),
+              });
+              return true;
+            }
             await controller.approveTask(view.connection, selected, {
               state,
               previous,
               packet: model.selectedPacket ?? undefined,
-              beforePublish: async (packet, context, reviewedAuthority) => {
-                assert();
-                assertScope();
-                const loadSlot = async () => {
-                  const prefetched = await slotPromise;
-                  if (!prefetched.ok) throw prefetched.error;
-                  return prefetched.value;
-                };
-                const willAssign =
-                  packet.kind !== "no_change" ||
-                  !reviewed ||
-                  reviewed.status !== "active" ||
-                  reviewed.credential.connectionId !== view.connection.connectionId ||
-                  reviewed.ruleVersion !== state.rules?.definition.ruleVersion ||
-                  routeChanged ||
-                  modelChanged;
-                const [current, prefetchedSlot] = await Promise.all([
-                  center.api(center.base(selected.taskId)),
-                  willAssign ? loadSlot() : null,
-                ]);
-                const verified = await workspace.verifyTaskCenterState(current);
-                assert();
-                assertScope();
-                const assigned = verified.assignments.find(
-                  ({ assignment }: J) => assignment.provider === provider,
-                );
-                if (
-                  state.taskVersion !== verified.taskVersion ||
-                  state.executionEpoch !== verified.executionEpoch ||
-                  state.rules?.definition.definitionVersion !==
-                    verified.rules?.definition.definitionVersion ||
-                  reviewed?.assignmentId !== assigned?.assignment.assignmentId ||
-                  reviewed?.assignmentVersion !== assigned?.assignment.assignmentVersion ||
-                  (assigned?.assignment.credential.connectionId === view.connection.connectionId &&
-                    (assigned.authority?.fingerprint ?? null) !==
-                      (reviewedAuthority?.fingerprint ?? null))
-                )
-                  throw Error("version_conflict");
-                const fingerprint =
-                  packet.kind === "no_change" ? packet.authority.fingerprint : packet.fingerprint;
-                if (packet.kind === "no_change" && !routeChanged && !modelChanged) {
-                  const credential = view.credential?.reference;
-                  if (
-                    credential &&
-                    verified.assignments.some(
-                      ({ assignment, plan }: J) =>
-                        plan?.currentAssignment === true &&
-                        assignment.status === "active" &&
-                        assignment.provider === provider &&
-                        ["taskVersion", "executionEpoch", "ruleVersion", "lifecycleEpoch"].every(
-                          (key) => assignment[key] === verified.rules.definition[key],
-                        ) &&
-                        assignment.authorityFingerprint === fingerprint &&
-                        Object.keys(credential).every(
-                          (key) => credential[key] === assignment.credential[key],
-                        ),
-                    )
-                  )
-                    return;
-                }
-                const slot = prefetchedSlot ?? (await loadSlot());
-                assert();
-                assertScope();
-                if (
-                  !slot.slot?.currentCredential ||
-                  slot.slot.currentCredential.connectionId !== view.connection.connectionId
-                )
-                  throw Error("connection_unavailable");
-                await center.command(
-                  selected.taskId,
-                  "set_assignment",
-                  {
-                    slot: slot.slot,
-                    identityState: context.identityState,
-                    authorityFingerprint: fingerprint,
-                    ...(multiTrack ? { executionRoute: desiredRoute } : {}),
-                    ...(includeModel ? { modelId: desiredModel } : {}),
-                  },
-                  current,
-                  false,
-                );
-                assert();
-                assertScope();
-              },
+              beforePublish: (packet, context, reviewedAuthority) =>
+                syncAssignment(
+                  context,
+                  packet.kind === "no_change" ? packet.authority.fingerprint : packet.fingerprint,
+                  packet.kind === "no_change",
+                  reviewedAuthority?.fingerprint ?? null,
+                ),
             });
             return true;
           });
@@ -716,13 +740,18 @@ export function TaskCenterView({
           }
         }
         assertScope();
-        await (
-          center.load as (
-            task: string,
-            force?: boolean,
-            preferCombined?: boolean,
-          ) => Promise<unknown>
-        )(selected.taskId, true, true);
+        await Promise.all([
+          (
+            center.load as (
+              task: string,
+              force?: boolean,
+              preferCombined?: boolean,
+            ) => Promise<unknown>
+          )(selected.taskId, true, true),
+          ...(isOrchestratedOnly && model.reloadOrchestratedTasks
+            ? [model.reloadOrchestratedTasks()]
+            : []),
+        ]);
       }
       if (live.current.scope === snapshot) {
         setMode("browse");
