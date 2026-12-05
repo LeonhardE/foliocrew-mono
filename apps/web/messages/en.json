@@ -1646,7 +1646,6 @@
     "claudeStatusNeedsRelink": "Claude routine trigger stopped working. Paste an updated routine curl below or continue manually in chat.",
     "claudeStatusNeedsSubscription": "Automatic background triggers require Claude Pro/Max. You can still start runs manually in chat or add a personal API key.",
     "geminiTrialQuota": "{remaining} of {limit} free trial runs left this month ({model})",
-    "geminiTrialGlobalPool": "Shared monthly free pool: {used} of {total} platform runs used",
     "geminiTrialGlobalExhausted": "This month's shared free trial quota has been reached. Quota resets next month, or add your own API key below.",
     "geminiTrialEnable": "Start free Gemini trial",
     "geminiTrialActive": "Free Gemini trial is active as the default run mode."

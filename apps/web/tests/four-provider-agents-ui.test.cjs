@@ -566,6 +566,40 @@ test("BYOK drawer, Gemini 3-point Free Tier notice, model badges, wallet-safe de
   // Global cap exhausted zeroes displayed remaining runs immediately even when user remainingRuns was 2
   assert.match(html, /0 of 3 free trial runs left this month/);
   assert.match(html, /shared free trial quota has been reached/);
+  assert.doesNotMatch(html, /Shared monthly free pool/);
+
+  // Non-exhausted connected Gemini trial shows user quota only, without platform pool counter
+  const activeTrialHtml = renderPanel("en", {
+    model: {
+      providerStates: {
+        gemini: makeV2ProviderState({
+          tracks: {
+            mcp: true,
+            apiKey: false,
+            platformTrial: true,
+            hasTokenSealedKeys: false,
+            hasServerSealedKeys: false,
+          },
+          preferredRoute: "platform_trial",
+        }),
+      },
+      geminiTrial: {
+        enabled: true,
+        month: "2026-12",
+        model: "gemini-4-hydrogen",
+        userLimit: 5,
+        userUsed: 1,
+        globalLimit: 60,
+        globalUsed: 14,
+        remainingRuns: 4,
+        exhausted: false,
+        globalExhausted: false,
+      },
+    },
+  });
+  assert.match(activeTrialHtml, /4 of 5 free trial runs left this month/);
+  assert.doesNotMatch(activeTrialHtml, /Shared monthly free pool/);
+  assert.doesNotMatch(activeTrialHtml, /shared free trial quota has been reached/);
 });
 
 test("direct BYOK onboarding sends direct-enroll without serverSealedAgentKeys or OAuth redirect", async () => {
