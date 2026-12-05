@@ -120,6 +120,8 @@ function renderTaskCenter(locale = "en", state = {}) {
       phase: "unlocked",
       vault: { vaultId: "vault_1", rootKeyId: "root_1" },
       vaultGeneration: 1,
+      verifyTaskCenterState: async (s) => s,
+      ...state.workspacePatch,
     },
     model: {
       items: [metadata],
@@ -2075,4 +2077,163 @@ test("PersistentOwner MCP v4 and direct slot enrollment issue task_orchestrate o
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("TaskCenterPanel confirms scheduled orchestrated-only tasks via approveOrchestratedTask without legacy /api/v2/tasks read", async () => {
+  const pState = makeProviderPersistentState();
+  const watchlistBinding = {
+    ref: {
+      kind: "watchlist",
+      sourceService: "user",
+      resourceId: "ur_watch_1",
+      incarnation: "inc_1",
+    },
+    sourceEpoch: 1,
+  };
+  const schedule = {
+    frequency: "daily",
+    days: [],
+    localTime: "22:00",
+    timeZone: "America/Toronto",
+  };
+  const makeAssignment = (provider, executionRoute) => ({
+    assignment: {
+      assignmentId: `assign_${provider}`,
+      assignmentVersion: 1,
+      provider,
+      status: "active",
+      taskVersion: 1,
+      executionEpoch: 1,
+      ruleVersion: 1,
+      lifecycleEpoch: 1,
+      authorityFingerprint: "f".repeat(64),
+      credential: { connectionId: `conn_${provider}` },
+      executionRoute,
+    },
+    plan: { currentAssignment: true },
+  });
+  const assignments = [makeAssignment("muse", "mcp"), makeAssignment("gemini", "platform_trial")];
+  const centerState = {
+    taskId: "task_alpha",
+    taskVersion: 1,
+    executionEpoch: 1,
+    rules: {
+      definition: {
+        taskVersion: 1,
+        executionEpoch: 1,
+        ruleVersion: 1,
+        lifecycleEpoch: 1,
+        definitionVersion: 1,
+        status: "active",
+        schedule,
+      },
+    },
+    assignments,
+  };
+  let approveTaskCalls = 0;
+  const approveOrchestratedCalls = [];
+  const sealedUploads = [];
+  let reloadedOrchestrated = 0;
+  let lastTree = null;
+
+  renderTaskCenter("en", {
+    bindings: [watchlistBinding],
+    modelPatch: {
+      selected: {
+        taskId: "task_alpha",
+        vaultId: "vault_1",
+        status: "active",
+        taskVersion: 1,
+        executionEpoch: 1,
+        resourceBindings: [watchlistBinding],
+      },
+      catalogue: [
+        {
+          key: "watchlist:ur_watch_1",
+          kind: "watchlist",
+          state: "active",
+          selectable: true,
+          binding: watchlistBinding,
+        },
+      ],
+      orchestratedById: {
+        task_alpha: {
+          taskId: "task_alpha",
+          ownerTaskExists: false,
+          envelopeFingerprint: "f".repeat(64),
+          pendingConsentAssignments: {},
+        },
+      },
+      reloadOrchestratedTasks: async () => {
+        reloadedOrchestrated++;
+      },
+    },
+    selectedRecord: centerState,
+    currentAssignments: assignments,
+    centerPatch: {
+      api: async () => centerState,
+    },
+    workspacePatch: {},
+    persistent: {
+      ...pState,
+      executeTaskActivation: async (fn) =>
+        fn(
+          {
+            approveTask: async () => {
+              approveTaskCalls++;
+              throw Error("not_found");
+            },
+            approveOrchestratedTask: async (conn, meta, options) => {
+              approveOrchestratedCalls.push({ provider: conn.provider, taskId: meta.taskId });
+              await options.beforeAssign({ identityState: { identity: { rootKeyId: "root_1" } } });
+            },
+          },
+          async (url) => {
+            if (url.endsWith("/muse")) return pState.providerStates.muse;
+            if (url.endsWith("/gemini")) return pState.providerStates.gemini;
+            return {};
+          },
+          () => {},
+        ),
+      uploadServerSealedKeys: async (provider) => {
+        sealedUploads.push(provider);
+      },
+    },
+    interact(draw) {
+      let tree = draw();
+      const settingsTab = all(
+        tree,
+        (n) => n.type === "button" && n.props.children === "Settings",
+      )[0];
+      settingsTab.props.onClick();
+      tree = draw();
+      all(tree, (n) => n.type === "button" && n.props.children === "Next")[0].props.onClick();
+      tree = draw();
+      all(tree, (n) => n.type === "button" && n.props.children === "Next")[0].props.onClick();
+      tree = draw();
+      const checkboxes = all(tree, (n) => n.type === "input" && n.props.type === "checkbox");
+      for (const box of checkboxes) {
+        if (!box.props.checked) box.props.onChange({ target: { checked: true } });
+      }
+      tree = draw();
+      const confirmBtn = all(
+        tree,
+        (n) => n.type === "button" && n.props.children === "Confirm & save",
+      )[0];
+      assert.ok(confirmBtn);
+      confirmBtn.props.onClick();
+      lastTree = draw();
+      return lastTree;
+    },
+  });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(approveTaskCalls, 0);
+  assert.deepEqual(
+    approveOrchestratedCalls.map((c) => c.provider),
+    ["muse", "gemini"],
+  );
+  assert.deepEqual(sealedUploads, ["gemini"]);
+  assert.equal(reloadedOrchestrated, 1);
+  assert.equal(all(lastTree, (n) => n.props?.role === "alert").length, 0);
 });
