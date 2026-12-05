@@ -83,6 +83,7 @@ export function defaultExecutionRoute(
 ): ExecutionRoute {
   const routes = resolveAvailableRoutes(group, geminiTrial);
   if (configuredRoute && routes.includes(configuredRoute)) return configuredRoute;
+  if (!routes.length && configuredRoute) return configuredRoute;
   // Always pre-select MCP subscription by default when dual-track and no per-task route is configured.
   if (routes.includes("mcp")) return "mcp";
   if (routes.includes("api_key")) return "api_key";

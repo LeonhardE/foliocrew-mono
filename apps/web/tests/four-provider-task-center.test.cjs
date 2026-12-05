@@ -2237,3 +2237,200 @@ test("TaskCenterPanel confirms scheduled orchestrated-only tasks via approveOrch
   assert.equal(reloadedOrchestrated, 1);
   assert.equal(all(lastTree, (n) => n.props?.role === "alert").length, 0);
 });
+
+test("TaskCenterPanel preserves Gemini platform_trial across lazy agent summary load and self-heals stale mcp route", async () => {
+  const fullState = makeProviderPersistentState();
+  assert.equal(
+    helpers.defaultExecutionRoute(
+      {
+        provider: "gemini",
+        current: null,
+        tracks: { mcp: false, apiKey: false, platformTrial: false },
+        preferredRoute: null,
+      },
+      null,
+      "platform_trial",
+    ),
+    "platform_trial",
+  );
+
+  const lazyPersistent = {
+    loaded: false,
+    loadError: false,
+    tasks: [],
+    views: [],
+    providerStates: {},
+    geminiTrial: null,
+    executeTaskActivation: async (fn) =>
+      fn(
+        {
+          approveOrchestratedTask: async (conn, meta, options) => {
+            await options.beforeAssign({ identityState: { identity: { rootKeyId: "root_1" } } });
+          },
+        },
+        async (url) => (url.endsWith("/gemini") ? fullState.providerStates.gemini : {}),
+        () => {},
+      ),
+    uploadServerSealedKeys: async (provider) => {
+      sealedUploads.push(provider);
+    },
+  };
+  const sealedUploads = [];
+  const commandCalls = [];
+  const watchlistBinding = {
+    ref: {
+      kind: "watchlist",
+      sourceService: "user",
+      resourceId: "ur_watch_1",
+      incarnation: "inc_1",
+    },
+    sourceEpoch: 1,
+  };
+  const schedule = {
+    frequency: "daily",
+    days: [],
+    localTime: "22:00",
+    timeZone: "America/Toronto",
+  };
+  const makeAssignments = (route) => [
+    {
+      assignment: {
+        assignmentId: "assign_gemini",
+        assignmentVersion: 1,
+        provider: "gemini",
+        status: "active",
+        taskVersion: 1,
+        executionEpoch: 1,
+        ruleVersion: 1,
+        lifecycleEpoch: 1,
+        authorityFingerprint: "f".repeat(64),
+        credential: { connectionId: "conn_gemini" },
+        executionRoute: route,
+      },
+      plan: { currentAssignment: true },
+    },
+  ];
+  const centerState = {
+    taskId: "task_alpha",
+    taskVersion: 1,
+    executionEpoch: 1,
+    rules: {
+      definition: {
+        taskVersion: 1,
+        executionEpoch: 1,
+        ruleVersion: 1,
+        lifecycleEpoch: 1,
+        definitionVersion: 1,
+        status: "active",
+        schedule,
+      },
+    },
+    assignments: makeAssignments("platform_trial"),
+  };
+  let step3Text = "";
+  renderTaskCenter("en", {
+    bindings: [watchlistBinding],
+    modelPatch: {
+      selected: {
+        taskId: "task_alpha",
+        vaultId: "vault_1",
+        status: "active",
+        taskVersion: 1,
+        executionEpoch: 1,
+        resourceBindings: [watchlistBinding],
+      },
+      orchestratedById: {
+        task_alpha: {
+          taskId: "task_alpha",
+          ownerTaskExists: false,
+          envelopeFingerprint: "f".repeat(64),
+          pendingConsentAssignments: {},
+        },
+      },
+      reloadOrchestratedTasks: async () => {},
+    },
+    selectedRecord: centerState,
+    currentAssignments: centerState.assignments,
+    centerPatch: {
+      api: async () => centerState,
+      command: async (_taskId, _action, payload) => {
+        commandCalls.push(payload);
+        return {};
+      },
+    },
+    persistent: lazyPersistent,
+    interact(draw) {
+      let tree = draw();
+      all(tree, (n) => n.type === "button" && n.props.children === "Settings")[0].props.onClick();
+      tree = draw();
+      // Agent summary now finishes lazy-loading while user advances through the wizard.
+      lazyPersistent.loaded = true;
+      lazyPersistent.views = fullState.views;
+      lazyPersistent.providerStates = fullState.providerStates;
+      lazyPersistent.geminiTrial = fullState.geminiTrial;
+      tree = draw();
+      all(tree, (n) => n.type === "button" && n.props.children === "Next")[0].props.onClick();
+      tree = draw();
+      all(tree, (n) => n.type === "button" && n.props.children === "Next")[0].props.onClick();
+      tree = draw();
+      step3Text = JSON.stringify(tree);
+      const boxes = all(tree, (n) => n.type === "input" && n.props.type === "checkbox");
+      for (const box of boxes) {
+        if (!box.props.checked) box.props.onChange({ target: { checked: true } });
+      }
+      tree = draw();
+      all(
+        tree,
+        (n) => n.type === "button" && n.props.children === "Confirm & save",
+      )[0].props.onClick();
+      return draw();
+    },
+  });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.match(step3Text, /Closed-tab schedules run unattended on the server/);
+  assert.deepEqual(sealedUploads, ["gemini"]);
+  assert.equal(
+    commandCalls.some((c) => c.executionRoute === "mcp"),
+    false,
+  );
+
+  // Also self-heal when an existing Gemini assignment carried a stale "mcp" route onto a platform_trial-only slot.
+  const trialOnlyState = makeProviderPersistentState();
+  trialOnlyState.providerStates.gemini.tracks.apiKey = false;
+  const staleState = {
+    ...centerState,
+    assignments: makeAssignments("mcp"),
+  };
+  let staleStep2Route = null;
+  renderTaskCenter("en", {
+    bindings: [watchlistBinding],
+    modelPatch: {
+      selected: {
+        taskId: "task_alpha",
+        vaultId: "vault_1",
+        status: "active",
+        taskVersion: 1,
+        executionEpoch: 1,
+        resourceBindings: [watchlistBinding],
+      },
+    },
+    selectedRecord: staleState,
+    currentAssignments: staleState.assignments,
+    persistent: trialOnlyState,
+    interact(draw) {
+      let tree = draw();
+      all(tree, (n) => n.type === "button" && n.props.children === "Settings")[0].props.onClick();
+      tree = draw();
+      all(tree, (n) => n.type === "button" && n.props.children === "Next")[0].props.onClick();
+      tree = draw();
+      const geminiSel = all(
+        tree,
+        (n) => n.type === "select" && n.props["aria-label"] === "Execution route for Gemini",
+      )[0];
+      staleStep2Route = geminiSel?.props.value ?? null;
+      return tree;
+    },
+  });
+  assert.equal(staleStep2Route, "platform_trial");
+});

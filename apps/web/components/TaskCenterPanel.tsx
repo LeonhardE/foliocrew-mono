@@ -261,11 +261,15 @@ export function TaskCenterView({
     return false;
   });
   const resolvedTaskRoute = (provider: string): ExecutionRoute => {
-    if (taskRoutes[provider]) return taskRoutes[provider];
     const assigned = currentAssignments.find((r) => r.assignment.provider === provider)?.assignment;
-    const g = groupByProvider[provider];
-    if (g) return defaultExecutionRoute(g, persistent?.geminiTrial, assigned?.executionRoute);
-    return (assigned?.executionRoute as ExecutionRoute) ?? "mcp";
+    const g = persistent?.loaded ? groupByProvider[provider] : undefined;
+    if (g) {
+      const routes = resolveAvailableRoutes(g, persistent?.geminiTrial);
+      const chosen = taskRoutes[provider];
+      if (chosen && (!routes.length || routes.includes(chosen))) return chosen;
+      return defaultExecutionRoute(g, persistent?.geminiTrial, assigned?.executionRoute);
+    }
+    return taskRoutes[provider] ?? (assigned?.executionRoute as ExecutionRoute) ?? "mcp";
   };
   const resolvedTaskModel = (provider: string, route: ExecutionRoute): string | null => {
     if (route !== "api_key") return null;
@@ -2175,21 +2179,24 @@ export function TaskCenterView({
                       const initialRoutes: Record<string, ExecutionRoute> = {};
                       const initialModels: Record<string, string> = {};
                       for (const { assignment } of currentAssignments) {
-                        const g = groupByProvider[assignment.provider];
-                        const r = g
-                          ? defaultExecutionRoute(
-                              g,
-                              persistent?.geminiTrial,
-                              assignment.executionRoute,
-                            )
-                          : ((assignment.executionRoute as ExecutionRoute) ?? "mcp");
-                        initialRoutes[
-                          assignment.assignmentId ? assignment.provider : assignment.provider
-                        ] = r;
-                        const m = g
-                          ? resolveDefaultModelId(g, r, assignment.modelId)
-                          : (assignment.modelId ?? null);
-                        if (m) initialModels[assignment.provider] = m;
+                        const g = persistent?.loaded
+                          ? groupByProvider[assignment.provider]
+                          : undefined;
+                        if (g) {
+                          const r = defaultExecutionRoute(
+                            g,
+                            persistent?.geminiTrial,
+                            assignment.executionRoute,
+                          );
+                          initialRoutes[assignment.provider] = r;
+                          const m = resolveDefaultModelId(g, r, assignment.modelId);
+                          if (m) initialModels[assignment.provider] = m;
+                        } else if (assignment.executionRoute) {
+                          initialRoutes[assignment.provider] =
+                            assignment.executionRoute as ExecutionRoute;
+                          if (assignment.modelId)
+                            initialModels[assignment.provider] = assignment.modelId;
+                        }
                       }
                       setTaskRoutes(initialRoutes);
                       setTaskModels(initialModels);
