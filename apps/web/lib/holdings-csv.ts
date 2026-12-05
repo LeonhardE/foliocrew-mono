@@ -126,6 +126,7 @@ type SourceAccount = {
   exclusions: { brokerAssetId: string; reason: string }[];
   duplicates: number;
   cashCurrencies: Set<HoldingCurrency>;
+  unverifiedCashCurrencies: Set<HoldingCurrency>;
   seenPositions: Map<string, string>;
   seenCash: Map<HoldingCurrency, string>;
 };
@@ -512,6 +513,7 @@ export async function parseHoldingsCsv(input: {
         exclusions: [],
         duplicates: 0,
         cashCurrencies: new Set(),
+        unverifiedCashCurrencies: new Set(),
         seenPositions: new Map(),
         seenCash: new Map(),
       };
@@ -569,6 +571,7 @@ export async function parseHoldingsCsv(input: {
         valueCurrency !== positionCurrency ||
         marketValue !== quantity
       ) {
+        entry.unverifiedCashCurrencies.add(positionCurrency);
         exclude("cash_balance_unverified");
         continue;
       }
@@ -705,7 +708,10 @@ export async function parseHoldingsCsv(input: {
   }
   for (const entry of source.accounts) {
     const used = new Set(entry.account.positions.map((position) => position.currency));
-    for (const code of used) {
+    const missingCashCurrencies = entry.cashCurrencies.size
+      ? entry.unverifiedCashCurrencies
+      : new Set([...used, ...entry.unverifiedCashCurrencies]);
+    for (const code of missingCashCurrencies) {
       if (!entry.cashCurrencies.has(code)) {
         entry.account.balances.push({ currency: code, cashBalance: null, buyingPower: null });
         warning(source.warnings, "cash_balance_unknown");

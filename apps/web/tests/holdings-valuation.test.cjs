@@ -1796,3 +1796,76 @@ test("HoldingsValuation table headers toggle sorting with aria-sort and reorder 
   assert.deepEqual(symbols(tree), ["TOP", "MID", "LOW"]);
   h.close();
 });
+
+test("reportedCashSummary and HoldingsValuation omit phantom unknown cash and flag only missing FX on reported cash", () => {
+  const h = hooks(),
+    f = facts(),
+    p = prices(f);
+  f.data.accounts[0].balances = [
+    { currency: "CAD", cashBalance: "404.83", buyingPower: null },
+    { currency: "USD", cashBalance: null, buyingPower: null },
+  ];
+  assert.deepEqual(copy(api.reportedCashSummary(f, p, "CAD")), {
+    subtotal: "404.83",
+    complete: false,
+    reportedComplete: true,
+    reportedCount: 1,
+    missingFxCount: 0,
+    unknownCount: 1,
+    stale: false,
+  });
+
+  const view = {
+    facts: f,
+    prices: p,
+    currency: "CAD",
+    options: ["CAD", "USD"],
+    isDefault: true,
+    valuation: api.valuePortfolio(f, p, "CAD"),
+    select() {},
+  };
+  const component = compile(
+    "../components/HoldingsValuation.tsx",
+    {
+      react: { ...h.react, useMemo: (fn) => fn() },
+      "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
+      "next-intl": { useTranslations: () => (key) => key, useLocale: () => "en" },
+      "./CurrencyPreferencesProvider": {
+        useCurrencyPreferences: () => ({ defaultPortfolioCurrency: "CAD", loaded: true }),
+      },
+      "./useHoldingsValuation": { useHoldingsValuation: () => view },
+      "@/lib/holdings-facts": factsApi,
+      "@/lib/holdings-valuation": api,
+      "./HoldingsValuation.module.css": { default: {} },
+    },
+    { fetch() {} },
+  );
+  const render = () => h.render(() => component.default({ model: { editScope: "scope" } }));
+  let text = JSON.stringify(render());
+  assert.ok(text.includes('"totalWithCash"'));
+  assert.ok(!text.includes('"subtotalWithCash"'));
+  assert.ok(!text.includes('"cashValuationPartial"'));
+  assert.ok(text.includes("CAD 404.83"));
+  assert.ok(!text.includes("USD —"));
+
+  // Adding a reported foreign cash balance whose FX rate is missing triggers cashValuationPartial & subtotalWithCash.
+  f.data.accounts[0].balances = [
+    { currency: "CAD", cashBalance: "404.83", buyingPower: null },
+    { currency: "GBP", cashBalance: "10", buyingPower: null },
+  ];
+  assert.deepEqual(copy(api.reportedCashSummary(f, p, "CAD")), {
+    subtotal: "404.83",
+    complete: false,
+    reportedComplete: false,
+    reportedCount: 2,
+    missingFxCount: 1,
+    unknownCount: 0,
+    stale: false,
+  });
+  text = JSON.stringify(render());
+  assert.ok(text.includes('"subtotalWithCash"'));
+  assert.ok(text.includes('"cashValuationPartial"'));
+  assert.ok(text.includes("CAD 404.83"));
+  assert.ok(text.includes("GBP 10.00"));
+  h.close();
+});
