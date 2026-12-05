@@ -510,6 +510,121 @@ export function allocation(
   return rows;
 }
 
+export type HoldingsSortKey =
+  "security" | "value" | "profitLoss" | "weight" | "quantity" | "quote" | "unitCost";
+export type HoldingsSortDirection = "asc" | "desc";
+export type HoldingsSort = {
+  key: HoldingsSortKey;
+  direction: HoldingsSortDirection;
+};
+export type HoldingsSortContext = {
+  accountId: string;
+  rows: Map<string, Valuation["rows"][number]>;
+  profitRows?: Map<string, ProfitLoss>;
+  profitMode: ProfitLossMode;
+  quoteMap: Map<string, QuoteItem>;
+  showBroker: boolean;
+};
+
+export function defaultHoldingsSortDirection(key: HoldingsSortKey): HoldingsSortDirection {
+  return key === "security" ? "asc" : "desc";
+}
+
+export function toggleHoldingsSort(
+  current: HoldingsSort | null,
+  key: HoldingsSortKey,
+): HoldingsSort {
+  if (current?.key === key) {
+    return { key, direction: current.direction === "asc" ? "desc" : "asc" };
+  }
+  return { key, direction: defaultHoldingsSortDirection(key) };
+}
+
+export function compareDecimalStrings(left: string, right: string): number {
+  const a = decimal(left, true),
+    b = decimal(right, true),
+    scale = Math.max(a.scale, b.scale),
+    aScaled = a.n * BigInt(10) ** BigInt(scale - a.scale),
+    bScaled = b.n * BigInt(10) ** BigInt(scale - b.scale);
+  return aScaled < bScaled ? -1 : aScaled > bScaled ? 1 : 0;
+}
+
+function positionSecurityLabel(position: Position): string {
+  return (position.instrument.symbol ?? position.name ?? "").trim();
+}
+
+function positionNumericValue(
+  position: Position,
+  key: Exclude<HoldingsSortKey, "security">,
+  context: HoldingsSortContext,
+): string | null {
+  const rowKey = JSON.stringify([context.accountId, position.assetId]);
+  switch (key) {
+    case "value":
+      return context.rows.get(rowKey)?.value ?? null;
+    case "profitLoss":
+      return context.profitRows?.get(rowKey)?.[context.profitMode] ?? null;
+    case "weight":
+      return context.rows.get(rowKey)?.weightPercent ?? null;
+    case "quantity":
+      return position.quantity;
+    case "quote":
+      return context.showBroker
+        ? (position.reportedValues?.unitPrice?.amount ?? null)
+        : (context.quoteMap.get(instrumentKey(position.instrument))?.price ?? null);
+    case "unitCost":
+      return position.unitCost?.amount ?? null;
+  }
+}
+
+export function sortAccountPositions(
+  positions: Position[],
+  sort: HoldingsSort | null,
+  context: HoldingsSortContext,
+): Position[] {
+  if (!sort) return positions;
+  const factor = sort.direction === "asc" ? 1 : -1;
+  return positions
+    .map((position, index) => ({ position, index }))
+    .sort((left, right) => {
+      if (sort.key === "security") {
+        const leftLabel = positionSecurityLabel(left.position),
+          rightLabel = positionSecurityLabel(right.position);
+        if (!leftLabel && rightLabel) return 1;
+        if (leftLabel && !rightLabel) return -1;
+        if (leftLabel || rightLabel) {
+          const primary = leftLabel.localeCompare(rightLabel, undefined, {
+            numeric: true,
+            sensitivity: "base",
+          });
+          if (primary !== 0) return primary * factor;
+        }
+        const nameCompare = (left.position.name ?? "").localeCompare(
+          right.position.name ?? "",
+          undefined,
+          { numeric: true, sensitivity: "base" },
+        );
+        if (nameCompare !== 0) return nameCompare * factor;
+        return left.index - right.index;
+      }
+      const leftVal = positionNumericValue(left.position, sort.key, context),
+        rightVal = positionNumericValue(right.position, sort.key, context);
+      if (leftVal === null && rightVal !== null) return 1;
+      if (leftVal !== null && rightVal === null) return -1;
+      if (leftVal !== null && rightVal !== null) {
+        const cmp = compareDecimalStrings(leftVal, rightVal);
+        if (cmp !== 0) return cmp * factor;
+      }
+      const labelCmp = positionSecurityLabel(left.position).localeCompare(
+        positionSecurityLabel(right.position),
+        undefined,
+        { numeric: true, sensitivity: "base" },
+      );
+      return labelCmp !== 0 ? labelCmp : left.index - right.index;
+    })
+    .map((entry) => entry.position);
+}
+
 export { readPublicValuation } from "./public-market-json";
 
 export { displayCurrencies, quoteBatch, fxBatch };

@@ -19,8 +19,12 @@ import {
   valueReportedCash,
   portfolioProfitLoss,
   profitLossLabel,
+  sortAccountPositions,
+  toggleHoldingsSort,
   type AllocationSlice,
   type Currency,
+  type HoldingsSort,
+  type HoldingsSortKey,
   type ProfitLoss,
   type ProfitLossMode,
   type HoldingsFacts,
@@ -183,6 +187,7 @@ export default function HoldingsValuation({
 
   const [chart, setChart] = useState<string | null>(null);
   const [profitMode, setProfitMode] = useState<ProfitLossMode>("percent");
+  const [sort, setSort] = useState<HoldingsSort | null>(null);
   const identity = model.editScope;
   const [valuationSource, setValuationSource] = useState<{
     identity: string;
@@ -283,6 +288,24 @@ export default function HoldingsValuation({
         </strong>
         {help && <small>{t(help)}</small>}
       </span>
+    );
+  };
+  const renderHeader = (key: HoldingsSortKey, label: string) => {
+    const active = sort?.key === key,
+      ariaSort = active ? (sort!.direction === "asc" ? "ascending" : "descending") : "none";
+    return (
+      <th aria-sort={ariaSort}>
+        <button
+          type="button"
+          className={`${styles.sortButton}${active ? ` ${styles.sortButtonActive}` : ""}`}
+          onClick={() => setSort((current) => toggleHoldingsSort(current, key))}
+        >
+          <span>{label}</span>
+          <span className={styles.sortIndicator} aria-hidden="true">
+            {active ? (sort!.direction === "asc" ? "↑" : "↓") : "↕"}
+          </span>
+        </button>
+      </th>
     );
   };
   return (
@@ -465,13 +488,13 @@ export default function HoldingsValuation({
               <table className={styles.table}>
                 <thead>
                   <tr>
-                    <th>{t("security")}</th>
-                    <th>{t("value")}</th>
-                    <th>{t("profitLoss")}</th>
-                    <th>{t("weight")}</th>
-                    <th>{t("quantity")}</th>
-                    <th>{t(showBroker ? "brokerQuote" : "quote")}</th>
-                    <th>{t("unitCost")}</th>
+                    {renderHeader("security", t("security"))}
+                    {renderHeader("value", t("value"))}
+                    {renderHeader("profitLoss", t("profitLoss"))}
+                    {renderHeader("weight", t("weight"))}
+                    {renderHeader("quantity", t("quantity"))}
+                    {renderHeader("quote", t(showBroker ? "brokerQuote" : "quote"))}
+                    {renderHeader("unitCost", t("unitCost"))}
                     {onEdit && (
                       <th>
                         <span className="sr-only">{t("edit")}</span>
@@ -480,7 +503,14 @@ export default function HoldingsValuation({
                   </tr>
                 </thead>
                 <tbody>
-                  {account.positions.map((p) => {
+                  {sortAccountPositions(account.positions, sort, {
+                    accountId: account.accountId,
+                    rows,
+                    profitRows: profit?.rows,
+                    profitMode,
+                    quoteMap,
+                    showBroker,
+                  }).map((p) => {
                     const row = rows.get(JSON.stringify([account.accountId, p.assetId])),
                       quote = quoteMap.get(instrumentKey(p.instrument)),
                       reportedPrice = p.reportedValues?.unitPrice;
