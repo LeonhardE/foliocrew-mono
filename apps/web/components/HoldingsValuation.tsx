@@ -626,7 +626,9 @@ export default function HoldingsValuation({
         <p>{t("costHelp")}</p>
         <p>{t("profitHelp")}</p>
         {!showBroker && <p>{t("quoteSource")}</p>}
-        {cash.length > 0 && <p>{t("cashHelp")}</p>}
+        {view.facts.data.accounts.some((account) => account.balances.length > 0) && (
+          <p>{t("cashHelp")}</p>
+        )}
         {fxDate && (
           <p>
             <a
