@@ -79,7 +79,6 @@ from .task_center import (
     center_reference,
     definition_row,
     matching_scheduled_occurrence,
-    observe_center_result,
     preparation_path,
     scheduled_base_id,
     trigger_path,
@@ -1410,7 +1409,10 @@ class ByokExecutor:
                         user_vaults=self.user_vaults,
                     )._append(unit, owner, vault, res_id)
                     append_task_result(unit, owner, vault, task_id, res_id)
-                    observe_center_result(unit, binding, res_id)
+                    if kind == "manual":
+                        from .manual_intents import observe_manual_result
+
+                        observe_manual_result(unit, binding, res_id, claimed_at=now)
                     unit.put(
                         result_path(owner, vault, res_id),
                         {

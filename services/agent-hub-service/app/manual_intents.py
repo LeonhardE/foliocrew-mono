@@ -186,12 +186,19 @@ def manual_for_run(unit, definition, assignment, prepared, manifest, *, vault_ro
     return proof
 
 
-def observe_manual_result(unit, binding, result):
+def observe_manual_result(unit, binding, result, *, claimed_at=None):
     owner, vault, task = (binding[k] for k in ("ownerSubject", "vaultId", "taskId"))
     request = binding["trigger"]["baseTriggerId"]
     row = _intent(unit, owner, vault, task, request)
     ident = binding["assignmentId"]
-    progress = {**row["progress"][ident], "stage": "result_received", "resultId": result}
+    existing = row["progress"][ident]
+    progress = {
+        **existing,
+        "claimedAt": existing["claimedAt"] if existing["claimedAt"] is not None else claimed_at,
+        "runId": existing["runId"] or binding.get("runId"),
+        "stage": "result_received",
+        "resultId": result,
+    }
     unit.put(
         intent_path(owner, vault, task, request),
         {**row, "progress": {**row["progress"], ident: progress}},
