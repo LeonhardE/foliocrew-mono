@@ -878,12 +878,6 @@ export function PersistentAgentsPanel({
                       model: geminiTrial.model,
                     })}
                   </p>
-                  <p className={styles.note}>
-                    {t("geminiTrialGlobalPool", {
-                      used: geminiTrial.globalUsed,
-                      total: geminiTrial.globalLimit,
-                    })}
-                  </p>
                   {geminiTrial.globalExhausted && (
                     <p className={styles.fallbackNotice}>{t("geminiTrialGlobalExhausted")}</p>
                   )}
