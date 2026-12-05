@@ -251,7 +251,7 @@ def validate_full_input(value):
     trial_enabled = boolean(value, "gemini_trial_enabled")
     require(not byok_enabled or (slots and mode), "missing_byok_prerequisite")
     require(not trial_enabled or (slots and mode), "missing_trial_prerequisite")
-    trial_user_limit = value.get("gemini_trial_user_monthly_limit", 3)
+    trial_user_limit = value.get("gemini_trial_user_monthly_limit", 5)
     require(
         type(trial_user_limit) is int and 1 <= trial_user_limit <= 10,
         "invalid_trial_quota",

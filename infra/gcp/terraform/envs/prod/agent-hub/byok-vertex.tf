@@ -23,7 +23,7 @@ variable "gemini_trial_enabled" {
 variable "gemini_trial_user_monthly_limit" {
   description = "Conservative per-user monthly run ceiling for the Vertex AI Gemini starter trial."
   type        = number
-  default     = 3
+  default     = 5
   nullable    = false
   validation {
     condition = (
