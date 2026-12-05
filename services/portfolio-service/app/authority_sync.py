@@ -26,6 +26,10 @@ from folioview_shared.encrypted.private_resources import (
     PRIVATE_AUTHORITY_PROFILE,
     private_authority_lookup,
 )
+from folioview_shared.encrypted.reference_history_v2 import (
+    TRANSPORT_HISTORY_FORMAT,
+    decode_transport_history,
+)
 from folioview_shared.http import PrivateRoute
 from folioview_shared.identity import owner_key
 
@@ -127,17 +131,20 @@ class HubAuthorityClient:
                 trust_env=False,
                 transport=self.transport,
             ) as client:
+                headers = {
+                    "Authorization": "Bearer " + token,
+                    "X-FolioView-Delegation": delegation,
+                    "X-FolioView-Contract": CONTRACT_VERSION,
+                    "Content-Type": "application/json",
+                    "Cache-Control": "no-store",
+                    "Accept-Encoding": "identity",
+                }
+                if user:
+                    headers["X-FolioView-History-Encoding"] = TRANSPORT_HISTORY_FORMAT
                 with client.stream(
                     "POST",
                     self.origin + path,
-                    headers={
-                        "Authorization": "Bearer " + token,
-                        "X-FolioView-Delegation": delegation,
-                        "X-FolioView-Contract": CONTRACT_VERSION,
-                        "Content-Type": "application/json",
-                        "Cache-Control": "no-store",
-                        "Accept-Encoding": "identity",
-                    },
+                    headers=headers,
                     content=canonical_json(packet),
                 ) as response:
                     if response.status_code in (401, 403, 404):
@@ -247,6 +254,11 @@ class UserAuthorityClient(HubAuthorityClient):
             or authority["registry"]["registryEpoch"] < request["minimumRegistryEpoch"]
         ):
             raise ContractError("recipient_binding_mismatch")
+        if type(authority["registryHistory"]) is dict:
+            authority = {
+                **authority,
+                "registryHistory": decode_transport_history(authority["registryHistory"]),
+            }
         return {
             **{
                 key: field

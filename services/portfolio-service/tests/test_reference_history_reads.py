@@ -27,6 +27,11 @@ from folioview_shared.encrypted.reference_history import (
     decode_reference_history,
     encode_reference_history,
 )
+from folioview_shared.encrypted.reference_history_v2 import (
+    MAX_EXPANDED_HISTORY_BYTES,
+    STORAGE_HISTORY_V2_FORMAT,
+    decode_storage_history_v2,
+)
 from folioview_shared.identity import owner_key
 
 
@@ -68,6 +73,43 @@ class ReferenceHistoryReadTests(unittest.TestCase):
             "active": True,
             "writerKeyIds": [fixture.kid("device_sig")],
             "recipientKeyIds": sorted([fixture.kid("device_enc"), fixture.kid("recovery_enc")]),
+        }
+
+        v2_fixture = HoldingsFixture()
+        v2_fixture.certificates = {
+            key: value for key, value in v2_fixture.certificates.items() if not key.startswith("A")
+        }
+        for index in range(22):
+            for role in ("agent_sig", "agent_enc"):
+                v2_fixture.add_key(f"v2_{index}_{role}", role, f"v2_{index}", f"v2_conn_{index}")
+        v2_history, v2_known, v2_previous = [], {}, None
+        v2_memo = RegistryCertificateMemo()
+        for _ in range(30):
+            bundle = v2_fixture.make_bundle(previous=v2_previous)
+            for entry in bundle["entries"]:
+                certificate = entry["certificate"]
+                v2_known.setdefault(certificate["payload"], certificate)
+                entry["certificate"] = copy.deepcopy(v2_known[certificate["payload"]])
+            v2_previous = v2_fixture.verify(bundle, previous=v2_previous, signature_memo=v2_memo)
+            v2_history.append(bundle)
+        v2_fixture.bundle, v2_fixture.registry = v2_history[-1], v2_previous
+        assert MAX_READ_BYTES < len(canonical_json(v2_history)) < MAX_EXPANDED_HISTORY_BYTES
+        cls.v2_fixture, cls.v2_history = v2_fixture, v2_history
+        cls.v2_row = {
+            "version": 1,
+            "ownerSubject": owner_key(UID),
+            "sourceId": SOURCE,
+            "vaultId": v2_fixture.vault,
+            "rootJwk": v2_fixture.root_public,
+            "rootKeyId": v2_fixture.root_id,
+            "registryHistory": v2_history,
+            "resourceRef": v2_fixture.resource,
+            "sourceEpoch": 1,
+            "active": True,
+            "writerKeyIds": [v2_fixture.kid("device_sig")],
+            "recipientKeyIds": sorted(
+                [v2_fixture.kid("device_enc"), v2_fixture.kid("recovery_enc")]
+            ),
         }
 
     def setUp(self):
@@ -328,6 +370,53 @@ class ReferenceHistoryReadTests(unittest.TestCase):
                     service = PortfolioService(store, clock=lambda: 1000)
                     with self.assertRaises(StoreUnavailable):
                         service.metadata(UID, SOURCE)
+
+    def test_storage_v2_spills_and_restores_authority_above_1mib_on_sqlite_and_firestore(self):
+        expected = canonical_json(self.v2_row)
+        self.assertGreater(len(expected), MAX_READ_BYTES)
+        for store in (self.sqlite, self.cloud):
+            with self.subTest(store=type(store).__name__):
+                store.transact(lambda unit: unit.put(self.path, self.v2_row))
+                physical = self.physical(store)
+                raw_history = physical["registryHistory"]
+                if type(raw_history) is bytes:
+                    self.assertLessEqual(len(raw_history), MAX_STORED_DOCUMENT_BYTES)
+                    compact = strict_json_loads(raw_history)
+                else:
+                    compact = raw_history
+                self.assertEqual(compact["format"], STORAGE_HISTORY_V2_FORMAT)
+                self.assertEqual(decode_storage_history_v2(compact), self.v2_history)
+                single = store.transact(lambda unit: unit.get(self.path))
+                batch = store.transact(lambda unit: unit.get_many([self.path]))[self.path]
+                self.assertEqual(canonical_json(single), expected)
+                self.assertEqual(canonical_json(batch), expected)
+                service = PortfolioService(store, clock=lambda: 1000)
+                receipt = self.v2_fixture.write(service)
+                self.assertEqual(service.snapshot(UID, SOURCE)["receipt"], receipt)
+                self.assertEqual(service.metadata(UID, SOURCE)["state"], "active")
+                self.assertEqual(service.metadata_many(UID, [SOURCE])[0]["sourceId"], SOURCE)
+
+                # Corrupt storage.v2 reference fails closed without rewrite.
+                corrupt = copy.deepcopy(compact)
+                corrupt["bundles"][-1]["entries"][0][0] = 9999
+                if store is self.cloud:
+                    self.rpc.documents[self.name]["registryHistory"] = canonical_json(corrupt)
+                else:
+                    physical["registryHistory"] = corrupt
+                    with closing(self.sqlite.connect()) as connection:
+                        connection.execute(
+                            "UPDATE portfolio_documents SET body = ? WHERE path = ?",
+                            (canonical_json(physical).decode(), self.path),
+                        )
+                before = self.physical(store)
+                for many in (False, True):
+                    with self.assertRaises(StoreUnavailable):
+                        store.transact(
+                            lambda unit, many=many: (
+                                unit.get_many([self.path]) if many else unit.get(self.path)
+                            )
+                        )
+                self.assertEqual(before, self.physical(store))
 
 
 if __name__ == "__main__":

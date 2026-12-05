@@ -1,5 +1,6 @@
 """Synthetic Hub-to-Portfolio authority replication; no production credentials."""
 
+import copy
 import hashlib
 import json
 import os
@@ -24,10 +25,15 @@ from app.holdings import PortfolioService
 from app.main import app
 from app.store import SQLitePortfolioStore, StoreUnavailable, document_path
 from folioview_shared.auth import CurrentUser, require_google_user
-from folioview_shared.encrypted.constants import CONTRACT_VERSION
+from folioview_shared.encrypted.authority import RegistryCertificateMemo
+from folioview_shared.encrypted.constants import CONTRACT_VERSION, MAX_READ_BYTES
 from folioview_shared.encrypted.errors import ContractError
 from folioview_shared.encrypted.jsonutil import canonical_json
 from folioview_shared.encrypted.private_resources import PrivateRegistryCursor
+from folioview_shared.encrypted.reference_history_v2 import (
+    TRANSPORT_HISTORY_FORMAT,
+    encode_transport_history,
+)
 from folioview_shared.encrypted.schema import validate_schema
 from folioview_shared.identity import owner_key
 
@@ -159,6 +165,9 @@ class AuthorityReplicationTests(unittest.TestCase):
         def route(request):
             self.assertEqual(str(request.url), origin + USER_AUTHORITY_PATH)
             self.assertEqual(request.headers["x-folioview-delegation"], DELEGATION)
+            self.assertEqual(
+                request.headers.get("x-folioview-history-encoding"), TRANSPORT_HISTORY_FORMAT
+            )
             packet = json.loads(request.content)
             self.assertEqual(packet["sourceId"], SOURCE)
             self.assertEqual(packet["ownerSubject"], f.owner)
@@ -186,6 +195,105 @@ class AuthorityReplicationTests(unittest.TestCase):
                 lambda: client.read_user(UID, SOURCE, DELEGATION, body),
             )
         self.assertEqual(len(calls), 3)
+
+    def test_user_transport_decodes_transport_v1_history_above_1mib_and_syncs(self):
+        f = self.fixture
+        for index in range(20):
+            for suffix, role in (("sig", "agent_sig"), ("enc", "agent_enc")):
+                f.add_key(f"tv1_{index}_{suffix}", role, f"agent_tv1_{index}", f"conn_tv1_{index}")
+        transferred, _ = transferred_projection(f, bundles=1)
+        memo = RegistryCertificateMemo()
+        known = {}
+        first = copy.deepcopy(transferred["registryHistory"][0])
+        for entry in first["entries"]:
+            signed = entry["certificate"]
+            known.setdefault(signed["payload"], signed)
+        history = [first]
+        prev = f.verify(first, previous=f.registry, signature_memo=memo)
+        owners = {
+            name: value
+            for name, value in f.certificates.items()
+            if value["role"] in {"device_sig", "device_enc", "recovery_enc"}
+        }
+        certs = {
+            **owners,
+            **{name: value for name, value in f.certificates.items() if name.startswith("tv1_")},
+        }
+        for _ in range(29):
+            bundle = f.make_bundle(previous=prev, certificates=certs)
+            for entry in bundle["entries"]:
+                signed = entry["certificate"]
+                known.setdefault(signed["payload"], signed)
+                entry["certificate"] = copy.deepcopy(known[signed["payload"]])
+            prev = f.verify(bundle, previous=prev, signature_memo=memo)
+            history.append(bundle)
+        self.assertGreater(len(canonical_json(history)), MAX_READ_BYTES)
+        transferred["registryHistory"] = history
+        transferred["vaultVersion"] = len(history) + 1
+        transferred["version"] = len(history) + 1
+        transferred["registry"] = PrivateRegistryCursor(prev, 2).head()
+
+        origin = "https://user-api-123456.northamerica-northeast2.run.app"
+        body = {
+            "contractVersion": CONTRACT_VERSION,
+            "vaultId": f.vault,
+            "nonce": "synthetic_lookup_operation_tv1_01",
+            "minimumRegistryEpoch": 2,
+        }
+        projection_only = {k: v for k, v in transferred.items() if k not in ("version", "active")}
+        projection_only["archive"] = {"state": "active", "version": 1, "digest": "a" * 64}
+        projection_only["sourcesDigest"] = "b" * 64
+        projection_only["registryHistory"] = encode_transport_history(history)
+        seen_headers = []
+
+        def route(request):
+            seen_headers.append(request.headers.get("x-folioview-history-encoding"))
+            packet = json.loads(request.content)
+            return httpx.Response(
+                200,
+                headers={"X-FolioView-Contract": CONTRACT_VERSION},
+                json={
+                    **{k: packet[k] for k in ("contractVersion", "profile", "consumer", "nonce")},
+                    "requestDigest": hashlib.sha256(canonical_json(packet)).hexdigest(),
+                    "authority": projection_only,
+                },
+            )
+
+        client = UserAuthorityClient(
+            origin, token_factory=lambda audience: TOKEN, transport=httpx.MockTransport(route)
+        )
+        decoded = client.read_user(UID, SOURCE, DELEGATION, body)
+        self.assertEqual(seen_headers, [TRANSPORT_HISTORY_FORMAT])
+        self.assertEqual(decoded, transferred)
+        synced = self.service.synchronize_authority(UID, SOURCE, decoded)
+        self.assertEqual(synced["authorityVersion"], 1)
+        self.assertEqual(self.service.metadata(UID, SOURCE)["state"], "active")
+
+        bad_projection = {**projection_only, "registryHistory": {"format": "invalid.format"}}
+        bad_client = UserAuthorityClient(
+            origin,
+            token_factory=lambda audience: TOKEN,
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(
+                    200,
+                    headers={"X-FolioView-Contract": CONTRACT_VERSION},
+                    json={
+                        **{
+                            k: json.loads(request.content)[k]
+                            for k in ("contractVersion", "profile", "consumer", "nonce")
+                        },
+                        "requestDigest": hashlib.sha256(
+                            canonical_json(json.loads(request.content))
+                        ).hexdigest(),
+                        "authority": bad_projection,
+                    },
+                )
+            ),
+        )
+        self.code(
+            "malformed_request",
+            lambda: bad_client.read_user(UID, SOURCE, DELEGATION, body),
+        )
 
     def test_current_owner_source_and_root_are_independent_of_projection_claims(self):
         f = self.fixture
@@ -289,6 +397,7 @@ class FixedHubTransportTests(unittest.TestCase):
         )
         self.assertEqual(request.headers["authorization"], "Bearer " + TOKEN)
         self.assertEqual(request.headers["x-folioview-delegation"], DELEGATION)
+        self.assertNotIn("x-folioview-history-encoding", request.headers)
         self.assertEqual(
             json.loads(request.content), {"contractVersion": CONTRACT_VERSION, "sourceId": SOURCE}
         )

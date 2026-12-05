@@ -16,6 +16,12 @@ from folioview_shared.encrypted.reference_history import (
     decode_reference_history,
     encode_reference_history,
 )
+from folioview_shared.encrypted.reference_history_v2 import (
+    MAX_EXPANDED_HISTORY_BYTES,
+    STORAGE_HISTORY_V2_FORMAT,
+    decode_storage_history_v2,
+    encode_storage_history_v2,
+)
 
 COLLECTIONS = frozenset(
     {
@@ -39,6 +45,7 @@ SOURCE_HISTORY_COLLECTIONS = (
 _TRANSFER_HISTORY_FORMAT = "folioview.portfolio-authority-history.segments.v1"
 _HISTORY_PER_SEGMENT = 32
 _MAX_HISTORY_SEGMENTS = 4
+_MAX_EXPANDED_V2_ROW_BYTES = MAX_STORED_DOCUMENT_BYTES + MAX_EXPANDED_HISTORY_BYTES
 
 
 class StoreUnavailable(RuntimeError):
@@ -138,16 +145,29 @@ def _read_document(value: dict, *, path: str) -> dict:
         if _history_row(path) and "registryHistory" in value:
             # Validate references before canonical JSON can normalize 0.0 to 0.
             history = value["registryHistory"]
-            budget = _history_budget(value)
-            if type(history) is dict and history.get("format") == _TRANSFER_HISTORY_FORMAT:
-                if path.split("/", 1)[0] != "portfolio_authorities" or "registryStart" not in value:
-                    raise StoreUnavailable
-                expanded = _decode_transfer_history(history, budget)
+            if type(history) is dict and history.get("format") == STORAGE_HISTORY_V2_FORMAT:
+                remainder = len(canonical_json({**value, "registryHistory": []})) - 2
+                if remainder > MAX_STORED_DOCUMENT_BYTES:
+                    raise ContractError("payload_too_large")
+                v2_budget = min(MAX_EXPANDED_HISTORY_BYTES, _MAX_EXPANDED_V2_ROW_BYTES - remainder)
+                expanded = decode_storage_history_v2(history, max_expanded_bytes=v2_budget)
+                value = {**value, "registryHistory": expanded}
+                if len(canonical_json(value)) > _MAX_EXPANDED_V2_ROW_BYTES:
+                    raise ContractError("payload_too_large")
             else:
-                expanded = decode_reference_history(history, max_expanded_bytes=budget)
-            value = {**value, "registryHistory": expanded}
-            if len(canonical_json(value)) > MAX_READ_BYTES:
-                raise ContractError("payload_too_large")
+                budget = _history_budget(value)
+                if type(history) is dict and history.get("format") == _TRANSFER_HISTORY_FORMAT:
+                    if (
+                        path.split("/", 1)[0] != "portfolio_authorities"
+                        or "registryStart" not in value
+                    ):
+                        raise StoreUnavailable
+                    expanded = _decode_transfer_history(history, budget)
+                else:
+                    expanded = decode_reference_history(history, max_expanded_bytes=budget)
+                value = {**value, "registryHistory": expanded}
+                if len(canonical_json(value)) > MAX_READ_BYTES:
+                    raise ContractError("payload_too_large")
         # Preserve numeric types for the authority schema's own integer checks.
         # Canonical JSON is a byte-accounting tool, not a trusted normalization.
         return copy.deepcopy(value)
@@ -174,16 +194,27 @@ def stored_document(value: dict, *, path: str, project: str, database: str) -> d
     history_row = _history_row(path) and "registryHistory" in value
     data = strict_json_loads(
         canonical_json(value),
-        max_bytes=MAX_READ_BYTES if history_row else MAX_STORED_DOCUMENT_BYTES,
+        max_bytes=_MAX_EXPANDED_V2_ROW_BYTES if history_row else MAX_STORED_DOCUMENT_BYTES,
     )
     if history_row:
         # Normal service writers still provide every original signed bundle.
         # Reference storage neither installs an authority nor skips its checks.
         history, budget = data["registryHistory"], _history_budget(data)
-        if path.split("/", 1)[0] == "portfolio_authorities" and "registryStart" in data:
-            data["registryHistory"] = _encode_transfer_history(history, budget)
+        if type(history) is not list:
+            raise ContractError("malformed_request")
+        if len(canonical_json(history)) <= budget:
+            if path.split("/", 1)[0] == "portfolio_authorities" and "registryStart" in data:
+                data["registryHistory"] = _encode_transfer_history(history, budget)
+            else:
+                data["registryHistory"] = encode_reference_history(
+                    history, max_expanded_bytes=budget
+                )
         else:
-            data["registryHistory"] = encode_reference_history(history, max_expanded_bytes=budget)
+            remainder = MAX_READ_BYTES - budget
+            v2_budget = min(MAX_EXPANDED_HISTORY_BYTES, _MAX_EXPANDED_V2_ROW_BYTES - remainder)
+            data["registryHistory"] = encode_storage_history_v2(
+                history, max_expanded_bytes=v2_budget
+            )
     name = f"projects/{project}/databases/{database}/documents/{path}"
     encoded = Document(
         name=name, fields=encode_dict(_firestore_document(data, path=path))
