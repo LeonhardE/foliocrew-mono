@@ -1532,3 +1532,267 @@ test("fresh cached prices reuse cache on mount without flashing busy or fetching
   assert.deepEqual(busyStates, [false, false]);
   h.close();
 });
+
+test("holdings table sort helpers cover all 7 columns, signed decimals, null-last, and immutability", () => {
+  const f = facts();
+  const base = copy(f.data.accounts[0].positions[0]);
+  f.data.accounts[0].positions = [
+    {
+      ...copy(base),
+      assetId: "asset_beta",
+      instrument: { symbol: "BETA", market: "XNAS", currency: "USD" },
+      name: "Beta Corp",
+      quantity: "10",
+      unitCost: { currency: "USD", amount: "12" },
+      bookCost: { currency: "USD", amount: "120" },
+    },
+    {
+      ...copy(base),
+      assetId: "asset_alpha",
+      instrument: { symbol: "ALPHA", market: "XNAS", currency: "USD" },
+      name: "Alpha Corp",
+      quantity: "3",
+      unitCost: { currency: "USD", amount: "5" },
+      bookCost: { currency: "USD", amount: "15" },
+    },
+    {
+      ...copy(base),
+      assetId: "asset_gamma",
+      instrument: { symbol: "GAMMA", market: "XTSE", currency: "CAD" },
+      name: "Gamma Ltd",
+      quantity: "5",
+      unitCost: null,
+      bookCost: null,
+    },
+  ];
+  const p = prices(f);
+  for (const item of p.quotes[0].items) {
+    if (item.instrument.symbol === "BETA") item.price = "10";
+    if (item.instrument.symbol === "ALPHA") item.price = "20";
+    if (item.instrument.symbol === "GAMMA") {
+      item.price = null;
+      item.status = "missing";
+      item.source = "none";
+      item.sourceAsOf = null;
+      item.reason = "upstream_unavailable";
+    }
+  }
+  const valuation = api.valuePortfolio(f, p, "CAD");
+  const profit = api.portfolioProfitLoss(f, valuation, p);
+  const quoteMap = new Map(
+    p.quotes.flatMap((b) => b.items.map((i) => [api.instrumentKey(i.instrument), i])),
+  );
+  const rows = new Map(valuation.rows.map((r) => [JSON.stringify([r.accountId, r.assetId]), r]));
+  const positions = f.data.accounts[0].positions;
+  const beforeSymbols = positions.map((pos) => pos.instrument.symbol);
+  const ctx = {
+    accountId: f.data.accounts[0].accountId,
+    rows,
+    profitRows: profit.rows,
+    profitMode: "percent",
+    quoteMap,
+    showBroker: false,
+  };
+
+  assert.equal(api.compareDecimalStrings("-25.5", "-2.1"), -1);
+  assert.equal(api.compareDecimalStrings("-2.1", "0"), -1);
+  assert.equal(api.compareDecimalStrings("3.14", "100.01"), -1);
+  assert.equal(api.compareDecimalStrings("10.00", "10"), 0);
+
+  let sort = api.toggleHoldingsSort(null, "security");
+  assert.deepEqual(copy(sort), { key: "security", direction: "asc" });
+  assert.deepEqual(
+    api.sortAccountPositions(positions, sort, ctx).map((x) => x.instrument.symbol),
+    ["ALPHA", "BETA", "GAMMA"],
+  );
+  sort = api.toggleHoldingsSort(sort, "security");
+  assert.deepEqual(copy(sort), { key: "security", direction: "desc" });
+  assert.deepEqual(
+    api.sortAccountPositions(positions, sort, ctx).map((x) => x.instrument.symbol),
+    ["GAMMA", "BETA", "ALPHA"],
+  );
+
+  // Numeric columns default descending and keep null/missing values at the bottom in both directions.
+  for (const [key, descExpected, ascExpected] of [
+    ["value", ["BETA", "ALPHA", "GAMMA"], ["ALPHA", "BETA", "GAMMA"]],
+    ["weight", ["BETA", "ALPHA", "GAMMA"], ["ALPHA", "BETA", "GAMMA"]],
+    ["quantity", ["BETA", "GAMMA", "ALPHA"], ["ALPHA", "GAMMA", "BETA"]],
+    ["quote", ["ALPHA", "BETA", "GAMMA"], ["BETA", "ALPHA", "GAMMA"]],
+    ["unitCost", ["BETA", "ALPHA", "GAMMA"], ["ALPHA", "BETA", "GAMMA"]],
+    ["profitLoss", ["ALPHA", "BETA", "GAMMA"], ["BETA", "ALPHA", "GAMMA"]],
+  ]) {
+    let colSort = api.toggleHoldingsSort(null, key);
+    assert.deepEqual(copy(colSort), { key, direction: "desc" });
+    assert.deepEqual(
+      api.sortAccountPositions(positions, colSort, ctx).map((x) => x.instrument.symbol),
+      descExpected,
+      `${key} desc`,
+    );
+    colSort = api.toggleHoldingsSort(colSort, key);
+    assert.deepEqual(copy(colSort), { key, direction: "asc" });
+    assert.deepEqual(
+      api.sortAccountPositions(positions, colSort, ctx).map((x) => x.instrument.symbol),
+      ascExpected,
+      `${key} asc`,
+    );
+  }
+
+  // Broker price mode sorts by reportedValues.unitPrice.amount.
+  const brokerPositions = [
+    {
+      ...positions[0],
+      reportedValues: {
+        unitPrice: { currency: "USD", amount: "8" },
+        marketValue: null,
+        unrealizedReturn: null,
+      },
+    },
+    {
+      ...positions[1],
+      reportedValues: {
+        unitPrice: { currency: "USD", amount: "15" },
+        marketValue: null,
+        unrealizedReturn: null,
+      },
+    },
+    positions[2],
+  ];
+  assert.deepEqual(
+    api
+      .sortAccountPositions(
+        brokerPositions,
+        { key: "quote", direction: "asc" },
+        { ...ctx, showBroker: true },
+      )
+      .map((x) => x.instrument.symbol),
+    ["BETA", "ALPHA", "GAMMA"],
+  );
+
+  // Input array is never mutated.
+  assert.deepEqual(
+    positions.map((pos) => pos.instrument.symbol),
+    beforeSymbols,
+  );
+});
+
+test("HoldingsValuation table headers toggle sorting with aria-sort and reorder rendered rows", () => {
+  const h = hooks(),
+    f = facts();
+  const base = copy(f.data.accounts[0].positions[0]);
+  f.data.accounts[0].positions = [
+    {
+      ...copy(base),
+      assetId: "asset_mid",
+      instrument: { symbol: "MID", market: "XNAS", currency: "USD" },
+      name: "Mid Co",
+      quantity: "200",
+      unitCost: { currency: "USD", amount: "20" },
+      bookCost: { currency: "USD", amount: "4000" },
+    },
+    {
+      ...copy(base),
+      assetId: "asset_top",
+      instrument: { symbol: "TOP", market: "XNAS", currency: "USD" },
+      name: "Top Co",
+      quantity: "10",
+      unitCost: { currency: "USD", amount: "5" },
+      bookCost: { currency: "USD", amount: "50" },
+    },
+    {
+      ...copy(base),
+      assetId: "asset_low",
+      instrument: { symbol: "LOW", market: "XTSE", currency: "CAD" },
+      name: "Low Co",
+      quantity: "2",
+      unitCost: null,
+      bookCost: null,
+    },
+  ];
+  const p = prices(f);
+  for (const item of p.quotes[0].items) {
+    if (item.instrument.symbol === "MID") item.price = "22";
+    if (item.instrument.symbol === "TOP") item.price = "20";
+    if (item.instrument.symbol === "LOW") item.price = "5";
+  }
+  const view = {
+    facts: f,
+    prices: p,
+    currency: "CAD",
+    options: ["CAD", "USD"],
+    isDefault: true,
+    valuation: api.valuePortfolio(f, p, "CAD"),
+    select() {},
+  };
+  const component = compile(
+    "../components/HoldingsValuation.tsx",
+    {
+      react: { ...h.react, useMemo: (fn) => fn() },
+      "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
+      "next-intl": { useTranslations: () => (key) => key, useLocale: () => "en" },
+      "./CurrencyPreferencesProvider": {
+        useCurrencyPreferences: () => ({ defaultPortfolioCurrency: "CAD", loaded: true }),
+      },
+      "./useHoldingsValuation": { useHoldingsValuation: () => view },
+      "@/lib/holdings-facts": factsApi,
+      "@/lib/holdings-valuation": api,
+      "./HoldingsValuation.module.css": {
+        default: {
+          sortButton: "sortButton",
+          sortButtonActive: "sortButtonActive",
+          sortIndicator: "sortIndicator",
+        },
+      },
+    },
+    { fetch() {} },
+  );
+  const render = () =>
+    h.render(() => component.default({ model: { editScope: "scope" }, onEdit: () => {} }));
+  const symbols = (tree) =>
+    all(tree, (n) => n.type === "tbody")[0].props.children.map(
+      (row) => all(row, (n) => n.type === "strong")[0].props.children,
+    );
+  const sortableHeaders = (tree) =>
+    all(tree, (n) => n.type === "th" && n.props?.["aria-sort"] !== undefined);
+
+  let tree = render();
+  assert.equal(sortableHeaders(tree).length, 7);
+  assert.ok(sortableHeaders(tree).every((th) => th.props["aria-sort"] === "none"));
+  assert.equal(all(tree, (n) => n.type === "th").length, 8);
+  assert.deepEqual(symbols(tree), ["MID", "TOP", "LOW"]);
+
+  // Click value -> descending (MID=8800 CAD, TOP=400 CAD, LOW=10 CAD).
+  sortableHeaders(tree)[1].props.children.props.onClick();
+  tree = render();
+  assert.equal(sortableHeaders(tree)[1].props["aria-sort"], "descending");
+  assert.deepEqual(symbols(tree), ["MID", "TOP", "LOW"]);
+
+  // Click value again -> ascending (LOW, TOP, MID).
+  sortableHeaders(tree)[1].props.children.props.onClick();
+  tree = render();
+  assert.equal(sortableHeaders(tree)[1].props["aria-sort"], "ascending");
+  assert.deepEqual(symbols(tree), ["LOW", "TOP", "MID"]);
+
+  // Click profitLoss -> respects percent (+300% TOP, +10% MID, null LOW at bottom).
+  sortableHeaders(tree)[2].props.children.props.onClick();
+  tree = render();
+  assert.equal(sortableHeaders(tree)[2].props["aria-sort"], "descending");
+  assert.deepEqual(symbols(tree), ["TOP", "MID", "LOW"]);
+
+  // Switching profitMode to amount reorders by CAD gain (+800 CAD MID, +300 CAD TOP, null LOW).
+  all(tree, (n) => n.type === "select" && n.props["aria-label"] === "profitMode")[0].props.onChange(
+    { target: { value: "amount" } },
+  );
+  tree = render();
+  assert.deepEqual(symbols(tree), ["MID", "TOP", "LOW"]);
+
+  // Click security -> ascending (LOW, MID, TOP) then descending (TOP, MID, LOW).
+  sortableHeaders(tree)[0].props.children.props.onClick();
+  tree = render();
+  assert.equal(sortableHeaders(tree)[0].props["aria-sort"], "ascending");
+  assert.deepEqual(symbols(tree), ["LOW", "MID", "TOP"]);
+  sortableHeaders(tree)[0].props.children.props.onClick();
+  tree = render();
+  assert.equal(sortableHeaders(tree)[0].props["aria-sort"], "descending");
+  assert.deepEqual(symbols(tree), ["TOP", "MID", "LOW"]);
+  h.close();
+});
