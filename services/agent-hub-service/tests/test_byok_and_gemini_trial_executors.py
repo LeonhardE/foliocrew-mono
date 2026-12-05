@@ -1,5 +1,6 @@
 """Tests for BYOK manual/scheduled runs, trilingual prompts, and Gemini 3/60 trial."""
 
+import hashlib
 import json
 import os
 import secrets
@@ -35,8 +36,9 @@ from app.main import app
 from app.manual_intents import ManualOwnerService, intent_path, queue_path
 from app.provider_connection_routes import get_provider_service
 from app.provider_connections import ProviderConnectionService, sealed_keys_path
+from app.resource_consents import ResourceConsentService
 from app.store import SQLiteHubStore, document_path, private_resource_writer_fence_path
-from app.task_center import assignment_path, center_reference, task_path
+from app.task_center import assignment_path, center_reference, preparation_path, task_path
 from app.task_center_routes import get_owner_center
 from app.tasks import TaskService
 from app.user_vault_authority import CurrentUserVault
@@ -46,6 +48,12 @@ from folioview_shared.encrypted.constants import CONTRACT_VERSION
 from folioview_shared.encrypted.crypto import _private_key, _signed_parts, signing_input_fingerprint
 from folioview_shared.encrypted.envelope import parse_carrier
 from folioview_shared.encrypted.errors import ContractError
+from folioview_shared.encrypted.jsonutil import canonical_json
+from folioview_shared.encrypted.persistent_content import (
+    BINDING_FIELDS,
+    CONTENT_PROFILE,
+    seal_persistent_content,
+)
 from folioview_shared.encrypted.provider_connections import (
     PROVIDER_CONNECTION_PROFILE,
     provider_review_digest,
@@ -1220,3 +1228,435 @@ class ByokAndGeminiTrialExecutorTests(unittest.TestCase):
         )
         self.assertEqual(intent_row["progress"][aid]["stage"], "result_received")
         self.assertEqual(intent_row["progress"][aid]["resultId"], receipt["resultId"])
+
+    def test_execute_scheduled_with_resources_commits_under_firestore_buffered_tx(self):
+        info = self.enroll_slot("gemini", with_kms_server_keys=True)
+        task_id = "task_sched_buffered_tx_01"
+        owner = owner_key(UID)
+
+        ident_row = self.store.transact(
+            lambda u: u.get(
+                document_path("hub_agent_identities", owner, self.f.vault, info["connectionId"])
+            )
+        )
+        ident = ident_row["identity"]
+
+        consent_op = "op_buffered_consent_0001"
+        consent_payload = {
+            "contractVersion": CONTRACT_VERSION,
+            "profile": "folioview.persistent-resource-consent.v1",
+            "ownerSubject": owner,
+            "vaultId": self.f.vault,
+            "rootKeyId": self.f.root_id,
+            "connectionId": info["connectionId"],
+            "agentId": info["agentId"],
+            "clientId": info["clientId"],
+            "identityEpoch": 1,
+            "agentSigningKeyId": self.f.kid(info["sigName"]),
+            "agentEncryptionKeyId": self.f.kid(info["encName"]),
+            "bindingFingerprint": ident["bindingFingerprint"],
+            "consentId": "consent_buffered_tx_01",
+            "purpose": "analysis",
+            "authorKeyId": self.f.root_id,
+            "stableOperationId": consent_op,
+            "expectedVersion": 0,
+            "expectedConsentDigest": None,
+            "issuedAt": self.fx.now,
+            "registrySequence": self.f.registry.registry_sequence,
+            "checkpointDigest": self.f.registry.checkpoint_digest,
+            "keyEpoch": self.f.registry.key_epoch,
+            "artifactType": "persistent_resource_approval",
+            "resources": [
+                {
+                    "permissionId": "perm_buffered_tx_01",
+                    "ref": self.f.resource,
+                    "sourceEpoch": 1,
+                    "fromRevision": 1,
+                    "versionPolicy": "current_and_future",
+                    "selectedHistory": [],
+                    "expectedPermissionEpoch": 0,
+                }
+            ],
+        }
+        ResourceConsentService(self.store, self.catalogue, clock=lambda: self.fx.now).command(
+            UID,
+            self.f.vault,
+            info["connectionId"],
+            self.f.sign(consent_payload, "root"),
+            consent_op,
+        )
+
+        pub_op = "op_buffered_source_pub_0001"
+        obj_id = self.f.resource["resourceId"]
+        obj_type = (
+            "holdings_snapshot" if self.f.resource["kind"] == "holdings" else "watchlist_evidence"
+        )
+        recipients = sorted(
+            [
+                {"keyId": self.f.kid(info["encName"]), "role": "agent_enc"},
+                {"keyId": self.f.kid("recovery_enc"), "role": "recovery_enc"},
+            ],
+            key=lambda r: r["keyId"],
+        )
+        pub_ctx = {
+            "contractVersion": CONTRACT_VERSION,
+            "profile": CONTENT_PROFILE,
+            **{k: ident[k] for k in BINDING_FIELDS},
+            "objectType": obj_type,
+            "purpose": "analysis",
+            "objectId": obj_id,
+            "revision": 1,
+            "expectedRevision": 0,
+            "ref": self.f.resource,
+            "sourceEpoch": 1,
+            "sourceRevision": 1,
+            "permissionId": "perm_buffered_tx_01",
+            "permissionEpoch": 1,
+            "ownerEnvelopeFingerprint": "3" * 64,
+            "recipients": recipients,
+            "registrySequence": self.f.registry.registry_sequence,
+            "checkpointDigest": self.f.registry.checkpoint_digest,
+            "keyEpoch": self.f.registry.key_epoch,
+            "issuedAt": self.fx.now,
+            "stableOperationId": pub_op,
+        }
+        pub_payload = {
+            "privateSchemaVersion": 1,
+            "profile": CONTENT_PROFILE,
+            "objectId": obj_id,
+            "objectType": obj_type,
+            "revision": 1,
+            "payload": {
+                "state": "ready",
+                "coverage": {"state": "complete", "issues": []},
+                "sourceAsOf": None,
+                "fetchedAt": "2026-12-03T10:00:00Z",
+                "freshness": "unknown",
+                "data": (
+                    {
+                        "kind": "holdings",
+                        "accounts": [],
+                        "excludedAssets": [],
+                        "snapshotId": obj_id,
+                    }
+                    if self.f.resource["kind"] == "holdings"
+                    else {"kind": "watchlist", "items": [{"symbol": "NVDA", "name": "NVIDIA"}]}
+                ),
+            },
+        }
+        pub_carrier = seal_persistent_content(
+            pub_payload,
+            {
+                self.f.kid(info["encName"]): self.f.certificates[info["encName"]]["publicJwk"],
+                self.f.kid("recovery_enc"): self.f.certificates["recovery_enc"]["publicJwk"],
+            },
+            context=pub_ctx,
+            signing_private_key=self.f.root,
+        )
+        pub_fp = signing_input_fingerprint(pub_carrier["proof"])
+
+        def seed_pub_and_orchestrated(unit):
+            unit.put(
+                document_path("hub_persistent_publications", owner, self.f.vault, pub_op),
+                {
+                    "context": pub_ctx,
+                    "carrierJson": canonical_json(pub_carrier).decode(),
+                    "fingerprint": pub_fp,
+                    "receipt": {
+                        "contractVersion": CONTRACT_VERSION,
+                        "profile": CONTENT_PROFILE,
+                        "publicationId": pub_op,
+                        "fingerprint": pub_fp,
+                        "context": pub_ctx,
+                    },
+                },
+            )
+            unit.put(
+                document_path(
+                    "hub_persistent_source_publications",
+                    owner,
+                    self.f.vault,
+                    info["connectionId"],
+                    hashlib.sha256(canonical_json(self.f.resource)).hexdigest(),
+                ),
+                {"publicationId": pub_op, "fingerprint": pub_fp},
+            )
+            unit.put(
+                document_path("hub_agent_orchestrated_tasks", owner, self.f.vault, task_id),
+                {
+                    "ownerSubject": owner,
+                    "vaultId": self.f.vault,
+                    "taskId": task_id,
+                    "taskVersion": 1,
+                    "executionEpoch": 1,
+                    "status": "active",
+                    "name": "Buffered Tx Trial Task",
+                    "instructions": "Summarize authorized watchlist symbols only.",
+                    "publicationId": "op_buffered_task_pub_0001",
+                    "resourceBindings": [{"ref": self.f.resource, "sourceEpoch": 1}],
+                },
+            )
+
+        self.store.transact(seed_pub_and_orchestrated)
+
+        rules_ctrl = self.f.sign(
+            {
+                "contractVersion": CONTRACT_VERSION,
+                "profile": "folioview.task-center.v1",
+                "ownerSubject": owner,
+                "vaultId": self.f.vault,
+                "taskId": task_id,
+                "artifactType": "task_center_control",
+                "action": "set_rules",
+                "rootKeyId": self.f.root_id,
+                "deviceSigningKeyId": self.f.kid("device_sig"),
+                "registrySequence": self.f.registry.registry_sequence,
+                "checkpointDigest": self.f.registry.checkpoint_digest,
+                "keyEpoch": self.f.registry.key_epoch,
+                "issuedAt": self.fx.now,
+                "stableOperationId": "sched_buf_rules_op_0001",
+                "expectedDefinitionVersion": 0,
+                "expectedAssignmentVersion": None,
+                "assignmentId": None,
+                "schedule": None,
+                "assignment": None,
+                "intent": None,
+                "taskVersion": 1,
+                "executionEpoch": 1,
+            },
+            "device_sig",
+        )
+        planned_def = plan_task_rules(
+            rules_ctrl,
+            registry=self.f.registry,
+            owner_subject=owner,
+            vault_id=self.f.vault,
+            task_id=task_id,
+            task_version=1,
+            execution_epoch=1,
+            current_definition=None,
+            now=self.fx.now,
+        )
+        aid = assignment_id(owner, self.f.vault, task_id, info["slotId"])
+        slot = self.provider_service.state(UID, self.f.vault, "gemini")["slot"]
+        assign_ctrl = self.f.sign(
+            {
+                "contractVersion": CONTRACT_VERSION,
+                "profile": "folioview.task-center.v1",
+                "ownerSubject": owner,
+                "vaultId": self.f.vault,
+                "taskId": task_id,
+                "artifactType": "task_center_control",
+                "action": "set_assignment",
+                "rootKeyId": self.f.root_id,
+                "deviceSigningKeyId": self.f.kid("device_sig"),
+                "registrySequence": self.f.registry.registry_sequence,
+                "checkpointDigest": self.f.registry.checkpoint_digest,
+                "keyEpoch": self.f.registry.key_epoch,
+                "issuedAt": self.fx.now,
+                "stableOperationId": "sched_buf_assign_op_0001",
+                "expectedDefinitionVersion": 1,
+                "expectedAssignmentVersion": 0,
+                "assignmentId": aid,
+                "schedule": None,
+                "assignment": {
+                    "slotId": info["slotId"],
+                    "provider": "gemini",
+                    "slotGeneration": slot["slotGeneration"],
+                    "credential": slot["currentCredential"],
+                    "agentId": info["agentId"],
+                    "authorityFingerprint": "a" * 64,
+                    "executionRoute": "platform_trial",
+                    "modelId": None,
+                },
+                "intent": None,
+                "taskVersion": 1,
+                "executionEpoch": 1,
+            },
+            "device_sig",
+        )
+        planned_assign = plan_assignment(
+            assign_ctrl,
+            registry=self.f.registry,
+            owner_subject=owner,
+            vault_id=self.f.vault,
+            task_id=task_id,
+            current_definition=planned_def,
+            current_assignment=None,
+            current_slot=slot,
+            current_identity=ident,
+            now=self.fx.now,
+        )
+        req_id = "op_sched_buf_trial_0001"
+        manual_ctrl = self.f.sign(
+            {
+                "contractVersion": CONTRACT_VERSION,
+                "profile": "folioview.task-center.v1",
+                "ownerSubject": owner,
+                "vaultId": self.f.vault,
+                "taskId": task_id,
+                "artifactType": "task_center_control",
+                "action": "manual_intent",
+                "rootKeyId": self.f.root_id,
+                "deviceSigningKeyId": self.f.kid("device_sig"),
+                "registrySequence": self.f.registry.registry_sequence,
+                "checkpointDigest": self.f.registry.checkpoint_digest,
+                "keyEpoch": self.f.registry.key_epoch,
+                "issuedAt": self.fx.now,
+                "stableOperationId": req_id,
+                "expectedDefinitionVersion": planned_def["definitionVersion"],
+                "expectedAssignmentVersion": None,
+                "assignmentId": None,
+                "schedule": None,
+                "assignment": None,
+                "intent": {
+                    "expiresAt": self.fx.now + 600,
+                    "assignments": [
+                        {
+                            "assignmentId": aid,
+                            "assignmentVersion": planned_assign["assignmentVersion"],
+                        }
+                    ],
+                },
+                "taskVersion": 1,
+                "executionEpoch": 1,
+            },
+            "device_sig",
+        )
+        receipt_m = {
+            "contractVersion": CONTRACT_VERSION,
+            "requestId": req_id,
+            "taskId": task_id,
+            "fingerprint": "d" * 64,
+            "acceptedAt": self.fx.now,
+            "expiresAt": self.fx.now + 600,
+            "dispatchSupported": True,
+            "continuation": "open_agent",
+            "nativeScheduleAttested": False,
+        }
+
+        def seed_center_and_intent(unit):
+            unit.put(
+                task_path(owner, self.f.vault, task_id),
+                {
+                    "definition": planned_def,
+                    "control": rules_ctrl,
+                    "assignmentIds": [aid],
+                    "legacyHead": None,
+                },
+            )
+            unit.put(
+                assignment_path(owner, self.f.vault, task_id, aid),
+                {"assignment": planned_assign, "control": assign_ctrl},
+            )
+            unit.put(
+                intent_path(owner, self.f.vault, task_id, req_id),
+                {
+                    "taskId": task_id,
+                    "requestId": req_id,
+                    "control": manual_ctrl,
+                    "fingerprint": "d" * 64,
+                    "createdAt": self.fx.now,
+                    "expiresAt": self.fx.now + 600,
+                    "assignments": [planned_assign],
+                    "bindings": {aid: center_reference(planned_def, planned_assign)},
+                    "progress": {
+                        aid: {
+                            "stage": "waiting",
+                            "claimedAt": None,
+                            "runId": None,
+                            "resultId": None,
+                        }
+                    },
+                    "cancelled": False,
+                    "receipt": receipt_m,
+                },
+            )
+            unit.put(queue_path(owner, self.f.vault, task_id), {"ids": [req_id]})
+
+        self.store.transact(seed_center_and_intent)
+
+        class BufferedTx:
+            def __init__(tx_self, inner):
+                tx_self._inner = inner
+                tx_self._pending = []
+
+            def get(tx_self, path):
+                return tx_self._inner.get(path)
+
+            def get_many(tx_self, paths, *, field_paths=None):
+                return tx_self._inner.get_many(paths, field_paths=field_paths)
+
+            def put(tx_self, path, value):
+                tx_self._pending.append((path, value))
+
+            def delete(tx_self, path):
+                tx_self._pending.append((path, None))
+
+            def flush(tx_self):
+                written = [p for p, _ in tx_self._pending]
+                self.assertEqual(len(written), len(set(written)), f"Duplicate writes: {written}")
+                for path, value in tx_self._pending:
+                    if value is None:
+                        tx_self._inner.delete(path)
+                    else:
+                        tx_self._inner.put(path, value)
+
+        class BufferedTxStore:
+            def __init__(store_self, inner):
+                store_self._inner = inner
+
+            def transact(store_self, callback):
+                def run(unit):
+                    tx = BufferedTx(unit)
+                    res = callback(tx)
+                    tx.flush()
+                    return res
+
+                return store_self._inner.transact(run)
+
+        def mock_vertex(host, method, path, headers, payload_bytes, timeout):
+            return 200, json.dumps(
+                {"candidates": [{"content": {"parts": [{"text": "## Watchlist Summary\n- OK"}]}}]}
+            ).encode("utf-8")
+
+        executor = ByokExecutor(
+            BufferedTxStore(self.store),
+            transport=mock_vertex,
+            clock=lambda: self.fx.now,
+            token_provider=lambda: "synthetic-vertex-token",
+            catalogue_factory=lambda: self.catalogue,
+        )
+        receipt = executor.execute_scheduled(
+            owner,
+            self.f.vault,
+            "gemini",
+            task_id,
+            req_id,
+            kind="manual",
+            execution_route="platform_trial",
+            locale="zh",
+            task_plaintext_override={
+                "name": "Buffered Tx Trial Task",
+                "goal": "Summarize authorized watchlist symbols only.",
+            },
+        )
+        self.assertEqual(receipt["executionRoute"], "platform_trial")
+        self.assertTrue(receipt["resultId"].startswith("presult_"))
+        prep_row = self.store.transact(
+            lambda u: u.get(
+                preparation_path(owner, self.f.vault, task_id, aid, req_id, kind="manual")
+            )
+        )
+        self.assertEqual(prep_row["stage"], "result_received")
+        self.assertEqual(prep_row["resultId"], receipt["resultId"])
+        intent_row = self.store.transact(
+            lambda u: u.get(intent_path(owner, self.f.vault, task_id, req_id))
+        )
+        self.assertEqual(intent_row["progress"][aid]["stage"], "result_received")
+        self.assertIsNotNone(intent_row["progress"][aid]["claimedAt"])
+        self.assertEqual(intent_row["progress"][aid]["runId"], receipt["runId"])
+        self.assertEqual(intent_row["progress"][aid]["resultId"], receipt["resultId"])
+        q = self.store.transact(lambda u: quota_status(u, owner, self.fx.now))
+        self.assertEqual(q["userUsed"], 1)
+        self.assertEqual(q["globalUsed"], 1)
