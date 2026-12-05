@@ -71,6 +71,14 @@ const routineTriggerResponse = (v: unknown) =>
   nullableStr(v.lastErrorCode, 128) &&
   nullableInt(v.lastErrorAt, 0) &&
   nullableInt(v.updatedAt, 0);
+const routineTriggerDeleteResponse = (v: unknown) =>
+  record(v) &&
+  fields(v, ["contractVersion", "provider", "configured", "autoWakeStatus", "deleted"]) &&
+  v.contractVersion === CONTRACT &&
+  v.provider === "claude" &&
+  v.configured === false &&
+  v.autoWakeStatus === null &&
+  v.deleted === true;
 const byokStatusResponse = (v: unknown, expectedProvider?: string) =>
   record(v) &&
   fields(v, [
@@ -94,7 +102,7 @@ const byokStatusResponse = (v: unknown, expectedProvider?: string) =>
   nullableStr(v.keyHint, 64) &&
   nullableStr(v.fingerprint, 64) &&
   nullableStr(v.encryptionScheme, 128) &&
-  nullableStr(v.keyVersion, 128) &&
+  (nullableInt(v.keyVersion, 0) || nullableStr(v.keyVersion, 128)) &&
   Array.isArray(v.availableModels) &&
   v.availableModels.length <= 64 &&
   v.availableModels.every(modelEntry) &&
@@ -335,7 +343,8 @@ export function taskCenterResponse(path: string, value: unknown, operation?: str
     );
   if (pathname.endsWith("/gemini/trial-quota")) return trialQuotaResponse(value);
   if (pathname.startsWith("/api/v3/provider-connections/")) {
-    if (pathname.endsWith("/claude/routine-trigger")) return routineTriggerResponse(value);
+    if (pathname.endsWith("/claude/routine-trigger"))
+      return routineTriggerResponse(value) || routineTriggerDeleteResponse(value);
     const parts = pathname.split("/");
     if (
       pathname.endsWith("/byok") ||
