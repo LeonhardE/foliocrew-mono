@@ -495,3 +495,26 @@ test("import context is required, valid UTC and does not expose CSV contents in 
     );
   }
 });
+
+test("reported cash omits phantom unknown currency entries when valid cash rows exist", async () => {
+  const preview = await parse(
+    csv([
+      row({
+        Symbol: "USDSTOCK",
+        "Market Price Currency": "USD",
+        "Market Value Currency": "USD",
+        "Book Value (Market)": "100",
+        "Book Value Currency (Market)": "USD",
+        "Market Unrealized Returns Currency": "USD",
+      }),
+      cash(),
+    ]),
+  );
+  assert.deepEqual(clean(preview.resourceContent.data.accounts[0].balances), [
+    { currency: "CAD", cashBalance: "50.25", buyingPower: null },
+  ]);
+  assert.equal(
+    preview.warnings.some((item) => item.code === "cash_balance_unknown"),
+    false,
+  );
+});

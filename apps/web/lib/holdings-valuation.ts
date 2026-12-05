@@ -406,7 +406,21 @@ export function brokerValuation(facts: HoldingsFacts, prices: PriceSet, currency
     fxSnapshotId: fx.snapshotId,
   } satisfies HoldingsValuation;
 }
-export function valueReportedCash(facts: HoldingsFacts, prices: PriceSet, currency: Currency) {
+export type ReportedCashSummary = {
+  subtotal: string | null;
+  complete: boolean;
+  reportedComplete: boolean;
+  reportedCount: number;
+  missingFxCount: number;
+  unknownCount: number;
+  stale: boolean;
+};
+
+export function reportedCashSummary(
+  facts: HoldingsFacts,
+  prices: PriceSet,
+  currency: Currency,
+): ReportedCashSummary {
   const balances = facts.data.accounts.flatMap((account) => account.balances);
   const fx = displayFx(
     prices.fx,
@@ -414,12 +428,22 @@ export function valueReportedCash(facts: HoldingsFacts, prices: PriceSet, curren
     currency,
   );
   const rates = new Map(fx.items.map((item) => [item.base, item]));
-  let stale = false;
+  let stale = false,
+    reportedCount = 0,
+    missingFxCount = 0,
+    unknownCount = 0;
   const amounts = balances.flatMap(({ currency: native, cashBalance }) => {
-    if (cashBalance === null) return [];
+    if (cashBalance === null) {
+      unknownCount += 1;
+      return [];
+    }
+    reportedCount += 1;
     if (native === currency || decimal(cashBalance, true).n === BigInt(0)) return [cashBalance];
     const item = rates.get(native);
-    if (!item?.rate) return [];
+    if (!item?.rate) {
+      missingFxCount += 1;
+      return [];
+    }
     stale ||= item.status === "stale";
     return cashBalance.startsWith("-")
       ? [`-${multiplyAmounts(cashBalance.slice(1), item.rate)}`]
@@ -427,9 +451,18 @@ export function valueReportedCash(facts: HoldingsFacts, prices: PriceSet, curren
   });
   return {
     subtotal: amounts.length ? sumAmounts(amounts) : null,
-    complete: amounts.length === balances.length,
+    complete: missingFxCount === 0 && unknownCount === 0,
+    reportedComplete: missingFxCount === 0,
+    reportedCount,
+    missingFxCount,
+    unknownCount,
     stale,
   };
+}
+
+export function valueReportedCash(facts: HoldingsFacts, prices: PriceSet, currency: Currency) {
+  const { subtotal, complete, stale } = reportedCashSummary(facts, prices, currency);
+  return { subtotal, complete, stale };
 }
 export function money(value: string | null, currency: Currency) {
   if (value === null) return "—";

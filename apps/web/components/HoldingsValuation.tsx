@@ -16,7 +16,7 @@ import {
   decimalLabel,
   weightLabel,
   sumAmounts,
-  valueReportedCash,
+  reportedCashSummary,
   portfolioProfitLoss,
   profitLossLabel,
   sortAccountPositions,
@@ -234,19 +234,21 @@ export default function HoldingsValuation({
     for (const a of view.facts?.data.accounts ?? [])
       for (const b of a.balances)
         values.set(b.currency, [...(values.get(b.currency) ?? []), b.cashBalance]);
-    return [...values].map(([currency, amounts]) => {
-      const known = amounts.filter((v): v is string => v !== null);
-      return {
-        currency,
-        amount: known.length ? sumAmounts(known) : null,
-        complete: known.length === amounts.length,
-      };
-    });
+    return [...values]
+      .map(([currency, amounts]) => {
+        const known = amounts.filter((v): v is string => v !== null);
+        return {
+          currency,
+          amount: known.length ? sumAmounts(known) : null,
+          complete: known.length === amounts.length,
+        };
+      })
+      .filter((entry) => entry.amount !== null);
   }, [view.facts]);
   const cashValuation = useMemo(
     () =>
       view.facts && view.prices && view.currency
-        ? valueReportedCash(view.facts, view.prices, view.currency)
+        ? reportedCashSummary(view.facts, view.prices, view.currency)
         : null,
     [view.facts, view.prices, view.currency],
   );
@@ -257,7 +259,7 @@ export default function HoldingsValuation({
   );
   const summaryAmount = summaryAmounts.length ? sumAmounts(summaryAmounts) : null;
   const hasCash = cash.length > 0;
-  const partialCashValuation = hasCash && cashValuation?.complete === false;
+  const partialCashValuation = Boolean(cashValuation && cashValuation.missingFxCount > 0);
   const incomplete = Boolean((valuation && !valuation.complete) || partialCashValuation);
   const times = [...quoteMap.values()].flatMap((q) => (q.sourceAsOf ? [q.sourceAsOf] : [])).sort();
   const fxDate = view.prices?.fx.items.find((i) => i.sourceDate)?.sourceDate;
