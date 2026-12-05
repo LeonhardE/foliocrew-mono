@@ -359,7 +359,7 @@ class HubOperatorInputTests(unittest.TestCase):
             "provider_connection_slots_enabled": True,
             "byok_dispatch_enabled": True,
             "gemini_trial_enabled": True,
-            "gemini_trial_user_monthly_limit": 3,
+            "gemini_trial_user_monthly_limit": 5,
             "gemini_trial_global_monthly_limit": 60,
             "gemini_trial_model": "gemini-4-hydrogen",
             "vertex_ai_location": "northamerica-northeast1",

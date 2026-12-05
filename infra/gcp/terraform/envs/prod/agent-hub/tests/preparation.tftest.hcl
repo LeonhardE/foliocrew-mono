@@ -604,7 +604,7 @@ run "byok_kms_and_gemini_trial_defaults_stay_closed_with_conservative_quotas" {
       output.creation_configuration.environment.HUB_BYOK_KMS_KEY_NAME == "projects/example-project-1234/locations/europe-west3/keyRings/folioview-agent-hub/cryptoKeys/byok-credential-key" &&
       output.creation_configuration.environment.HUB_BYOK_DISPATCH_ENABLED == "0" &&
       output.creation_configuration.environment.HUB_GEMINI_TRIAL_ENABLED == "0" &&
-      output.creation_configuration.environment.HUB_GEMINI_TRIAL_USER_MONTHLY_LIMIT == "3" &&
+      output.creation_configuration.environment.HUB_GEMINI_TRIAL_USER_MONTHLY_LIMIT == "5" &&
       output.creation_configuration.environment.HUB_GEMINI_TRIAL_GLOBAL_MONTHLY_LIMIT == "60" &&
       output.creation_configuration.environment.HUB_GEMINI_TRIAL_MODEL == "gemini-4-hydrogen" &&
       output.creation_configuration.environment.HUB_VERTEX_AI_PROJECT == var.deployment.project_id &&
@@ -616,7 +616,7 @@ run "byok_kms_and_gemini_trial_defaults_stay_closed_with_conservative_quotas" {
       length(google_cloud_scheduler_job.chatgpt_work) == 0 &&
       length(google_cloud_scheduler_job.task_retention) == 0
     )
-    error_message = "Dedicated 90-day BYOK KMS key must wire HUB_BYOK_KMS_KEY_NAME while keeping BYOK and Gemini trial disabled with 3/60 conservative quotas and zero extra capacity."
+    error_message = "Dedicated 90-day BYOK KMS key must wire HUB_BYOK_KMS_KEY_NAME while keeping BYOK and Gemini trial disabled with 5/60 conservative quotas and zero extra capacity."
   }
 }
 
@@ -628,7 +628,7 @@ run "byok_trial_opt_in_and_four_provider_clients_preserve_capacity" {
     provider_connection_slots_enabled  = true
     byok_dispatch_enabled              = true
     gemini_trial_enabled               = true
-    gemini_trial_user_monthly_limit    = 3
+    gemini_trial_user_monthly_limit    = 5
     gemini_trial_global_monthly_limit  = 60
     gemini_trial_model                 = "gemini-4-hydrogen"
     vertex_ai_location                 = "northamerica-northeast1"
@@ -644,7 +644,7 @@ run "byok_trial_opt_in_and_four_provider_clients_preserve_capacity" {
     condition = (
       output.creation_configuration.environment.HUB_BYOK_DISPATCH_ENABLED == "1" &&
       output.creation_configuration.environment.HUB_GEMINI_TRIAL_ENABLED == "1" &&
-      output.creation_configuration.environment.HUB_GEMINI_TRIAL_USER_MONTHLY_LIMIT == "3" &&
+      output.creation_configuration.environment.HUB_GEMINI_TRIAL_USER_MONTHLY_LIMIT == "5" &&
       output.creation_configuration.environment.HUB_GEMINI_TRIAL_GLOBAL_MONTHLY_LIMIT == "60" &&
       output.creation_configuration.environment.HUB_GEMINI_TRIAL_MODEL == "gemini-4-hydrogen" &&
       length(jsondecode(output.creation_configuration.environment.HUB_OAUTH_CLIENTS_JSON)) == 4 &&
