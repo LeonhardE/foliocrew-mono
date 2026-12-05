@@ -30,6 +30,7 @@ from app.gemini_trial_executor import (
     invoke_vertex_gemini,
     quota_status,
     reserve_trial_run,
+    user_monthly_limit,
     vertex_host,
 )
 from app.main import app
@@ -1660,3 +1661,12 @@ class ByokAndGeminiTrialExecutorTests(unittest.TestCase):
         q = self.store.transact(lambda u: quota_status(u, owner, self.fx.now))
         self.assertEqual(q["userUsed"], 1)
         self.assertEqual(q["globalUsed"], 1)
+
+    def test_default_gemini_trial_user_monthly_limit_is_5(self):
+        env_without_override = dict(os.environ)
+        env_without_override.pop("HUB_GEMINI_TRIAL_USER_MONTHLY_LIMIT", None)
+        with patch.dict(os.environ, env_without_override, clear=True):
+            self.assertEqual(user_monthly_limit(), 5)
+            q = self.store.transact(lambda u: quota_status(u, owner_key(UID), self.fx.now))
+            self.assertEqual(q["userLimit"], 5)
+            self.assertEqual(q["remainingRuns"], 5)
