@@ -1,4 +1,4 @@
-"""Conservative Vertex AI Gemini trial executor with atomic 3/user + 60/global monthly ledger."""
+"""Conservative Vertex AI Gemini trial executor with atomic 5/user + 60/global monthly ledger."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ def _int_env(name: str, default: int) -> int:
 
 
 def user_monthly_limit() -> int:
-    return _int_env("HUB_GEMINI_TRIAL_USER_MONTHLY_LIMIT", 3)
+    return _int_env("HUB_GEMINI_TRIAL_USER_MONTHLY_LIMIT", 5)
 
 
 def global_monthly_limit() -> int:
@@ -116,7 +116,7 @@ def owner_trial_quota(store, uid: str, now: int) -> dict:
 
 
 def reserve_trial_run(store, owner: str, now: int) -> dict:
-    """Atomically verify & increment both per-user (3) and global (60) trial counters."""
+    """Atomically verify & increment both per-user (5) and global (60) trial counters."""
     if not trial_enabled():
         raise ContractError("authorization_unavailable")
     month = month_key(now)
