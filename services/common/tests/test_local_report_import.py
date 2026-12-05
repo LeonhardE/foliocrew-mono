@@ -169,7 +169,8 @@ class LocalReportImportTests(unittest.TestCase):
 
         carrier = self.seal()
         tampered = copy.deepcopy(carrier)
-        tampered["jwe"]["ciphertext"] = "A" + tampered["jwe"]["ciphertext"][1:]
+        ct = tampered["jwe"]["ciphertext"]
+        tampered["jwe"]["ciphertext"] = ("B" if ct[0] == "A" else "A") + ct[1:]
         with self.assertRaises(ContractError):
             verify_local_report_import_carrier(
                 tampered,
