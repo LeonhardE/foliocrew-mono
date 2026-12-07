@@ -1813,7 +1813,7 @@
     "routes": {
       "mcp": "MCP 訂閱（無額外 API 費用）",
       "api_key": "個人 API Key（單獨計費）",
-      "platform_trial": "平台試用（本月剩餘 {remaining}/3 次）"
+      "platform_trial": "平台試用（本月剩餘 {remaining}/{limit} 次）"
     },
     "executionRoute": "執行通道",
     "executionRouteFor": "{provider} 執行通道",
