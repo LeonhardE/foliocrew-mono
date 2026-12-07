@@ -99,3 +99,10 @@ variable "deployment_config" {
     error_message = "Use null or canonical printable ASCII JSON of at most 4000 bytes, without dollar substitutions, with schemaVersion 1 and this target/project/region."
   }
 }
+
+variable "plan_trigger_disabled" {
+  description = "Pause automatic main-branch plan runs while the target remains disabled in pipeline.json."
+  type        = bool
+  default     = false
+  nullable    = false
+}

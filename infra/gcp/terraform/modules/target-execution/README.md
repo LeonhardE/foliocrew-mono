@@ -25,7 +25,9 @@ Only the administrative bootstrap owns this module's resource instances. Normal 
 
 ## Inputs and outputs
 
-Required inputs are `project_id`, `region`, `repository_id`, `target`, `plan_bucket`, `build_metadata_role`, and `lock_delete_role`. Pass the existing bootstrap custom roles; this module does not recreate or broaden them. Outputs expose the state bucket/prefix, execution emails, and plan/apply trigger names for registry verification and operations.
+Required inputs are `project_id`, `region`, `repository_id`, `target`, `plan_bucket`, `build_metadata_role`, and `lock_delete_role`. Pass the existing bootstrap custom roles; this module does not recreate or broaden them. Outputs expose the state bucket/prefix, execution emails, plan/apply trigger names, and `plan_trigger_disabled` state for registry verification and operations.
+
+Optional `plan_trigger_disabled` defaults to `false`. Setting it to `true` pauses the target's automatic `main`-branch `terraform-plan-*` Cloud Build trigger (for example, while a staged target stays `"enabled": false` in `pipeline.json`), preserving the trigger resource, manual apply gate, and `terraform_pipeline.py`'s fail-closed check.
 
 Optional `deployment_config` defaults to `null`. Null preserves the existing
 plan/apply substitution maps exactly, without deployment keys. A non-null value
