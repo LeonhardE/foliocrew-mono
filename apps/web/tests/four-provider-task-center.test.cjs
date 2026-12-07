@@ -1524,6 +1524,12 @@ test("PersistentOwner.taskCenterState verifies executionRoute and modelId and re
 
 test("Run Now dialog demands Agent connections on /tasks, waits while loading, then executes Gemini platform_trial and refreshes quota", async () => {
   const loadedState = makeProviderPersistentState();
+  loadedState.geminiTrial = {
+    ...loadedState.geminiTrial,
+    userLimit: 5,
+    userUsed: 1,
+    remainingRuns: 4,
+  };
   const byokCalls = [];
   const demandEvents = [];
   let quotaRefreshes = 0;
@@ -1607,6 +1613,10 @@ test("Run Now dialog demands Agent connections on /tasks, waits while loading, t
         (n) => n.type === "option" && n.props.value === "platform_trial",
       )[0];
       assert.ok(trialOpt, "Gemini Free Trial option must populate once connections load");
+      const trialLabel = Array.isArray(trialOpt.props.children)
+        ? trialOpt.props.children.join("")
+        : String(trialOpt.props.children);
+      assert.equal(trialLabel, "Platform Trial (4/5 left this month)");
 
       const submitBtns = all(
         tree,
@@ -2398,11 +2408,18 @@ test("TaskCenterPanel preserves Gemini platform_trial across lazy agent summary 
   // Also self-heal when an existing Gemini assignment carried a stale "mcp" route onto a platform_trial-only slot.
   const trialOnlyState = makeProviderPersistentState();
   trialOnlyState.providerStates.gemini.tracks.apiKey = false;
+  trialOnlyState.geminiTrial = {
+    ...trialOnlyState.geminiTrial,
+    userLimit: 5,
+    userUsed: 0,
+    remainingRuns: 5,
+  };
   const staleState = {
     ...centerState,
     assignments: makeAssignments("mcp"),
   };
   let staleStep2Route = null;
+  let staleStep2Label = "";
   renderTaskCenter("en", {
     bindings: [watchlistBinding],
     modelPatch: {
@@ -2429,8 +2446,18 @@ test("TaskCenterPanel preserves Gemini platform_trial across lazy agent summary 
         (n) => n.type === "select" && n.props["aria-label"] === "Execution route for Gemini",
       )[0];
       staleStep2Route = geminiSel?.props.value ?? null;
+      const trialOpt = all(
+        geminiSel,
+        (n) => n.type === "option" && n.props.value === "platform_trial",
+      )[0];
+      staleStep2Label = trialOpt
+        ? Array.isArray(trialOpt.props.children)
+          ? trialOpt.props.children.join("")
+          : String(trialOpt.props.children)
+        : "";
       return tree;
     },
   });
   assert.equal(staleStep2Route, "platform_trial");
+  assert.equal(staleStep2Label, "Platform Trial (5/5 left this month)");
 });

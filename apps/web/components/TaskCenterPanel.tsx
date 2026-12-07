@@ -1833,6 +1833,7 @@ export function TaskCenterView({
                                                 remaining: effectiveGeminiTrialRemaining(
                                                   persistent?.geminiTrial,
                                                 ),
+                                                limit: persistent?.geminiTrial?.userLimit ?? 5,
                                               })
                                             : t(`routes.${r}`)}
                                         </option>
@@ -2566,6 +2567,7 @@ export function TaskCenterView({
                                           remaining: effectiveGeminiTrialRemaining(
                                             persistent?.geminiTrial,
                                           ),
+                                          limit: persistent?.geminiTrial?.userLimit ?? 5,
                                         })
                                       : t(`routes.${opt}`)}
                                   </option>

@@ -1813,7 +1813,7 @@
     "routes": {
       "mcp": "MCP plan (no extra API spend)",
       "api_key": "Personal API Key (separate billing)",
-      "platform_trial": "Platform Trial ({remaining}/3 left this month)"
+      "platform_trial": "Platform Trial ({remaining}/{limit} left this month)"
     },
     "executionRoute": "Execution route",
     "executionRouteFor": "Execution route for {provider}",
