@@ -44,6 +44,26 @@ const PROVIDER_LABELS: Record<string, string> = {
   gemini: "Gemini",
 };
 const providerName = (provider: string) => PROVIDER_LABELS[provider] ?? "Muse";
+function stateBadgeTone(stateKey: string): "connected" | "warning" | "danger" | "neutral" {
+  switch (stateKey) {
+    case "connected":
+      return "connected";
+    case "notConnected":
+    case "expiring":
+    case "accountConnecting":
+    case "pairingNeeded":
+    case "passkeyRequired":
+      return "warning";
+    case "reauthorize":
+    case "accountRelinkNeeded":
+    case "accountLinkExpired":
+    case "reviewRequired":
+    case "statusUnavailable":
+      return "danger";
+    default:
+      return "neutral";
+  }
+}
 export function AgentConnectionDuration({
   seconds,
   pending,
@@ -347,7 +367,6 @@ export function PersistentAgentsPanel({
     model.workEvents,
     model.revision,
   );
-  const subscriptionHelp = help === "chatgpt" && work.state === "needs_subscription";
   const helpGroup = groups.find((group) => group.provider === help);
   const helpHasConnection = Boolean(helpGroup?.current || helpGroup?.accountStep);
   const helpIsPairing = helpGroup?.accountStep === "pairingNeeded";
@@ -363,9 +382,9 @@ export function PersistentAgentsPanel({
     help === "muse" && !helpIsPairing && !helpIsRelink && connectorOrigin === BRANDED_AGENT_ORIGIN
       ? PUBLIC_MUSE_CLIENT_ID
       : null;
-  const connectionPrompt = subscriptionHelp
-    ? t("workSubscriptionPrompt")
-    : help && helpIsPairing
+  const workSubscriptionPrompt = t("workSubscriptionPrompt");
+  const connectionPrompt =
+    help && helpIsPairing
       ? t("pairingPrompt")
       : connectorAddress && help
         ? help === "chatgpt"
@@ -757,14 +776,18 @@ export function PersistentAgentsPanel({
             confirmingLink = relink && currentAccount?.provider === group.provider,
             returningToProvider =
               relink && accountConfirmed && confirmedAccount?.provider === group.provider,
-            hasDirectTrack = Boolean(group.tracks.apiKey || group.tracks.platformTrial),
-            connected =
-              (view && status(view) === "connected" && !group.accountStep) ||
-              (!view && !group.accountStep && hasDirectTrack),
+            isGemini = group.provider === "gemini",
+            hasApiKey = Boolean(group.tracks.apiKey || group.apiKey.configured),
+            hasDirectTrack = hasApiKey,
+            connected = isGemini
+              ? hasApiKey && !group.accountStep && (!view || status(view) === "connected")
+              : (view && status(view) === "connected" && !group.accountStep) ||
+                (!view && !group.accountStep && hasDirectTrack),
             pending = connected || relink ? null : group.pending,
             expiry = credentialExpiry(view, relink),
             action =
               (view && status(view) === "connected" && !group.accountStep) ||
+              (isGemini && hasApiKey) ||
               confirmingLink ||
               returningToProvider
                 ? null
@@ -773,6 +796,8 @@ export function PersistentAgentsPanel({
                   : view?.connection.status === "active"
                     ? "reauthorizeButton"
                     : "connect",
+            rawStatus = view ? status(view) : hasDirectTrack ? "connected" : "notConnected",
+            providerStatus = isGemini && !hasApiKey ? "notConnected" : rawStatus,
             value = !model.unlocked
               ? "unlockStatus"
               : !ready
@@ -781,8 +806,8 @@ export function PersistentAgentsPanel({
                   : "loading"
                 : group.reviewRequired
                   ? "reviewRequired"
-                  : (group.accountStep ??
-                    (view ? status(view) : hasDirectTrack ? "connected" : "notConnected"));
+                  : (group.accountStep ?? providerStatus);
+          const badgeKey = checkingPasskey ? "loading" : needsPasskey ? "passkeyRequired" : value;
           const geminiTrial = group.provider === "gemini" ? (model.geminiTrial ?? null) : null;
           const effectiveTrialRemaining = geminiTrial
             ? geminiTrial.globalExhausted
@@ -813,47 +838,20 @@ export function PersistentAgentsPanel({
                 </div>
                 <span
                   className={styles.stateBadge}
+                  data-tone={stateBadgeTone(badgeKey)}
                   data-checking={checkingPasskey || checking || refreshing}
                 >
-                  {t(checkingPasskey ? "loading" : needsPasskey ? "passkeyRequired" : value)}
+                  {t(badgeKey)}
                 </span>
               </div>
-              {showProviderDetails &&
-                (group.tracks.mcp || group.tracks.apiKey || group.tracks.platformTrial) && (
-                  <div className={styles.trackMeta}>
-                    {group.tracks.mcp && <span className={styles.trackBadge}>{t("trackMcp")}</span>}
-                    {group.apiKey.configured && (
-                      <span className={styles.trackBadge}>
-                        {t("trackApiKey", { hint: group.apiKey.keyHint ?? "••••" })}
-                      </span>
-                    )}
-                    {group.tracks.platformTrial && (
-                      <span className={styles.trackBadge}>{t("trackPlatformTrial")}</span>
-                    )}
-                  </div>
-                )}
-              {expiry && (!group.accountStep || relink) && <p className={styles.note}>{expiry}</p>}
-              {group.provider === "chatgpt" && connected && view && (
-                <p className={styles.note} role="status">
-                  {t(`workStatus.${work.state}`)}{" "}
-                  {work.state === "needs_subscription" && (
-                    <button
-                      className={styles.textButton}
-                      onClick={() => {
-                        setHelp("chatgpt");
-                        setCopiedMessage(null);
-                      }}
-                    >
-                      {t("workSetup")}
-                    </button>
-                  )}
-                  {work.state === "error" && (
-                    <button className={styles.textButton} onClick={work.refresh}>
-                      {t("refresh")}
-                    </button>
-                  )}
-                </p>
+              {showProviderDetails && group.apiKey.configured && (
+                <div className={styles.trackMeta}>
+                  <span className={styles.trackBadge}>
+                    {t("trackApiKey", { hint: group.apiKey.keyHint ?? "••••" })}
+                  </span>
+                </div>
               )}
+              {expiry && (!group.accountStep || relink) && <p className={styles.note}>{expiry}</p>}
               {group.provider === "claude" &&
                 showProviderDetails &&
                 (group.autoWakeStatus === "quota_limited" ||
@@ -986,6 +984,72 @@ export function PersistentAgentsPanel({
                   )}
                 </div>
               )}
+              {group.provider === "chatgpt" &&
+                showProviderDetails &&
+                connected &&
+                view &&
+                group.tracks.mcp && (
+                  <details className={styles.providerDrawer}>
+                    <summary>{t("chatgptWorkSummary")}</summary>
+                    <div className={styles.drawerBody}>
+                      <p className={styles.note} role="status">
+                        {t(`workStatus.${work.state}`)}
+                      </p>
+                      {work.state === "needs_subscription" && (
+                        <p className={styles.note} id="chatgpt-work-instructions">
+                          {t("workSubscriptionHelp")}
+                        </p>
+                      )}
+                      {(work.state === "needs_subscription" || work.state === "ready") && (
+                        <>
+                          <label className={styles.drawerField}>
+                            {t("connectionMessage")}
+                            <textarea
+                              aria-describedby={
+                                work.state === "needs_subscription"
+                                  ? "chatgpt-work-instructions"
+                                  : undefined
+                              }
+                              className={styles.drawerPrompt}
+                              rows={6}
+                              value={workSubscriptionPrompt}
+                              readOnly
+                            />
+                          </label>
+                          <div className={styles.actions}>
+                            <button
+                              type="button"
+                              className={styles.secondary}
+                              onClick={() => void copyMessage(workSubscriptionPrompt)}
+                            >
+                              {t(
+                                copiedMessage === workSubscriptionPrompt
+                                  ? "copied"
+                                  : "copyConnectionMessage",
+                              )}
+                            </button>
+                            <a
+                              className={`${styles.secondary} ${styles.providerLink}`}
+                              href="https://chatgpt.com/"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={model.expectProviderReturn}
+                            >
+                              {t("openProvider", { provider: providerName("chatgpt") })}
+                            </a>
+                          </div>
+                        </>
+                      )}
+                      {work.state === "error" && (
+                        <div className={styles.actions}>
+                          <button type="button" className={styles.secondary} onClick={work.refresh}>
+                            {t("refresh")}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </details>
+                )}
               {group.provider === "claude" && showProviderDetails && (
                 <details className={styles.providerDrawer}>
                   <summary>{t("claudeRoutineSummary")}</summary>
@@ -1274,13 +1338,9 @@ export function PersistentAgentsPanel({
         id="connect-agent"
         open={Boolean(help)}
         identity={`${model.owner}:${help}`}
-        title={
-          subscriptionHelp
-            ? t("workSetup")
-            : t(helpIsRelink ? "relinkAccount" : "connect", {
-                provider: providerName(help ?? "muse"),
-              })
-        }
+        title={t(helpIsRelink ? "relinkAccount" : "connect", {
+          provider: providerName(help ?? "muse"),
+        })}
         closeLabel={t("close")}
         onClose={() => setHelp(null)}
       >
@@ -1290,15 +1350,13 @@ export function PersistentAgentsPanel({
               <a
                 className={`${styles.primary} ${styles.providerLink}`}
                 href={
-                  subscriptionHelp
-                    ? "https://chatgpt.com/"
-                    : help === "chatgpt"
-                      ? "https://chatgpt.com/plugins"
-                      : help === "claude"
-                        ? "https://claude.ai/"
-                        : help === "gemini"
-                          ? "https://gemini.google.com/"
-                          : "https://muse.ai/"
+                  help === "chatgpt"
+                    ? "https://chatgpt.com/plugins"
+                    : help === "claude"
+                      ? "https://claude.ai/"
+                      : help === "gemini"
+                        ? "https://gemini.google.com/"
+                        : "https://muse.ai/"
                 }
                 target="_blank"
                 rel="noopener noreferrer"
@@ -1309,27 +1367,25 @@ export function PersistentAgentsPanel({
             </div>
             <p id="connect-agent-instructions">
               {t(
-                subscriptionHelp
-                  ? "workSubscriptionHelp"
-                  : helpIsRelink
-                    ? "accountRelinkNeededHelp"
-                    : helpIsPairing
-                      ? "pairingNeededHelp"
-                      : help === "chatgpt"
-                        ? "chatgptConnectHelp"
-                        : help === "claude"
-                          ? "claudeConnectHelp"
-                          : help === "gemini"
-                            ? "geminiConnectHelp"
-                            : helpHasConnection
-                              ? "reconnectHelp"
-                              : "connectHelp",
+                helpIsRelink
+                  ? "accountRelinkNeededHelp"
+                  : helpIsPairing
+                    ? "pairingNeededHelp"
+                    : help === "chatgpt"
+                      ? "chatgptConnectHelp"
+                      : help === "claude"
+                        ? "claudeConnectHelp"
+                        : help === "gemini"
+                          ? "geminiConnectHelp"
+                          : helpHasConnection
+                            ? "reconnectHelp"
+                            : "connectHelp",
                 {
                   provider: providerName(help),
                 },
               )}
             </p>
-            {connectorAddress && !subscriptionHelp && !helpIsPairing && !helpIsRelink && (
+            {connectorAddress && !helpIsPairing && !helpIsRelink && (
               <div className={styles.connectorAddress}>
                 <span className={styles.note}>{t("serverAddress")}</span>
                 <div className={styles.actions}>
@@ -1359,10 +1415,7 @@ export function PersistentAgentsPanel({
               </div>
             )}
             {!helpIsRelink && (
-              <details
-                className={styles.connectionInstructions}
-                open={subscriptionHelp || helpIsPairing || undefined}
-              >
+              <details className={styles.connectionInstructions} open={helpIsPairing || undefined}>
                 <summary>{t("connectionMessage")}</summary>
                 <textarea
                   aria-label={t("connectionMessage")}

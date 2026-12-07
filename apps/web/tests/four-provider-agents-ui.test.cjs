@@ -92,7 +92,9 @@ function renderPanel(locale, state = {}) {
         React.createElement("span", { "data-provider": provider }, provider),
     },
     "./ReportDialog": { ReportDialog: () => null },
-    "./useWorkSubscription": { useWorkSubscription: () => ({ state: "ready", refresh() {} }) },
+    "./useWorkSubscription": {
+      useWorkSubscription: () => state.workSubscription ?? { state: "ready", refresh() {} },
+    },
     "./WorkspaceFeedback": { LoadingIndicator: () => null, InlineError: () => null },
     "./AgentsPanel.module.css": new Proxy({}, { get: (_t, k) => String(k) }),
   };
@@ -600,6 +602,256 @@ test("BYOK drawer, Gemini 3-point Free Tier notice, model badges, wallet-safe de
   assert.match(activeTrialHtml, /4 of 5 free trial runs left this month/);
   assert.doesNotMatch(activeTrialHtml, /Shared monthly free pool/);
   assert.doesNotMatch(activeTrialHtml, /shared free trial quota has been reached/);
+});
+
+test("status badges use semantic data-tone, redundant track pills are hidden, and Gemini trial-only stays notConnected", () => {
+  const now = Math.floor(Date.now() / 1000);
+  const activeView = (provider, status = "active", expiresAt = now + 7776000) => ({
+    connection: {
+      connectionId: `conn_${provider}`,
+      clientId: provider === "gemini" ? "direct_gemini" : `client_${provider}`,
+      provider,
+      status: "active",
+      accountState: "connected",
+      linkedAt: now - 1000,
+    },
+    identity: {},
+    credential: { status, expiresAt },
+    pending: false,
+    tasks: [],
+  });
+  const html = renderPanel("en", {
+    model: {
+      views: [
+        activeView("muse", "active", now + 7776000),
+        activeView("chatgpt", "expiring", now + 86400),
+        activeView("claude", "expired", now - 60),
+        activeView("gemini", "active", now + 7776000),
+      ],
+      providerStates: {
+        muse: makeV2ProviderState({
+          tracks: {
+            mcp: true,
+            apiKey: false,
+            platformTrial: false,
+            hasTokenSealedKeys: true,
+            hasServerSealedKeys: false,
+          },
+        }),
+        chatgpt: makeV2ProviderState({
+          tracks: {
+            mcp: true,
+            apiKey: false,
+            platformTrial: false,
+            hasTokenSealedKeys: true,
+            hasServerSealedKeys: false,
+          },
+        }),
+        claude: makeV2ProviderState(),
+        gemini: makeV2ProviderState({
+          preferredRoute: "platform_trial",
+          tracks: {
+            mcp: false,
+            apiKey: false,
+            platformTrial: true,
+            hasTokenSealedKeys: false,
+            hasServerSealedKeys: false,
+          },
+        }),
+      },
+      geminiTrial: {
+        enabled: true,
+        month: "2026-12",
+        model: "gemini-4-hydrogen",
+        userLimit: 5,
+        userUsed: 0,
+        globalLimit: 60,
+        globalUsed: 10,
+        remainingRuns: 5,
+        exhausted: false,
+        globalExhausted: false,
+      },
+    },
+  });
+  const cards = html.match(/<article[^>]*>[\s\S]*?<\/article>/g) ?? [];
+  assert.equal(cards.length, 4);
+  const [museCard, chatgptCard, claudeCard, geminiCard] = cards;
+
+  assert.match(museCard, /data-tone="connected"[^>]*>Connected<\/span>/);
+  assert.match(chatgptCard, /data-tone="warning"[^>]*>Expires soon<\/span>/);
+  assert.match(claudeCard, /data-tone="danger"[^>]*>Authorization needed<\/span>/);
+  assert.match(geminiCard, /data-tone="warning"[^>]*>Not connected<\/span>/);
+  assert.match(geminiCard, /5 of 5 free trial runs left this month/);
+  assert.match(geminiCard, /Revoke access/);
+  assert.doesNotMatch(geminiCard, /Connect Gemini/);
+
+  assert.doesNotMatch(html, /Connected account|Free platform trial/);
+
+  const zhHtml = renderPanel("zh", {
+    model: {
+      views: [activeView("gemini")],
+      providerStates: {
+        gemini: makeV2ProviderState({
+          preferredRoute: "platform_trial",
+          tracks: {
+            mcp: false,
+            apiKey: false,
+            platformTrial: true,
+            hasTokenSealedKeys: false,
+            hasServerSealedKeys: false,
+          },
+        }),
+      },
+      geminiTrial: {
+        enabled: true,
+        month: "2026-12",
+        model: "gemini-4-hydrogen",
+        userLimit: 5,
+        userUsed: 0,
+        globalLimit: 60,
+        globalUsed: 10,
+        remainingRuns: 5,
+        exhausted: false,
+        globalExhausted: false,
+      },
+    },
+  });
+  assert.doesNotMatch(zhHtml, /已连接账号|平台免费试用/);
+  const zhGemini = (zhHtml.match(/<article[^>]*>[\s\S]*?<\/article>/g) ?? [])[3];
+  assert.match(zhGemini, /data-tone="warning"[^>]*>未连接<\/span>/);
+
+  const geminiKeyHtml = renderPanel("en", {
+    model: {
+      views: [activeView("gemini")],
+      providerStates: {
+        gemini: makeV2ProviderState({
+          tracks: {
+            mcp: false,
+            apiKey: true,
+            platformTrial: false,
+            hasTokenSealedKeys: false,
+            hasServerSealedKeys: false,
+          },
+          apiKey: {
+            configured: true,
+            keyHint: "••••gem1",
+            fingerprint: "c".repeat(64),
+            encryptionScheme: "kms_aes_gcm_v1",
+            availableModels: [],
+            defaultModelId: "gemini-4-hydrogen",
+            paidTierConfirmed: true,
+            modelsUpdatedAt: 1800000000,
+            updatedAt: 1800000000,
+          },
+        }),
+      },
+    },
+  });
+  const geminiKeyCard = (geminiKeyHtml.match(/<article[^>]*>[\s\S]*?<\/article>/g) ?? [])[3];
+  assert.match(geminiKeyCard, /data-tone="connected"[^>]*>Connected<\/span>/);
+  assert.match(geminiKeyCard, /Personal API key \(••••gem1\)/);
+
+  const lockedHtml = renderPanel("en", { unlocked: false });
+  assert.match(lockedHtml, /data-tone="neutral"[^>]*>Unlock to view<\/span>/);
+});
+
+test("ChatGPT background auto-run uses an inline collapsible drawer matching Claude without opening a modal", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const writes = [];
+  let refreshes = 0;
+  const chatgptModel = {
+    views: [
+      {
+        connection: {
+          connectionId: "conn_chatgpt",
+          clientId: "client_chatgpt",
+          provider: "chatgpt",
+          status: "active",
+          accountState: "connected",
+          linkedAt: now - 1000,
+        },
+        identity: {},
+        credential: { status: "active", expiresAt: now + 7776000 },
+        pending: false,
+        tasks: [],
+      },
+    ],
+    providerStates: {
+      chatgpt: makeV2ProviderState({
+        tracks: {
+          mcp: true,
+          apiKey: false,
+          platformTrial: false,
+          hasTokenSealedKeys: true,
+          hasServerSealedKeys: false,
+        },
+      }),
+    },
+  };
+
+  const enMessages = require("../messages/en.json").agentAccess;
+  await renderPanel("en", {
+    model: chatgptModel,
+    workSubscription: { state: "needs_subscription", refresh() {} },
+    navigator: {
+      clipboard: {
+        async writeText(value) {
+          writes.push(value);
+        },
+      },
+    },
+    async interact(view) {
+      const tree = view();
+      const cards = all(tree, (n) => n.type === "article");
+      const chatgptCard = cards[1];
+      const summaries = all(chatgptCard, (n) => n.type === "summary");
+      assert.ok(summaries.some((s) => s.props.children === enMessages.chatgptWorkSummary));
+      assert.equal(
+        all(
+          chatgptCard,
+          (n) => n.type === "button" && n.props.children === "Set up background reports",
+        ).length,
+        0,
+      );
+      const [promptArea] = all(chatgptCard, (n) => n.type === "textarea");
+      assert.ok(promptArea);
+      assert.equal(promptArea.props.readOnly, true);
+      assert.equal(promptArea.props.value, enMessages.workSubscriptionPrompt);
+      const openLink = all(
+        chatgptCard,
+        (n) => n.type === "a" && n.props.href === "https://chatgpt.com/",
+      )[0];
+      assert.ok(openLink);
+      assert.equal(openLink.props.children, "Open ChatGPT");
+      const copyBtn = all(
+        chatgptCard,
+        (n) => n.type === "button" && n.props.children === enMessages.copyConnectionMessage,
+      )[0];
+      assert.ok(copyBtn);
+      await copyBtn.props.onClick();
+      assert.deepEqual(writes, [enMessages.workSubscriptionPrompt]);
+    },
+  });
+
+  await renderPanel("en", {
+    model: chatgptModel,
+    workSubscription: {
+      state: "error",
+      refresh() {
+        refreshes++;
+      },
+    },
+    interact(view) {
+      const chatgptCard = all(view(), (n) => n.type === "article")[1];
+      const refreshBtn = all(
+        chatgptCard,
+        (n) => n.type === "button" && n.props.children === enMessages.refresh,
+      )[0];
+      assert.ok(refreshBtn);
+      refreshBtn.props.onClick();
+      assert.equal(refreshes, 1);
+    },
+  });
 });
 
 test("direct BYOK onboarding sends direct-enroll without serverSealedAgentKeys or OAuth redirect", async () => {

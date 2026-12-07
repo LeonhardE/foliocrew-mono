@@ -291,17 +291,33 @@
   align-items: center;
   gap: 7px;
   font-size: 12px;
+  font-weight: 500;
   color: var(--muted);
   border: 1px solid var(--border);
-  padding: 5px 9px;
+  padding: 5px 10px;
   border-radius: 99px;
+}
+.stateBadge[data-tone="connected"] {
+  color: var(--positive);
+  border-color: color-mix(in srgb, var(--positive) 42%, var(--border));
+  background: color-mix(in srgb, var(--positive) 12%, transparent);
+}
+.stateBadge[data-tone="warning"] {
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 42%, var(--border));
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+}
+.stateBadge[data-tone="danger"] {
+  color: var(--negative);
+  border-color: color-mix(in srgb, var(--negative) 42%, var(--border));
+  background: color-mix(in srgb, var(--negative) 12%, transparent);
 }
 .stateBadge[data-checking="true"]::before {
   content: "";
   width: 11px;
   height: 11px;
   border: 2px solid var(--border);
-  border-top-color: var(--accent);
+  border-top-color: currentColor;
   border-radius: 50%;
 }
 .taskLinks {
@@ -385,6 +401,14 @@
   flex-direction: column;
   gap: 10px;
   margin-top: 10px;
+}
+.drawerBody > p {
+  margin: 0;
+}
+.drawerPrompt {
+  width: 100%;
+  line-height: 1.6;
+  resize: vertical;
 }
 .drawerField {
   display: flex;

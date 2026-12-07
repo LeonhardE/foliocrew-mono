@@ -9,6 +9,7 @@
   --text: #e8ebf2;
   --accent: #5b8ff9;
   --positive: #26c6a2;
+  --warning: #e8b34a;
   --negative: #f47582;
 }
 * {
@@ -1120,6 +1121,7 @@ html[data-theme="light"] {
   --text: #1c293e;
   --accent: #3269d8;
   --positive: #087f68;
+  --warning: #9c6100;
   --negative: #c53a50;
 }
 html[data-theme="light"] .index-strip {
