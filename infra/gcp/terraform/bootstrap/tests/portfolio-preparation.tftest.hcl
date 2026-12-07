@@ -305,6 +305,7 @@ run "portfolio_execution_stage_has_no_missing_service_or_runtime_dependencies" {
       contains(keys(module.target_execution), "portfolio") &&
       module.target_execution["portfolio"].state_bucket == "demo-folio-alpha-tfstate-portfolio" &&
       module.target_execution["portfolio"].state_prefix == "prod/portfolio" &&
+      module.target_execution["portfolio"].plan_trigger_disabled &&
       length(module.portfolio_build_identity) == 1 &&
       length(module.portfolio_image_release) == 1 &&
       module.portfolio_image_release[0].name == "build-portfolio-api" &&

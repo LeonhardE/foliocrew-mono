@@ -68,6 +68,9 @@ module "target_execution" {
   plan_bucket         = google_storage_bucket.plans.name
   build_metadata_role = google_project_iam_custom_role.build_metadata.name
   lock_delete_role    = google_project_iam_custom_role.state_lock_delete.name
+  # Pause automatic main-branch plan runs while a staged target remains disabled
+  # in pipeline.json so commits do not trigger fail-closed red builds on main.
+  plan_trigger_disabled = !each.value.enabled
   # Inactive Hub preparation retains its existing admin-only staged behavior;
   # it cannot enter ordinary target execution without an explicit migration.
   deployment_config = each.value.deployment_source == "trigger-v1" ? try(
@@ -79,10 +82,11 @@ output "target_execution" {
   description = "Activated non-repo execution boundaries; empty until each target's separate provisioning change."
   value = {
     for name, execution in module.target_execution : name => {
-      state_bucket     = execution.state_bucket
-      state_prefix     = execution.state_prefix
-      service_accounts = execution.service_accounts
-      triggers         = execution.triggers
+      state_bucket          = execution.state_bucket
+      state_prefix          = execution.state_prefix
+      service_accounts      = execution.service_accounts
+      triggers              = execution.triggers
+      plan_trigger_disabled = execution.plan_trigger_disabled
     }
   }
 }

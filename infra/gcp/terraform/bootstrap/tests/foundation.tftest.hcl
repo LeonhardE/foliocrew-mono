@@ -355,6 +355,7 @@ run "catalog_requires_separate_target_activation_and_scoped_repo_artifacts" {
     condition = (
       toset(keys(module.target_execution)) == toset(["market", "user", "config", "web"]) &&
       toset(keys(output.target_execution)) == toset(["market", "user", "config", "web"]) &&
+      alltrue([for execution in output.target_execution : !execution.plan_trigger_disabled]) &&
       local.execution_registry.targets.repo.enabled &&
       local.execution_registry.targets.market.enabled &&
       local.execution_registry.targets.user.enabled &&

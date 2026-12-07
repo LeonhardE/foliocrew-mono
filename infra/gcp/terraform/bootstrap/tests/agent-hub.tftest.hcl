@@ -383,6 +383,7 @@ run "agent_hub_execution_precedes_business_resources" {
       local.execution_registry.targets["agent-hub"].deployment_source == "inactive-v1" &&
       !contains(keys(var.deployment_configs), "agent-hub") &&
       module.target_execution["agent-hub"].state_prefix == "prod/agent-hub" &&
+      module.target_execution["agent-hub"].plan_trigger_disabled &&
       length(module.agent_hub_build_identity) == 1 &&
       length(google_project_service.agent_hub_kms) == 1 &&
       google_project_service.agent_hub_kms[0].service == "cloudkms.googleapis.com" &&
