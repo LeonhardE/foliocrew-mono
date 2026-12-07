@@ -148,6 +148,7 @@ resource "google_cloudbuild_trigger" "plan" {
   location        = var.region
   name            = "terraform-plan-${var.target}"
   description     = "Plan only ${var.target} infrastructure from trusted main; never apply or administer execution resources."
+  disabled        = var.plan_trigger_disabled
   service_account = google_service_account.execution["plan"].id
   filename        = "infra/gcp/cloudbuild.terraform-plan.yaml"
   included_files = concat([

@@ -121,6 +121,8 @@ run "main_only_plan_filters_target_root_and_common_execution_tooling" {
     condition = (
       var.deployment_config == null &&
       google_cloudbuild_trigger.plan.name == "terraform-plan-example" &&
+      !google_cloudbuild_trigger.plan.disabled &&
+      !output.plan_trigger_disabled &&
       google_cloudbuild_trigger.plan.service_account == google_service_account.execution["plan"].id &&
       google_cloudbuild_trigger.plan.repository_event_config[0].repository == var.repository_id &&
       google_cloudbuild_trigger.plan.repository_event_config[0].push[0].branch == "^main$" &&
@@ -159,6 +161,22 @@ run "apply_requires_manual_request_explicit_approval_and_plan_id" {
       google_cloudbuild_trigger.apply.substitutions == tomap({ _TARGET = "example", _PLAN_BUILD_ID = "" })
     )
     error_message = "Apply must be a separate manually requested and approved execution, requiring its producing plan's build ID."
+  }
+}
+
+run "plan_trigger_can_pause_while_target_is_disabled" {
+  command = plan
+  variables {
+    plan_trigger_disabled = true
+  }
+
+  assert {
+    condition = (
+      google_cloudbuild_trigger.plan.disabled &&
+      output.plan_trigger_disabled &&
+      coalesce(google_cloudbuild_trigger.apply.disabled, false) == false
+    )
+    error_message = "Optional plan_trigger_disabled must pause automatic main-branch plan runs without disabling the manual apply trigger."
   }
 }
 

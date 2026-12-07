@@ -20,3 +20,8 @@ output "triggers" {
     apply = google_cloudbuild_trigger.apply.id
   }
 }
+
+output "plan_trigger_disabled" {
+  description = "Whether the automatic main-branch plan trigger is paused."
+  value       = google_cloudbuild_trigger.plan.disabled
+}
