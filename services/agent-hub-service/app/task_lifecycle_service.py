@@ -14,8 +14,8 @@ from .tasks import _index, _response
 
 
 class TaskLifecycleService(TaskCenterResultService):
-    def command(self, uid, vault, task, signed, operation):
-        receipt = super().command(uid, vault, task, signed, operation)
+    def command(self, uid, vault, task, signed, operation, *, user_scope=None):
+        receipt = super().command(uid, vault, task, signed, operation, user_scope=user_scope)
         if (receipt.get("definition") or {}).get("status") == "purged":
             self.store.transact(
                 lambda unit: maintain_task(unit, owner_key(uid), vault, task, self.now())

@@ -21,10 +21,10 @@ from app.account_legacy_paths import recover_paths
 from app.api import require_owner
 from app.catalogue import CatalogueService
 from app.main import app
+from app.manual_intents import ManualOwnerService
 from app.persistent_agents import stored_identity
 from app.provider_connections import ProviderConnectionService, sealed_keys_path
 from app.store import document_path
-from app.task_center_results import TaskCenterResultService
 from app.task_detail import read_task_detail
 from app.task_retention_worker import process_due
 from app.tasks import TaskService
@@ -90,7 +90,7 @@ class BatchActivationAndReadinessTests(unittest.TestCase):
         self.catalogue.revision = 1
         self.p = publications.PublicationTests()
         self.p.fx, self.p.f, self.p.serial = self.fx, self.f, 0
-        self.owner = TaskCenterResultService(self.store, self.catalogue, clock=lambda: self.fx.now)
+        self.owner = ManualOwnerService(self.store, self.catalogue, clock=lambda: self.fx.now)
         self.providers_svc = ProviderConnectionService(
             self.store,
             audience="https://synthetic-hub.example",
