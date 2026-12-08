@@ -50,6 +50,10 @@ function mount(patch = {}, loader = async () => reply(response())) {
       calls.push(args);
       return true;
     },
+    stageCashEdit: (...args) => {
+      calls.push(args);
+      return true;
+    },
     ...patch,
   };
   const props = {
@@ -93,6 +97,59 @@ function mount(patch = {}, loader = async () => reply(response())) {
     closed: () => closed,
     close: h.close,
     render: () => h.render(() => view.default(props)),
+  };
+}
+function mountCash(patch = {}) {
+  const h = hooks(),
+    calls = [];
+  let closed = 0;
+  const model = {
+    authenticated: true,
+    owner: "owner_A",
+    vaultGeneration: 1,
+    selectedSourceId: "source_A",
+    phase: "unlocked",
+    content: null,
+    busy: null,
+    hasPending: false,
+    error: "",
+    stageCashEdit: (...args) => {
+      calls.push(args);
+      return true;
+    },
+    ...patch,
+  };
+  const props = {
+    model,
+    editing: {
+      accountId: null,
+      snapshotId: model.content?.data.snapshotId ?? null,
+      scope: "editor_scope_A",
+    },
+    onClose: () => closed++,
+  };
+  const t = (key) => key;
+  t.has = () => true;
+  const view = compile(
+    "../components/HoldingsEditor.tsx",
+    {
+      react: h.react,
+      "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
+      "next-intl": { useTranslations: () => t },
+      "@/lib/holdings-facts": facts,
+      "@/lib/instrument-search": searchContract,
+      "@/lib/currency-preferences": currency,
+      "./ResourcesPanel.module.css": { default: {} },
+    },
+    { process: { env: {} } },
+  );
+  return {
+    model,
+    props,
+    calls,
+    closed: () => closed,
+    close: h.close,
+    render: () => h.render(() => view.CashEditor(props)),
   };
 }
 function field(tree, name) {
@@ -254,4 +311,88 @@ test("search response rejects extra/private fields, duplicate identities, bad cu
       .items[0].market,
     "XNYS",
   );
+});
+
+test("CashEditor stages new, updated, negative, and cleared cash balances across accounts", () => {
+  // Empty portfolio: adds cash to manual_account and closes.
+  const emptyApp = mountCash();
+  let tree = emptyApp.render();
+  all(tree, (n) => n.type === "input")[0].props.onChange({ target: { value: "500.50" } });
+  all(emptyApp.render(), (n) => n.type === "form")[0].props.onSubmit({ preventDefault() {} });
+  assert.equal(emptyApp.calls.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(emptyApp.calls[0][0])), {
+    accountId: "manual_account",
+    balances: [{ currency: "USD", cashBalance: "500.5" }],
+  });
+  assert.equal(emptyApp.calls[0][1], null);
+  assert.equal(emptyApp.calls[0][2].accountId, "manual_account");
+  assert.equal(emptyApp.calls[0][3], "editor_scope_A");
+  assert.equal(emptyApp.closed(), 1);
+  emptyApp.close();
+
+  // Existing multi-account portfolio: preserves existing currency, excludes used currencies from dropdown,
+  // allows adding negative margin debit, switching accounts, and clearing cash.
+  const content = facts.editCash({
+    content: null,
+    base: null,
+    snapshotId: "snapshot_C1",
+    at: "2026-11-14T06:00:00Z",
+    newAccount: { accountId: "acc_1", displayName: "TFSA" },
+    edit: { accountId: "acc_1", balances: [{ currency: "CAD", cashBalance: "404.83" }] },
+  });
+  content.data.accounts.push({
+    accountId: "acc_2",
+    displayName: "Margin",
+    balances: [{ currency: "USD", cashBalance: "-120.5", buyingPower: null }],
+    positions: [],
+  });
+  const app = mountCash({ content });
+  tree = app.render();
+  const selects = all(tree, (n) => n.type === "select");
+  assert.equal(selects.length, 2);
+  assert.equal(selects[0].props.value, "acc_1");
+  assert.equal(selects[1].props.value, "CAD");
+
+  // Add second currency row: CAD is excluded from the new row's options.
+  button(tree, "addCashCurrency").props.onClick();
+  tree = app.render();
+  const rowSelects = all(tree, (n) => n.type === "select").slice(1);
+  assert.equal(rowSelects.length, 2);
+  const secondOptions = all(rowSelects[1], (n) => n.type === "option").map((o) => o.props.value);
+  assert.ok(!secondOptions.includes("CAD"));
+  const inputs = all(tree, (n) => n.type === "input");
+  inputs[1].props.onChange({ target: { value: "-25.75" } });
+  all(app.render(), (n) => n.type === "form")[0].props.onSubmit({ preventDefault() {} });
+  assert.equal(app.calls.length, 1);
+  assert.equal(app.calls[0][0].accountId, "acc_1");
+  assert.deepEqual(JSON.parse(JSON.stringify(app.calls[0][0].balances)), [
+    { currency: "CAD", cashBalance: "404.83" },
+    { currency: "USD", cashBalance: "-25.75" },
+  ]);
+
+  // Switch account resets rows to acc_2's USD -120.5, then remove it and submit empty balances.
+  all(app.render(), (n) => n.type === "select")[0].props.onChange({ target: { value: "acc_2" } });
+  tree = app.render();
+  assert.equal(all(tree, (n) => n.type === "input")[0].props.value, "-120.5");
+  button(tree, "removeCash").props.onClick();
+  tree = app.render();
+  assert.equal(all(tree, (n) => n.type === "input").length, 0);
+  all(tree, (n) => n.type === "form")[0].props.onSubmit({ preventDefault() {} });
+  assert.equal(app.calls.length, 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.calls[1][0])), {
+    accountId: "acc_2",
+    balances: [],
+  });
+
+  // Invalid input blocks staging and locked phase renders null.
+  button(app.render(), "addCashCurrency").props.onClick();
+  all(app.render(), (n) => n.type === "input")[0].props.onChange({
+    target: { value: "not-a-num" },
+  });
+  all(app.render(), (n) => n.type === "form")[0].props.onSubmit({ preventDefault() {} });
+  assert.equal(app.calls.length, 2);
+  assert.ok(JSON.stringify(app.render()).includes("errors.invalid_cash_number"));
+  app.model.phase = "locked";
+  assert.equal(app.render(), null);
+  app.close();
 });

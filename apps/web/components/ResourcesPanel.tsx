@@ -4,8 +4,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { LoadingIndicator, InlineError } from "./WorkspaceFeedback";
 import { useHoldingsWorkspace, type HoldingsWorkspace } from "@/components/useHoldingsWorkspace";
-import { asFacts, factsContent, type SavedHoldings } from "@/lib/holdings-facts";
-import HoldingsEditor from "./HoldingsEditor";
+import { asFacts, factsContent, formatFixedAmount, type SavedHoldings } from "@/lib/holdings-facts";
+import HoldingsEditor, { CashEditor } from "./HoldingsEditor";
 import HoldingsValuation from "./HoldingsValuation";
 import styles from "./ResourcesPanel.module.css";
 import ResourceLibrary, { type UserListSync } from "./ResourceLibrary";
@@ -53,7 +53,9 @@ function Holdings({
               <span key={balance.currency}>
                 {t("reportedCash", { currency: balance.currency })}:{" "}
                 <strong>
-                  {balance.cashBalance === null ? t("unknown") : amount(balance.cashBalance)}
+                  {balance.cashBalance === null
+                    ? t("unknown")
+                    : formatFixedAmount(balance.cashBalance, balance.currency === "JPY" ? 0 : 2)}
                 </strong>
               </span>
             ))}
@@ -90,12 +92,14 @@ function Holdings({
                       <td className={styles.number}>{amount(position.quantity)}</td>
                       <td>{position.instrument.currency}</td>
                       <td className={styles.number}>
-                        {position.unitCost ? amount(position.unitCost.amount) : t("unknown")}
+                        {position.unitCost
+                          ? formatFixedAmount(position.unitCost.amount, 2)
+                          : t("unknown")}
                       </td>
                       {showReported && (
                         <td className={styles.number}>
                           {position.reportedValues?.marketValue
-                            ? `${position.reportedValues.marketValue.currency} ${amount(position.reportedValues.marketValue.amount)}`
+                            ? `${position.reportedValues.marketValue.currency} ${formatFixedAmount(position.reportedValues.marketValue.amount, position.reportedValues.marketValue.currency === "JPY" ? 0 : 2)}`
                             : t("unknown")}
                         </td>
                       )}
@@ -319,12 +323,22 @@ function Workspace({
     [dragging, setDragging] = useState(false),
     [dropError, setDropError] = useState(""),
     [importName, setImportName] = useState("");
-  const [editing, setEditing] = useState<{
-    accountId: string | null;
-    assetId: string | null;
-    snapshotId: string | null;
-    scope: string;
-  } | null>(null);
+  const [editing, setEditing] = useState<
+    | {
+        kind: "position";
+        accountId: string | null;
+        assetId: string | null;
+        snapshotId: string | null;
+        scope: string;
+      }
+    | {
+        kind: "cash";
+        accountId: string | null;
+        snapshotId: string | null;
+        scope: string;
+      }
+    | null
+  >(null);
   const busy = Boolean(model.busy);
   const hiddenHistory =
     model.sourceMetadata?.state === "deleted" || model.sourceMutation?.action === "delete";
@@ -457,6 +471,7 @@ function Workspace({
                 disabled={!canImport}
                 onClick={() =>
                   setEditing({
+                    kind: "position",
                     accountId: null,
                     assetId: null,
                     snapshotId: model.content?.data.snapshotId ?? null,
@@ -466,10 +481,28 @@ function Workspace({
               >
                 {t("editing.addPosition")}
               </button>
+              <button
+                type="button"
+                className={styles.secondary}
+                disabled={!canImport}
+                onClick={() =>
+                  setEditing({
+                    kind: "cash",
+                    accountId: null,
+                    snapshotId: model.content?.data.snapshotId ?? null,
+                    scope: model.editScope,
+                  })
+                }
+              >
+                {t("editing.updateCash")}
+              </button>
             </div>
           )}
-          {editing && (
+          {editing?.kind === "position" && (
             <HoldingsEditor model={model} editing={editing} onClose={() => setEditing(null)} />
+          )}
+          {editing?.kind === "cash" && (
+            <CashEditor model={model} editing={editing} onClose={() => setEditing(null)} />
           )}
           {importVisible && (
             <div className={styles.importFlow}>
@@ -665,17 +698,33 @@ function Workspace({
                   <ul>
                     {preview.changes!.slice(0, 20).map((change, index) => (
                       <li key={index}>
-                        <strong>{change.symbol}</strong>
+                        <strong>
+                          {change.entryKind === "cash"
+                            ? t("editing.cashEntry", { currency: change.symbol })
+                            : change.symbol}
+                        </strong>
                         <span>{change.account}</span>
                         <span>{t(`editing.${change.kind}`)}</span>
                         <span>
-                          {change.before
-                            ? `${change.before.quantity} × ${change.before.unitCost ?? "—"} ${change.before.currency}`
-                            : "—"}{" "}
-                          →{" "}
-                          {change.after
-                            ? `${change.after.quantity} × ${change.after.unitCost ?? "—"} ${change.after.currency}`
-                            : "—"}
+                          {change.entryKind === "cash"
+                            ? `${
+                                change.before
+                                  ? `${formatFixedAmount(change.before.cashBalance, change.before.currency === "JPY" ? 0 : 2)} ${change.before.currency}`
+                                  : "—"
+                              } → ${
+                                change.after
+                                  ? `${formatFixedAmount(change.after.cashBalance, change.after.currency === "JPY" ? 0 : 2)} ${change.after.currency}`
+                                  : "—"
+                              }`
+                            : `${
+                                change.before
+                                  ? `${amount(change.before.quantity)} × ${change.before.unitCost !== null ? formatFixedAmount(change.before.unitCost, 2) : "—"} ${change.before.currency}`
+                                  : "—"
+                              } → ${
+                                change.after
+                                  ? `${amount(change.after.quantity)} × ${change.after.unitCost !== null ? formatFixedAmount(change.after.unitCost, 2) : "—"} ${change.after.currency}`
+                                  : "—"
+                              }`}
                         </span>
                       </li>
                     ))}
@@ -744,7 +793,7 @@ function Workspace({
                   {Object.entries(preview.stats.totals).map(([currency, value]) => (
                     <div key={currency}>
                       <small>{t("reportedValue", { currency })}</small>
-                      <strong>{amount(value)}</strong>
+                      <strong>{formatFixedAmount(value, currency === "JPY" ? 0 : 2)}</strong>
                     </div>
                   ))}
                 </div>
@@ -832,8 +881,20 @@ function Workspace({
                     canImport && !preview
                       ? (accountId, assetId) =>
                           setEditing({
+                            kind: "position",
                             accountId,
                             assetId,
+                            snapshotId: model.content!.data.snapshotId,
+                            scope: model.editScope,
+                          })
+                      : undefined
+                  }
+                  onEditCash={
+                    canImport && !preview
+                      ? (accountId) =>
+                          setEditing({
+                            kind: "cash",
+                            accountId: accountId ?? null,
                             snapshotId: model.content!.data.snapshotId,
                             scope: model.editScope,
                           })

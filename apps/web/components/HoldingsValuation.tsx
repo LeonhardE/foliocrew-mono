@@ -167,10 +167,12 @@ export function HoldingsAllocation({
 export default function HoldingsValuation({
   model,
   onEdit,
+  onEditCash,
   active = true,
 }: {
   model: HoldingsWorkspace;
   onEdit?: (accountId: string, assetId: string) => void;
+  onEditCash?: (accountId?: string | null) => void;
   active?: boolean;
 }) {
   const t = useTranslations("holdingsValuation"),
@@ -601,6 +603,16 @@ export default function HoldingsValuation({
             </strong>
           ))}
           <small>{t("cashExcluded")}</small>
+          {onEditCash && (
+            <button
+              type="button"
+              className={styles.edit}
+              aria-label={t("editCash")}
+              onClick={() => onEditCash()}
+            >
+              {t("edit")}
+            </button>
+          )}
         </div>
       )}
       <details className={styles.details}>

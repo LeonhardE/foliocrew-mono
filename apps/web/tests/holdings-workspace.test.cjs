@@ -3793,6 +3793,79 @@ test("position drafts reject a changed snapshot/account and cannot be created wh
   h.unmount();
 });
 
+test("staged cash edits form a local preview, save and retry the identical ciphertext, and reject stale state", async () => {
+  const h = harness();
+  h.useCoherentSnapshot();
+  const model = await unlocked(h),
+    before = h.requests.length;
+  const cashEdit = {
+    accountId: "manual_account",
+    balances: [
+      { currency: "CAD", cashBalance: "404.83" },
+      { currency: "USD", cashBalance: "-25.5" },
+    ],
+  };
+  assert.equal(
+    model.stageCashEdit(
+      cashEdit,
+      null,
+      { accountId: "manual_account", displayName: "Manual" },
+      model.editScope,
+    ),
+    true,
+  );
+  assert.equal(h.requests.length, before);
+  assert.equal(h.counts().seals, 0);
+  assert.equal(h.render().preview.resourceContent.data.profile, "folioview.holdings-facts.v2");
+  assert.equal(h.render().preview.changes[0].entryKind, "cash");
+  h.failCommit(true);
+  await h.render().save();
+  assert.equal(h.render().hasPending, true);
+  assert.equal(h.render().stageCashEdit(cashEdit, null, undefined, h.render().editScope), false);
+  assert.equal(h.sealedArguments.length, 1);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(h.sealedArguments[0].content.data.accounts[0].balances)),
+    [
+      { currency: "CAD", cashBalance: "404.83", buyingPower: null },
+      { currency: "USD", cashBalance: "-25.5", buyingPower: null },
+    ],
+  );
+  h.failCommit(false);
+  await h.render().save();
+  assert.equal(h.counts().seals, 1);
+  assert.equal(h.commits.length, 2);
+  assert.equal(h.commits[0].body, h.commits[1].body);
+
+  // Submitting identical empty cash against saved snapshot rejects with no_changes; stale snapshot rejects with version_conflict.
+  const current = h.render().content;
+  assert.equal(
+    h
+      .render()
+      .stageCashEdit(
+        { accountId: current.data.accounts[0].accountId, balances: [] },
+        current.data.snapshotId,
+        undefined,
+        h.render().editScope,
+      ),
+    false,
+  );
+  assert.equal(h.render().error, "no_changes");
+  assert.equal(
+    h.render().stageCashEdit(
+      {
+        accountId: current.data.accounts[0].accountId,
+        balances: [{ currency: "CAD", cashBalance: "500" }],
+      },
+      "stale_snapshot",
+      undefined,
+      h.render().editScope,
+    ),
+    false,
+  );
+  assert.equal(h.render().error, "version_conflict");
+  h.unmount();
+});
+
 test("retrying an unlocked failed holdings read actually contacts Portfolio and retains failure until a successful read", async () => {
   const h = harness();
   await unlocked(h);

@@ -1867,5 +1867,21 @@ test("reportedCashSummary and HoldingsValuation omit phantom unknown cash and fl
   assert.ok(text.includes('"cashValuationPartial"'));
   assert.ok(text.includes("CAD 404.83"));
   assert.ok(text.includes("GBP 10.00"));
+  assert.equal(
+    all(render(), (n) => n.type === "button" && n.props["aria-label"] === "editCash").length,
+    0,
+  );
+
+  let editedCash = 0;
+  const withEdit = h.render(() =>
+    component.default({ model: { editScope: "scope" }, onEditCash: () => editedCash++ }),
+  );
+  const cashEditButtons = all(
+    withEdit,
+    (n) => n.type === "button" && n.props["aria-label"] === "editCash",
+  );
+  assert.equal(cashEditButtons.length, 1);
+  cashEditButtons[0].props.onClick();
+  assert.equal(editedCash, 1);
   h.close();
 });

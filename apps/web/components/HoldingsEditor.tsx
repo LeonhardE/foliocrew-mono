@@ -4,7 +4,12 @@ import { useTranslations } from "next-intl";
 import { ReportDialog } from "./ReportDialog";
 import { InlineError, LoadingIndicator } from "./WorkspaceFeedback";
 import type { HoldingsWorkspace } from "./useHoldingsWorkspace";
-import { asFacts, inputDecimal, type ConfirmedInstrument } from "@/lib/holdings-facts";
+import {
+  asFacts,
+  inputDecimal,
+  inputSignedDecimal,
+  type ConfirmedInstrument,
+} from "@/lib/holdings-facts";
 import {
   MARKET_LABELS,
   readInstrumentSearch,
@@ -266,6 +271,211 @@ export default function HoldingsEditor({
             {t("confirmRemoval", { symbol: original.instrument.symbol ?? original.name ?? "—" })}
           </label>
         )}
+        {shownError && (
+          <InlineError
+            message={
+              t.has(`errors.${shownError}`) ? t(`errors.${shownError}`) : t("errors.generic")
+            }
+          />
+        )}
+        <div className={styles.actions}>
+          <button type="button" className={styles.secondary} onClick={onClose}>
+            {t("cancel")}
+          </button>
+          <button
+            className={styles.primary}
+            type="submit"
+            disabled={Boolean(model.busy || model.hasPending)}
+          >
+            {t("preview")}
+          </button>
+        </div>
+      </form>
+    </ReportDialog>
+  );
+}
+
+type CashRow = { id: number; currency: PortfolioCurrency; amount: string };
+
+export function CashEditor({
+  model,
+  editing,
+  onClose,
+}: {
+  model: HoldingsWorkspace;
+  editing: {
+    accountId: string | null;
+    snapshotId: string | null;
+    scope: string;
+  };
+  onClose: () => void;
+}) {
+  const t = useTranslations("holdingsEditor");
+  const [facts] = useState(() => (model.content ? asFacts(model.content) : null));
+  const newAccount = { accountId: "manual_account", displayName: t("manualAccount") };
+  const accounts = facts?.data.accounts.length
+    ? facts.data.accounts
+    : [{ ...newAccount, balances: [], positions: [] }];
+  const initialAccountId =
+    (editing.accountId && accounts.some((a) => a.accountId === editing.accountId)
+      ? editing.accountId
+      : accounts.find((a) => a.balances.some((b) => b.cashBalance !== null))?.accountId) ??
+    accounts[0].accountId;
+  const nextRowId = useRef(1);
+  const rowsFor = (targetAccountId: string): CashRow[] => {
+    const acc = accounts.find((a) => a.accountId === targetAccountId);
+    const known = (acc?.balances ?? []).filter((b) => b.cashBalance !== null);
+    if (known.length) {
+      return known.map((b) => ({
+        id: nextRowId.current++,
+        currency: b.currency,
+        amount: b.cashBalance!,
+      }));
+    }
+    const defaultCurrency =
+      acc?.balances[0]?.currency ?? acc?.positions[0]?.instrument.currency ?? "USD";
+    return [{ id: nextRowId.current++, currency: defaultCurrency, amount: "" }];
+  };
+  const [accountId, setAccount] = useState(initialAccountId);
+  const [rows, setRows] = useState<CashRow[]>(() => rowsFor(initialAccountId));
+  const [error, setError] = useState("");
+  const scope = `${model.owner}:${model.vaultGeneration}:${model.selectedSourceId}`;
+  const used = new Set(rows.map((r) => r.currency));
+  const unusedCurrencies = PORTFOLIO_CURRENCIES.filter((c) => !used.has(c));
+  const preview = () => {
+    setError("");
+    try {
+      const balances = rows.map((row) => ({
+        currency: row.currency,
+        cashBalance: inputSignedDecimal(row.amount.trim()),
+      }));
+      if (
+        model.stageCashEdit(
+          { accountId, balances },
+          editing.snapshotId,
+          !facts?.data.accounts.length ? newAccount : undefined,
+          editing.scope,
+        )
+      )
+        onClose();
+    } catch (e) {
+      setError((e as { code?: string }).code ?? "invalid_cash_number");
+    }
+  };
+  const shownError = error || model.error;
+  if (model.phase !== "unlocked" || !model.authenticated) return null;
+  return (
+    <ReportDialog
+      id="cash-editor"
+      open={model.phase === "unlocked"}
+      identity={scope}
+      title={t("cashTitle")}
+      closeLabel={t("cancel")}
+      onClose={onClose}
+    >
+      <form
+        className={styles.positionForm}
+        onSubmit={(event) => {
+          event.preventDefault();
+          preview();
+        }}
+      >
+        {accounts.length > 1 && (
+          <label>
+            {t("account")}
+            <select
+              value={accountId}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setAccount(nextId);
+                setRows(rowsFor(nextId));
+                setError("");
+              }}
+            >
+              {accounts.map((a) => (
+                <option key={a.accountId} value={a.accountId}>
+                  {a.displayName}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <div className={styles.cashRows}>
+          {rows.length ? (
+            rows.map((row) => (
+              <div className={styles.cashRow} key={row.id}>
+                <select
+                  aria-label={t("cashCurrency")}
+                  value={row.currency}
+                  onChange={(e) => {
+                    const nextCurrency = e.target.value as PortfolioCurrency;
+                    setRows((current) =>
+                      current.map((entry) =>
+                        entry.id === row.id ? { ...entry, currency: nextCurrency } : entry,
+                      ),
+                    );
+                    setError("");
+                  }}
+                >
+                  {PORTFOLIO_CURRENCIES.filter((c) => c === row.currency || !used.has(c)).map(
+                    (c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ),
+                  )}
+                </select>
+                <input
+                  inputMode="decimal"
+                  maxLength={40}
+                  placeholder="0.00"
+                  aria-label={t("cashAmount", { currency: row.currency })}
+                  value={row.amount}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    setRows((current) =>
+                      current.map((entry) =>
+                        entry.id === row.id ? { ...entry, amount: value } : entry,
+                      ),
+                    );
+                    setError("");
+                  }}
+                />
+                <button
+                  type="button"
+                  className={`${styles.secondary} ${styles.cashRemove}`}
+                  aria-label={t("removeCashCurrency", { currency: row.currency })}
+                  onClick={() => {
+                    setRows((current) => current.filter((entry) => entry.id !== row.id));
+                    setError("");
+                  }}
+                >
+                  {t("removeCash")}
+                </button>
+              </div>
+            ))
+          ) : (
+            <p className={styles.note}>{t("cashEmpty")}</p>
+          )}
+        </div>
+        <div>
+          <button
+            type="button"
+            className={styles.secondary}
+            disabled={!unusedCurrencies.length}
+            onClick={() => {
+              if (!unusedCurrencies.length) return;
+              setRows((current) => [
+                ...current,
+                { id: nextRowId.current++, currency: unusedCurrencies[0], amount: "" },
+              ]);
+              setError("");
+            }}
+          >
+            {t("addCashCurrency")}
+          </button>
+        </div>
+        <p className={styles.note}>{t("cashHelp")}</p>
         {shownError && (
           <InlineError
             message={

@@ -1514,6 +1514,28 @@ html[data-theme="light"] .dialog-close {
   margin: 0 0 16px;
 }
 
+.workspace-session-loading {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+}
+.workspace-session-spinner {
+  width: 36px;
+  height: 36px;
+  border: 3px solid color-mix(in srgb, var(--muted) 25%, transparent);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: workspaceSessionSpin 750ms linear infinite;
+}
+@keyframes workspaceSessionSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .workspace-page {
   width: 100%;
   max-width: 1200px;
@@ -1566,6 +1588,9 @@ html[data-theme="light"] .dialog-close {
   *::after {
     transition-duration: 0s !important;
     transition-delay: 0s !important;
+  }
+  .workspace-session-spinner {
+    animation: none;
   }
 }
 

@@ -14,13 +14,17 @@ import {
 import {
   asFacts,
   bindFacts,
+  editCash,
   editHoldings,
   factsContent,
   holdingsChanges,
   importHoldings,
+  type CashEdit,
+  type HoldingsFacts,
   type HoldingsPreview,
   type PositionEdit,
   type SavedHoldings,
+  type SnapshotReference,
 } from "@/lib/holdings-facts";
 import {
   holdingsViewPath,
@@ -2322,11 +2326,15 @@ export function useHoldingsWorkspace(
     [owner],
   );
 
-  const stagePositionEdit = useCallback(
+  const stageManualEdit = useCallback(
     (
-      edit: PositionEdit,
+      buildContent: (args: {
+        current: SavedHoldings | null;
+        base: SnapshotReference | null;
+        snapshotId: string;
+        at: string;
+      }) => HoldingsFacts,
       expectedSnapshotId: string | null,
-      newAccount: { accountId: string; displayName: string } | undefined,
       expectedScope: string,
     ) => {
       const before = stateRef.current;
@@ -2352,13 +2360,11 @@ export function useHoldingsWorkspace(
         if ((before.content?.data.snapshotId ?? null) !== expectedSnapshotId)
           throw new WorkspaceError("version_conflict");
         const base = editingBase(before);
-        const content = editHoldings({
-          content: before.content,
+        const content = buildContent({
+          current: before.content,
           base: base ?? null,
-          edit,
           snapshotId: id("snapshot"),
           at: new Date().toISOString(),
-          newAccount,
         });
         const changes = before.content
           ? holdingsChanges(asFacts(before.content), content)
@@ -2405,6 +2411,38 @@ export function useHoldingsWorkspace(
       }
     },
     [owner, liveSession],
+  );
+
+  const stagePositionEdit = useCallback(
+    (
+      edit: PositionEdit,
+      expectedSnapshotId: string | null,
+      newAccount: { accountId: string; displayName: string } | undefined,
+      expectedScope: string,
+    ) =>
+      stageManualEdit(
+        ({ current, base, snapshotId, at }) =>
+          editHoldings({ content: current, base, snapshotId, at, edit, newAccount }),
+        expectedSnapshotId,
+        expectedScope,
+      ),
+    [stageManualEdit],
+  );
+
+  const stageCashEdit = useCallback(
+    (
+      edit: CashEdit,
+      expectedSnapshotId: string | null,
+      newAccount: { accountId: string; displayName: string } | undefined,
+      expectedScope: string,
+    ) =>
+      stageManualEdit(
+        ({ current, base, snapshotId, at }) =>
+          editCash({ content: current, base, snapshotId, at, edit, newAccount }),
+        expectedSnapshotId,
+        expectedScope,
+      ),
+    [stageManualEdit],
   );
 
   const setImportPlan = useCallback(
@@ -6175,6 +6213,7 @@ export function useHoldingsWorkspace(
     importFile,
     editScope: editingScope(visible, vaultGeneration.current),
     stagePositionEdit,
+    stageCashEdit,
     setImportPlan,
     selectAccounts,
     save,

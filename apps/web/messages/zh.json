@@ -448,7 +448,9 @@
       "confirm_position_removal": "请确认移除此持仓。",
       "confirm_manual_overwrite": "请确认替换已手动修改的持仓。",
       "no_changes": "没有需要保存的修改。",
-      "search_failed": "证券搜索暂不可用，请重试。"
+      "search_failed": "证券搜索暂不可用，请重试。",
+      "invalid_cash_number": "请输入有效的十进制数值（负值表示现金负债）。",
+      "duplicate_cash_currency": "每个账户内同一币种只能添加一项现金余额。"
     },
     "warnings": {
       "generic": "部分导入信息需要检查。",
@@ -598,6 +600,8 @@
       "edit": "编辑",
       "editPosition": "编辑 {symbol} 持仓",
       "addPosition": "添加证券",
+      "updateCash": "更新现金",
+      "cashEntry": "现金 · {currency}",
       "reviewTitle": "检查本次修改",
       "importMode": "导入方式",
       "replace": "替换当前持仓",
@@ -2008,6 +2012,14 @@
   "holdingsEditor": {
     "addTitle": "新增持仓",
     "editTitle": "编辑持仓",
+    "cashTitle": "更新现金",
+    "cashAmount": "{currency} 现金金额",
+    "cashCurrency": "现金币种",
+    "addCashCurrency": "添加币种",
+    "removeCash": "移除",
+    "removeCashCurrency": "移除 {currency} 现金",
+    "cashEmpty": "此账户暂无现金余额。预览保存可清空已记录现金，或添加币种。",
+    "cashHelp": "按币种填写现金余额，负值表示现金负债或融资欠款。",
     "manualAccount": "手动持仓",
     "account": "账户",
     "ticker": "证券代码",
@@ -2038,7 +2050,9 @@
       "too_many_positions": "本次快照的持仓项过多。",
       "confirm_manual_overwrite": "请确认替换已手动修改的持仓。",
       "no_changes": "没有需要保存的修改。",
-      "search_failed": "证券搜索暂不可用，请重试。"
+      "search_failed": "证券搜索暂不可用，请重试。",
+      "invalid_cash_number": "请输入有效的十进制数值（负值表示现金负债）。",
+      "duplicate_cash_currency": "每个账户内同一币种只能添加一项现金余额。"
     }
   },
   "holdingsValuation": {
@@ -2084,6 +2098,7 @@
     "weight": "占比",
     "edit": "编辑",
     "editPosition": "编辑 {symbol}",
+    "editCash": "编辑现金",
     "valuationSource": "估值来源",
     "marketValuation": "最新行情报价",
     "brokerValuation": "券商导入估值",
