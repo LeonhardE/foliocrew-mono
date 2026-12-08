@@ -605,7 +605,69 @@ def _pick_default_model(models: list[dict], requested: str | None) -> str | None
     return available or (models[0]["modelId"] if models else None)
 
 
-def reconcile_server_sealed_keys(unit, owner: str, vault: str, provider: str) -> bool:
+def _prefetch_reconcile_rows(unit, owner: str, vault: str, providers: tuple[str, ...]) -> None:
+    """Batch-read all task and assignment rows needed by server-sealed-key reconciliation."""
+    owner_tids = list(_index(unit, owner, vault)["tasks"])
+    orch_idx = unit.get(document_path("hub_agent_orchestrated_tasks", owner, vault))
+    orch_tids = [] if orch_idx is None else list(orch_idx.get("taskIds", []))
+    all_tids = list(dict.fromkeys([*owner_tids, *orch_tids]))
+    lc_row = unit.get(document_path("hub_center_lifecycle", owner, vault))
+    lc_states = {} if lc_row is None else dict(lc_row.get("tasks", {}))
+    active_tids = [tid for tid in all_tids if lc_states.get(tid, "active") == "active"]
+    if not active_tids:
+        return
+    def_paths = [document_path("hub_center_tasks", owner, vault, tid) for tid in active_tids]
+    defs = unit.get_many(def_paths)
+    assign_paths = []
+    slot_ids = [provider_slot_id(owner, provider) for provider in providers]
+    for tid, def_path in zip(active_tids, def_paths, strict=True):
+        def_row = defs.get(def_path)
+        if def_row is None:
+            continue
+        defn = def_row["definition"]
+        if defn.get("status") != "active" or defn.get("schedule") is None:
+            continue
+        for slot_id in slot_ids:
+            aid = assignment_id(owner, vault, tid, slot_id)
+            assign_paths.append(document_path("hub_center_assignments", owner, vault, tid, aid))
+    if assign_paths:
+        unit.get_many(list(dict.fromkeys(assign_paths)))
+
+
+def reconcile_all_server_sealed_keys(
+    unit, owner: str, vault: str, *, exclude_providers: frozenset[str] = frozenset()
+) -> None:
+    """Reconcile providers' serverSealedAgentKeys with all reads batched before writes."""
+    sk_paths = [sealed_keys_path(owner, vault, provider) for provider in PROVIDERS]
+    sk_rows = unit.get_many(sk_paths)
+    active_providers = tuple(
+        provider
+        for provider, path in zip(PROVIDERS, sk_paths, strict=True)
+        if provider not in exclude_providers
+        and sk_rows.get(path) is not None
+        and (
+            sk_rows[path].get("serverSealedAgentKeys") is not None
+            or sk_rows[path].get("kmsWrappedServerKey") is not None
+        )
+    )
+    if not active_providers:
+        return
+    meta_paths = [
+        document_path("hub_task_indexes", owner, vault),
+        document_path("hub_agent_orchestrated_tasks", owner, vault),
+        document_path("hub_center_lifecycle", owner, vault),
+        *(api_key_path(owner, vault, provider) for provider in active_providers),
+        *(route_pref_path(owner, vault, provider) for provider in active_providers),
+    ]
+    unit.get_many(meta_paths)
+    _prefetch_reconcile_rows(unit, owner, vault, active_providers)
+    for provider in active_providers:
+        reconcile_server_sealed_keys(unit, owner, vault, provider, prefetch=False)
+
+
+def reconcile_server_sealed_keys(
+    unit, owner: str, vault: str, provider: str, *, prefetch: bool = True
+) -> bool:
     """Physically remove serverSealedAgentKeys when no scheduled api_key/trial task remains."""
     sk_path = sealed_keys_path(owner, vault, provider)
     sk_row = unit.get(sk_path)
@@ -613,6 +675,18 @@ def reconcile_server_sealed_keys(unit, owner: str, vault: str, provider: str) ->
         sk_row.get("serverSealedAgentKeys") is None and sk_row.get("kmsWrappedServerKey") is None
     ):
         return False
+
+    if prefetch:
+        unit.get_many(
+            [
+                document_path("hub_task_indexes", owner, vault),
+                document_path("hub_agent_orchestrated_tasks", owner, vault),
+                document_path("hub_center_lifecycle", owner, vault),
+                api_key_path(owner, vault, provider),
+                route_pref_path(owner, vault, provider),
+            ]
+        )
+        _prefetch_reconcile_rows(unit, owner, vault, (provider,))
 
     slot_id = provider_slot_id(owner, provider)
     owner_tids = list(_index(unit, owner, vault)["tasks"])

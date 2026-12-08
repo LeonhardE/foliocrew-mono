@@ -208,7 +208,12 @@ class _ReadSnapshot:
 
     def __init__(self, unit, paths):
         self.unit = unit
-        self.rows = unit.get_many(paths)
+        self.rows = unit.get_many(list(dict.fromkeys(paths))) if paths else {}
+
+    def prefetch(self, paths):
+        missing = [path for path in dict.fromkeys(paths) if path not in self.rows]
+        if missing:
+            self.rows.update(self.unit.get_many(missing))
 
     def get(self, path):
         return copy.deepcopy(self.rows[path]) if path in self.rows else self.unit.get(path)
@@ -545,12 +550,72 @@ class ProviderConnectionService(AgentCredentialService):
                 if current is not None and current["connectionId"] in owner_ids:
                     active_connections[provider] = current["connectionId"]
             if active_connections:
+                from .persistent_publications import publication_path, source_path
+                from .resource_consents import consent_path
+                from .resource_consents import operation_path as consent_op_path
+
                 conn_paths = [
                     document_path("hub_oauth_connections", owner, cid)
                     for cid in active_connections.values()
                 ]
                 id_paths = [identity_path(owner, vault, cid) for cid in active_connections.values()]
-                unit = _ReadSnapshot(unit, [*conn_paths, *id_paths])
+                unit.prefetch([*conn_paths, *id_paths])
+
+                c_paths = []
+                for cid in active_connections.values():
+                    id_row = unit.get(identity_path(owner, vault, cid))
+                    if type(id_row) is not dict:
+                        continue
+                    bf = None
+                    if "credentialLease" in id_row and type(id_row.get("identity")) is dict:
+                        bf = id_row["identity"].get("bindingFingerprint")
+                    try:
+                        c_paths.append(consent_path(owner, vault, cid, bf))
+                    except ContractError:
+                        continue
+                if c_paths:
+                    unit.prefetch(c_paths)
+                    child_paths = []
+                    head_paths = []
+                    for cid, cpath in zip(active_connections.values(), c_paths, strict=False):
+                        crow = unit.get(cpath)
+                        if type(crow) is not dict:
+                            continue
+                        ops = crow.get("operations")
+                        if type(ops) is list:
+                            for op in ops:
+                                if isinstance(op, str):
+                                    child_paths.append(consent_op_path(owner, vault, op))
+                        consent_obj = crow.get("consent")
+                        perms = (
+                            consent_obj.get("permissions") if type(consent_obj) is dict else None
+                        )
+                        if type(perms) is list:
+                            for perm in perms:
+                                if (
+                                    type(perm) is dict
+                                    and perm.get("status") == "active"
+                                    and type(perm.get("ref")) is dict
+                                ):
+                                    try:
+                                        hp = source_path(owner, vault, cid, perm["ref"])
+                                        fp = fence_path(owner, perm["ref"])
+                                    except (ContractError, KeyError, TypeError):
+                                        continue
+                                    head_paths.append(hp)
+                                    child_paths.append(hp)
+                                    child_paths.append(fp)
+                    if child_paths:
+                        unit.prefetch(child_paths)
+                        pub_paths = []
+                        for hp in head_paths:
+                            hrow = unit.get(hp)
+                            if type(hrow) is dict and isinstance(hrow.get("publicationId"), str):
+                                pub_paths.append(
+                                    publication_path(owner, vault, hrow["publicationId"])
+                                )
+                        if pub_paths:
+                            unit.prefetch(pub_paths)
             consent_reader = ResourceConsentService(
                 self.store,
                 clock=self.clock,
