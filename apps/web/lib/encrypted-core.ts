@@ -3652,21 +3652,33 @@ export class VaultCore {
     at: number,
   ): Promise<Registry[]> {
     if (successors.length >= 129) throw new VaultError("registry_conflict");
-    const { first } = await this.checkVault(vault, this.pin);
+    const { first, history } = await this.verifiedVaultHistory(vault, this.pin);
     if (first.checkpoint.issuedAt > at) throw new VaultError("registry_conflict");
+    if (
+      vault.registryHistory.length >= successors.length + 1 &&
+      equal(successors, vault.registryHistory.slice(1, successors.length + 1))
+    ) {
+      const prefix = history.slice(0, successors.length + 1);
+      for (let i = 1; i < prefix.length; i++) {
+        if (prefix[i].checkpoint.issuedAt > at) throw new VaultError("untrusted_vault");
+        if (prefix[i].checkpoint.registrySequence !== prefix[i - 1].checkpoint.registrySequence + 1)
+          throw new VaultError("registry_conflict");
+      }
+      return prefix;
+    }
     const owner = await this.owner;
     const verify = await registryBundleVerifier(vault.rootJwk);
     // Use the same already authenticated start as ordinary vault reads. An
     // operation can supply only signed successors to that start.
-    const history = [first];
+    const verifiedPrefix = [first];
     for (const bundle of structuredClone(successors)) {
-      const previous = history.at(-1)!;
+      const previous = verifiedPrefix.at(-1)!;
       const next = await verify(bundle, owner, vault.vaultId, previous, at);
       if (next.checkpoint.registrySequence !== previous.checkpoint.registrySequence + 1)
         throw new VaultError("registry_conflict");
-      history.push(next);
+      verifiedPrefix.push(next);
     }
-    return history;
+    return verifiedPrefix;
   }
 
   private registryIndex(vault: Vault, sequence: number) {
@@ -3942,6 +3954,11 @@ export class VaultCore {
   }
 
   private async checkVault(vault: Vault, pin?: Pin, allowDeleted = false) {
+    const { registry, first } = await this.verifiedVaultHistory(vault, pin, allowDeleted);
+    return { ...registry, first };
+  }
+  private async verifiedVaultHistory(vault: Vault, pin?: Pin, allowDeleted = false) {
+    const checkedAt = this.now();
     vault = structuredClone(vault);
     const fields = ["vaultId", "rootJwk", "rootKeyId", "registryHistory", "archive", "version"];
     if (vault.userAuthority) fields.push("userAuthority");
@@ -3979,9 +3996,11 @@ export class VaultCore {
       : null;
     let registry: Registry | undefined = user?.first;
     let first = registry;
+    const history: Registry[] = user ? [user.first] : [];
     for (const bundle of vault.registryHistory.slice(user ? 1 : 0)) {
-      registry = await verifyHistory(bundle, owner, vault.vaultId, registry, this.now());
+      registry = await verifyHistory(bundle, owner, vault.vaultId, registry, checkedAt);
       first ??= registry;
+      history.push(registry);
     }
     if (first!.checkpoint.registrySequence !== (user?.first.checkpoint.registrySequence ?? 1))
       throw new VaultError("registry_conflict");
@@ -4030,7 +4049,7 @@ export class VaultCore {
         !user ||
         (!equal(localHead, user.prior) &&
           (!bridge ||
-            bridge.expiresAt <= this.now() ||
+            bridge.expiresAt <= checkedAt ||
             !equal(bridge.pin, pin) ||
             !equal(bridge.target, user.prior) ||
             !equal(bridge.head, user.prior)))
@@ -4046,7 +4065,7 @@ export class VaultCore {
       )
         throw new VaultError("registry_conflict");
     }
-    return { ...registry!, first: first! };
+    return { registry: registry!, first: first!, history, checkedAt };
   }
   ownerUnlockStatus() {
     return {

@@ -162,6 +162,15 @@ const MAX_BATCH_ACTIVATION_BYTES = 1_572_864;
 
 export class PersistentExperienceController {
   private activationContextUnsupported = false;
+  private readonly taskAuthorityEnvelopeCache = new Map<string, Json>();
+  private rememberTaskAuthorityEnvelope(key: string, envelope: Json) {
+    if (this.taskAuthorityEnvelopeCache.has(key)) this.taskAuthorityEnvelopeCache.delete(key);
+    this.taskAuthorityEnvelopeCache.set(key, envelope);
+    if (this.taskAuthorityEnvelopeCache.size > 64) {
+      const oldest = this.taskAuthorityEnvelopeCache.keys().next().value;
+      if (oldest !== undefined) this.taskAuthorityEnvelopeCache.delete(oldest);
+    }
+  }
   constructor(
     private readonly api: PersistentApi,
     private readonly workspace: () => HoldingsWorkspace,
@@ -982,36 +991,6 @@ export class PersistentExperienceController {
       }
     }
 
-    let contextItems: Json[] = [];
-    if (args.providers.length > 0) {
-      let batchContextReply: Json;
-      try {
-        batchContextReply = await this.request(
-          `/api/v3/provider-connections/${v.vaultId}/activation-contexts/query`,
-          {
-            method: "POST",
-            json: {
-              contractVersion: PERSISTENT_CONTRACT,
-              profile: ACTIVATION_CONTEXT_BATCH_PROFILE,
-              providers: args.providers.map((p) => p.provider),
-            },
-          },
-        );
-      } catch (error) {
-        if (error instanceof PersistentExperienceError && error.code === "not_found")
-          return { fallback: "unsupported" };
-        throw error;
-      }
-      if (
-        batchContextReply?.contractVersion !== PERSISTENT_CONTRACT ||
-        batchContextReply?.profile !== ACTIVATION_CONTEXT_BATCH_PROFILE ||
-        !Array.isArray(batchContextReply.items)
-      )
-        fail("invalid_response");
-      contextItems = batchContextReply.items;
-    }
-    this.assert();
-
     const authorityPromises = new Map<string, Promise<Json>>();
     const readAuthorityForProvider = (connId: string): Promise<Json> => {
       const existing = authorityPromises.get(connId);
@@ -1042,9 +1021,22 @@ export class PersistentExperienceController {
               envelope: leg.envelope,
             };
           }
+          const cacheKey = `${v.vaultId}:${connId}:${head.publicationId}`;
+          const cachedEnvelope = this.taskAuthorityEnvelopeCache.get(cacheKey);
+          if (cachedEnvelope) {
+            return {
+              contractVersion: PERSISTENT_CONTRACT,
+              profile: "folioview.persistent-content.v1",
+              authority: head,
+              envelope: cachedEnvelope,
+            };
+          }
           const opReceipt = await this.request(
             `/api/v2/persistent-content/${v.vaultId}/connections/${connId}/operations/${head.publicationId}`,
           );
+          if (opReceipt?.envelope) {
+            this.rememberTaskAuthorityEnvelope(cacheKey, opReceipt.envelope);
+          }
           return {
             contractVersion: PERSISTENT_CONTRACT,
             profile: "folioview.persistent-content.v1",
@@ -1068,6 +1060,42 @@ export class PersistentExperienceController {
       authorityPromises.set(connId, promise);
       return promise;
     };
+
+    const authorityPrefetch = args.providers.map((p) => {
+      const pending = readAuthorityForProvider(p.connection.connectionId);
+      void pending.catch(() => undefined);
+      return [p.provider, pending] as const;
+    });
+
+    let contextItems: Json[] = [];
+    if (args.providers.length > 0) {
+      let batchContextReply: Json;
+      try {
+        batchContextReply = await this.request(
+          `/api/v3/provider-connections/${v.vaultId}/activation-contexts/query`,
+          {
+            method: "POST",
+            json: {
+              contractVersion: PERSISTENT_CONTRACT,
+              profile: ACTIVATION_CONTEXT_BATCH_PROFILE,
+              providers: args.providers.map((p) => p.provider),
+            },
+          },
+        );
+      } catch (error) {
+        if (error instanceof PersistentExperienceError && error.code === "not_found")
+          return { fallback: "unsupported" };
+        throw error;
+      }
+      if (
+        batchContextReply?.contractVersion !== PERSISTENT_CONTRACT ||
+        batchContextReply?.profile !== ACTIVATION_CONTEXT_BATCH_PROFILE ||
+        !Array.isArray(batchContextReply.items)
+      )
+        fail("invalid_response");
+      contextItems = batchContextReply.items;
+    }
+    this.assert();
 
     const providerContextMap = new Map<string, Json>();
     const missingSourceItems = new Map<string, Json>();
@@ -1150,10 +1178,7 @@ export class PersistentExperienceController {
 
     const [fetchedAuthorities, fetchedSources] = await Promise.all([
       Promise.all(
-        args.providers.map(
-          async (p) =>
-            [p.provider, await readAuthorityForProvider(p.connection.connectionId)] as const,
-        ),
+        authorityPrefetch.map(async ([provider, pending]) => [provider, await pending] as const),
       ),
       Promise.all(
         [...missingSourceItems.entries()].map(async ([key, item]) => {
@@ -1236,6 +1261,18 @@ export class PersistentExperienceController {
       !response?.detail
     )
       fail("invalid_response");
+    for (const providerEntry of prepared.body?.providers ?? []) {
+      const connId = providerEntry?.connectionId;
+      if (typeof connId !== "string") continue;
+      for (const pub of providerEntry?.publications ?? []) {
+        if (pub?.kind === "task" && typeof pub.operationId === "string" && pub.carrier) {
+          this.rememberTaskAuthorityEnvelope(
+            `${v.vaultId}:${connId}:${pub.operationId}`,
+            pub.carrier,
+          );
+        }
+      }
+    }
     return { fallback: null, response };
   }
 

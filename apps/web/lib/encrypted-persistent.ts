@@ -142,9 +142,9 @@ export class PersistentOwner {
     await registry.binding(binding, identity, identity, at);
     return identity;
   }
-  private async centerControlProof(signed: Json, taskId: string) {
+  private async centerControlProof(signed: Json, taskId: string, cachedRegistry?: Registry) {
     const p = parsed(bytes(signed.payload), true),
-      registry = await this.registry();
+      registry = cachedRegistry ?? (await this.registry());
     if (p?.artifactType === "task_center_agent_orchestration") {
       exact(p, [
         "contractVersion",
@@ -260,7 +260,7 @@ export class PersistentOwner {
     await verify(signed, cert.publicJwk, "fv-control+jws");
     return p;
   }
-  async taskCenterState(state: Json) {
+  async taskCenterState(state: Json, cachedRegistry?: Registry) {
     exact(state, [
       "contractVersion",
       "profile",
@@ -306,7 +306,8 @@ export class PersistentOwner {
       "definitionVersion",
     ])
       integer(d[key], 1);
-    const rule = await this.centerControlProof(state.rules.control, state.taskId);
+    const registry = cachedRegistry ?? (await this.registry());
+    const rule = await this.centerControlProof(state.rules.control, state.taskId, registry);
     if (
       rule.action !== "set_rules" ||
       rule.expectedDefinitionVersion + 1 > d.definitionVersion ||
@@ -322,7 +323,7 @@ export class PersistentOwner {
       status = "active",
       deletedAt = 0;
     for (const signed of history) {
-      const c = await this.centerControlProof(signed, state.taskId);
+      const c = await this.centerControlProof(signed, state.taskId, registry);
       if (
         c.expectedDefinitionVersion <= previous ||
         c.expectedDefinitionVersion >= d.definitionVersion
@@ -351,7 +352,7 @@ export class PersistentOwner {
     const ids = new Set();
     for (const row of state.assignments) {
       const a = row.assignment,
-        p = await this.centerControlProof(row.control, state.taskId);
+        p = await this.centerControlProof(row.control, state.taskId, registry);
       if (
         ids.has(a.assignmentId) ||
         a.ownerSubject !== this.ctx.ownerSubject ||
@@ -719,7 +720,7 @@ export class PersistentOwner {
     }
     return { operationId: packet.operationId };
   }
-  async identity(state: Json) {
+  async identity(state: Json, cachedRegistry?: Registry) {
     exact(state, [
       "contractVersion",
       "profile",
@@ -735,7 +736,7 @@ export class PersistentOwner {
       !state.identity
     )
       fail("agent_unavailable");
-    const registry = await this.registry();
+    const registry = cachedRegistry ?? (await this.registry());
     return { identity: await this.actor(state.identity, state.binding, registry), registry };
   }
   private async certifyAgent(p: Json, options?: { orchestrate?: boolean }) {
@@ -1602,8 +1603,9 @@ export class PersistentOwner {
     resourceState: Json,
     receipts: Json[],
     pin: { version: number; digest: string } | null = null,
+    cachedRegistry?: Registry,
   ) {
-    const { identity, registry } = await this.identity(state);
+    const { identity, registry } = await this.identity(state, cachedRegistry);
     exact(resourceState, ["contractVersion", "profile", "consent", "operations", "parentRevoked"]);
     if (
       resourceState.contractVersion !== CONTRACT ||
@@ -2065,8 +2067,8 @@ export class PersistentOwner {
       agentKeysPayload?: Json | null;
     }>;
   }) {
-    let projectedState = await this.taskCenterState(args.state);
     const registry = await this.registry();
+    let projectedState = await this.taskCenterState(args.state, registry);
     let setRules: { operationId: string; command: Json } | null = null;
     if (args.updateRules) {
       const rulesPacket = await this._taskCenterControlWithState(
@@ -2151,7 +2153,13 @@ export class PersistentOwner {
         identity,
         registry: actorRegistry,
         consent,
-      } = await actorOwner.policy(entry.identityState, entry.resourceState, entry.receipts);
+      } = await actorOwner.policy(
+        entry.identityState,
+        entry.resourceState,
+        entry.receipts,
+        null,
+        registry,
+      );
       let activeConsent = consent;
       let resourceConsent: { operationId: string; command: Json } | null = null;
       if (entry.resourcesToApprove.length > 0) {
