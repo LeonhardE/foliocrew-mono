@@ -7,11 +7,11 @@
       close: "Close task demo",
       title: "Cedar holding review",
       flat: "Other holdings unchanged",
-      progress: "Task progress",
+      progress: "Pipeline progress",
       movement: "Holding move",
       questions: "Questions",
-      working: "Research",
-      complete: "Reports",
+      working: "4-agent run",
+      complete: "Signed reports",
       value: "Cedar holding value",
       direction: "Down",
       position: "Same share count, lower quote",
@@ -20,45 +20,57 @@
       latest: "Latest snapshot",
       why: "Why?",
       next: "Now What?",
-      dispatch: "ChatGPT and Muse get the same questions and data.",
+      dispatch: "Assigned agents receive the same encrypted brief and authorized resources.",
       single: "Both questions go to {name}.",
-      research: "Working independently",
-      returned: "Reports for this task",
-      counts: ["0 reports", "1 report", "2 reports"],
-      waiting: "Reading the holding snapshot",
-      filed: "Report filed",
+      research: "Running in parallel",
+      returned: "Signed reports for this task",
+      counts: ["0 / 4 reports", "1 / 4 reports", "2 / 4 reports", "3 / 4 reports", "4 / 4 reports"],
+      waiting: "Reading encrypted snapshot",
+      filed: "Signed report filed",
       reason: "Why",
       check: "Next check",
+      chatgptRoute: "MCP v4 · ChatGPT Work",
+      claudeRoute: "MCP v4 · Routine",
+      geminiRoute: "Vertex Trial · Free",
+      museRoute: "MCP v4 · BYOK",
       chatgptReason:
-        "The share count stayed the same. A lower quote brought the holding’s value down.",
-      chatgptCheck: "Verify the quote times. The snapshots don’t explain why the price fell.",
-      museReason: "No dated event in the shared sources explains the drop.",
-      museCheck: "Compare Cedar’s announcements and sector returns over the same dates.",
-      settings: "Task resources and access",
-      sources: "From Resources",
-      draft: "Cedar holding snapshot",
+        "Share count stayed flat. A lower market quote explains the drop in holding value.",
+      chatgptCheck: "Verify quote timestamps against the exchange close before acting.",
+      claudeReason: "No corporate action or dilution appears in issuer filings during this window.",
+      claudeCheck: "Review the latest quarterly release for guidance or margin updates.",
+      geminiReason:
+        "Cedar trailed peer sector benchmarks over the same interval, showing relative dispersion.",
+      geminiCheck: "Compare Cedar against sector ETFs to isolate idiosyncratic risk.",
+      museReason: "No dated event in the shared watchlist or YouTube notes explains the move.",
+      museCheck: "Cross-check company announcements and saved creator channels.",
+      settings: "Resources, routes & access scope",
+      sources: "From Resource vault",
+      draft: "Cedar holding snapshot (E2EE CSV + FX)",
+      watchlist: "Market watchlist",
+      watchlistNote: "CEDAR · Sector peers · Delayed quotes",
       youtube: "YouTube follows",
       channel: "Cedar Research Notes · channel name only",
       noSources: "No resources shared",
       recipients: "Assigned agents",
-      share: "Share the holding snapshot",
-      optional: "Share followed channels",
-      denied: "Share the holding snapshot to run this task.",
-      unassigned: "Assign an agent to run this task.",
+      share: "Share encrypted holding snapshot",
+      shareWatchlist: "Share market watchlist",
+      optional: "Share YouTube follows",
+      denied: "Share the encrypted holding snapshot to run this task.",
+      unassigned: "Assign at least one agent to run this task.",
       pause: "Pause",
       resume: "Resume",
-      simulation: "Local demo · fictional data",
+      simulation: "Local simulation · fictional data",
     },
     "zh-Hans": {
       workspace: "任务中心",
       close: "关闭任务演示",
       title: "Cedar 持仓复盘",
       flat: "其他持仓持平",
-      progress: "任务进度",
+      progress: "流水线进度",
       movement: "持仓变动",
       questions: "提问",
-      working: "研究",
-      complete: "报告",
+      working: "并行研究",
+      complete: "署名报告",
       value: "Cedar 持仓市值",
       direction: "回落",
       position: "股数未变，报价走低",
@@ -67,44 +79,55 @@
       latest: "本次快照",
       why: "为什么会跌？",
       next: "接下来怎么办？",
-      dispatch: "把同样的问题和资料交给 ChatGPT 和 Muse。",
-      single: "这两个问题都交给 {name}。",
-      research: "Agent 正在独立研究",
-      returned: "本次任务的报告",
-      counts: ["0 份报告", "1 份报告", "2 份报告"],
-      waiting: "正在查看持仓快照",
-      filed: "报告已提交",
-      reason: "原因",
+      dispatch: "将同一份加密简报与已授权资料并行派发给所选 Agent。",
+      single: "这两个问题仅交付给 {name}。",
+      research: "Agent 正在并行分析",
+      returned: "本次任务的署名报告",
+      counts: ["0 / 4 份报告", "1 / 4 份报告", "2 / 4 份报告", "3 / 4 份报告", "4 / 4 份报告"],
+      waiting: "正在读取加密快照",
+      filed: "署名报告已归档",
+      reason: "归因",
       check: "下一步",
-      chatgptReason: "持股数量没变，报价下跌让市值随之回落。",
-      chatgptCheck: "先核对报价时间。价格为何下跌，还需要快照以外的证据。",
-      museReason: "共享资料里没有能解释下跌的同期事件。",
-      museCheck: "查一查 Cedar 的公司公告，再对照同期行业表现。",
-      settings: "任务资料与权限",
-      sources: "来自资源库",
-      draft: "Cedar 持仓快照",
+      chatgptRoute: "MCP v4 · ChatGPT Work",
+      claudeRoute: "MCP v4 · Routine",
+      geminiRoute: "平台试用 · Vertex",
+      museRoute: "MCP v4 · 自带密钥",
+      chatgptReason: "持股数量未变，股价报价走低导致持仓市值同步回落。",
+      chatgptCheck: "核对收盘报价时间戳，确认是否包含盘后波动。",
+      claudeReason: "快照窗口内未见拆股或股本稀释公告，变动纯属价格因素。",
+      claudeCheck: "查阅最新季度财报指引与毛利率更新。",
+      geminiReason: "Cedar 同期表现弱于同业板块基准，呈显著个股离散。",
+      geminiCheck: "对照行业 ETF 走势，区分系统性回撤与个股风险。",
+      museReason: "当前共享的自选股与 YouTube 列表里暂无解释下跌的同期事件。",
+      museCheck: "核查公司正式公告并对照所关注频道的最新研判。",
+      settings: "资源授权与执行 Agent 范围",
+      sources: "来自加密资源库",
+      draft: "Cedar 持仓快照（本地加密 CSV + 汇率）",
+      watchlist: "行情自选股",
+      watchlistNote: "CEDAR · 同业对照 · 延迟快照",
       youtube: "YouTube 关注",
       channel: "Cedar Research Notes · 仅频道名称",
-      noSources: "尚未共享资料",
+      noSources: "尚未共享任何资源",
       recipients: "执行任务的 Agent",
-      share: "共享持仓快照",
-      optional: "共享关注的频道",
-      denied: "请先共享持仓快照。",
-      unassigned: "请选择执行任务的 Agent。",
+      share: "共享加密持仓快照",
+      shareWatchlist: "共享自选股列表",
+      optional: "共享关注的 YouTube 频道",
+      denied: "请先共享加密持仓快照以启动任务。",
+      unassigned: "请至少指派一位 Agent 执行任务。",
       pause: "暂停",
       resume: "继续",
-      simulation: "本地演示 · 虚构数据",
+      simulation: "本地模拟 · 虚构数据",
     },
     "zh-Hant": {
       workspace: "任務中心",
       close: "關閉任務示範",
       title: "Cedar 持倉回顧",
       flat: "其他持倉持平",
-      progress: "任務進度",
+      progress: "流水線進度",
       movement: "持倉變動",
       questions: "提問",
-      working: "研究",
-      complete: "報告",
+      working: "平行研究",
+      complete: "署名報告",
       value: "Cedar 持倉市值",
       direction: "回落",
       position: "股數未變，報價走低",
@@ -113,38 +136,56 @@
       latest: "本次快照",
       why: "為什麼會跌？",
       next: "接下來怎麼辦？",
-      dispatch: "把相同的問題和資料交給 ChatGPT 與 Muse。",
-      single: "這兩個問題都交給 {name}。",
-      research: "Agent 正在獨立研究",
-      returned: "這項任務的報告",
-      counts: ["0 份報告", "1 份報告", "2 份報告"],
-      waiting: "正在查看持倉快照",
-      filed: "報告已提交",
-      reason: "原因",
+      dispatch: "將同一份加密簡報與已授權資料平行派發給所選 Agent。",
+      single: "這兩個問題僅交付給 {name}。",
+      research: "Agent 正在平行分析",
+      returned: "本項任務的署名報告",
+      counts: ["0 / 4 份報告", "1 / 4 份報告", "2 / 4 份報告", "3 / 4 份報告", "4 / 4 份報告"],
+      waiting: "正在讀取加密快照",
+      filed: "署名報告已歸檔",
+      reason: "歸因",
       check: "下一步",
-      chatgptReason: "持股數量未變，報價下滑讓持倉市值跟著回落。",
-      chatgptCheck: "先核對報價時間。要找出下跌原因，還需要快照以外的證據。",
-      museReason: "共享資料裡沒有能解釋跌勢的同期事件。",
-      museCheck: "查閱 Cedar 的公司公告，再對照同期產業表現。",
-      settings: "任務資料與權限",
-      sources: "來自資源庫",
-      draft: "Cedar 持倉快照",
+      chatgptRoute: "MCP v4 · ChatGPT Work",
+      claudeRoute: "MCP v4 · Routine",
+      geminiRoute: "平台試用 · Vertex",
+      museRoute: "MCP v4 · 自帶金鑰",
+      chatgptReason: "持股數量未變，股價報價下滑使持倉市值同步回落。",
+      chatgptCheck: "核對收盤報價時間戳記，確認是否涵蓋盤後波動。",
+      claudeReason: "快照期間內未發現拆股或股本稀釋紀錄，變動純屬價格因子。",
+      claudeCheck: "查閱最新季度財報指引與毛利率更新。",
+      geminiReason: "Cedar 同期表現落後同業板塊基準，呈現明顯個股偏離。",
+      geminiCheck: "對照產業 ETF 走勢，區分系統性回檔與個股風險。",
+      museReason: "目前共享的自選股與 YouTube 列表裡尚無能解釋跌勢的事件。",
+      museCheck: "查核公司正式公告並對照追蹤頻道的最新線索。",
+      settings: "資源授權與執行 Agent 範圍",
+      sources: "來自加密資源庫",
+      draft: "Cedar 持倉快照（本機加密 CSV + 匯率）",
+      watchlist: "行情自選股",
+      watchlistNote: "CEDAR · 同業對照 · 延遲快照",
       youtube: "YouTube 關注",
       channel: "Cedar Research Notes · 僅頻道名稱",
-      noSources: "尚未共享資料",
+      noSources: "尚未共享任何資源",
       recipients: "執行任務的 Agent",
-      share: "共享持倉快照",
-      optional: "共享關注的頻道",
-      denied: "請先共享持倉快照。",
-      unassigned: "請選擇執行任務的 Agent。",
+      share: "共享加密持倉快照",
+      shareWatchlist: "共享自選股列表",
+      optional: "共享關注的 YouTube 頻道",
+      denied: "請先共享加密持倉快照以啟動任務。",
+      unassigned: "請至少指派一位 Agent 執行任務。",
       pause: "暫停",
       resume: "繼續",
-      simulation: "本機示範 · 虛構資料",
+      simulation: "本機模擬 · 虛構資料",
     },
   };
-  const authors = { chatgpt: "ChatGPT", muse: "Muse" };
-  const phases = ["movement", "questions", "working", "partial", "complete"];
-  const durations = [3000, 3500, 2500, 3000, 8000];
+
+  const authors = {
+    chatgpt: "ChatGPT",
+    claude: "Claude",
+    gemini: "Gemini",
+    muse: "Muse",
+  };
+  const authorKeys = Object.keys(authors);
+  const phases = ["movement", "questions", "working", "partial1", "partial2", "complete"];
+  const durations = [2800, 3100, 2200, 1700, 1700, 8000];
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
   const dialog = document.createElement("dialog");
   dialog.id = "fc-sample";
@@ -153,8 +194,12 @@
 
   function authorLane(key, name) {
     return `<section class="sample-lane" data-agent="${key}" aria-labelledby="fc-author-${key}">
-      <header><span class="sample-author-dot" aria-hidden="true"></span>
-        <h4 id="fc-author-${key}">${name}</h4><span class="sample-sr" data-agent-state></span></header>
+      <header>
+        <span class="sample-author-dot" aria-hidden="true"></span>
+        <h4 id="fc-author-${key}">${name}</h4>
+        <span class="sample-route-tag" data-word="${key}Route"></span>
+        <span class="sample-sr" data-agent-state></span>
+      </header>
       <div class="sample-reading" data-agent-pending><i aria-hidden="true"></i><span data-word="waiting"></span></div>
       <article data-sample-report="${key}" aria-labelledby="fc-author-${key}" hidden>
         <p><b data-word="reason"></b> <span data-word="${key}Reason"></span></p>
@@ -204,13 +249,19 @@
       <details data-sample-access><summary data-word="settings"></summary>
         <div class="sample-access-panel"><section data-sample-bundle><h3 data-word="sources"></h3>
           <p data-source-item="shared"><b data-word="draft"></b><span data-sample-brief><span data-word="context"></span> · <span data-word="position"></span> · <span data-word="flat"></span></span></p>
-          <p data-source-item="youtube"><b data-word="youtube"></b><span data-word="channel"></span></p><p data-no-sources data-word="noSources" hidden></p>
+          <p data-source-item="watchlist"><b data-word="watchlist"></b><span data-word="watchlistNote"></span></p>
+          <p data-source-item="youtube"><b data-word="youtube"></b><span data-word="channel"></span></p>
+          <p data-no-sources data-word="noSources" hidden></p>
         </section>
         <div class="sample-options">
           <label><input type="checkbox" name="shared" checked><span data-word="share"></span></label>
+          <label><input type="checkbox" name="watchlist" checked><span data-word="shareWatchlist"></span></label>
           <label><input type="checkbox" name="youtube" checked><span data-word="optional"></span></label>
           <fieldset><legend data-word="recipients"></legend>
-            <label><input type="checkbox" name="chatgpt" checked>ChatGPT</label><label><input type="checkbox" name="muse" checked>Muse</label>
+            <label><input type="checkbox" name="chatgpt" checked>ChatGPT</label>
+            <label><input type="checkbox" name="claude" checked>Claude</label>
+            <label><input type="checkbox" name="gemini" checked>Gemini</label>
+            <label><input type="checkbox" name="muse" checked>Muse</label>
           </fieldset></div></div>
       </details>
     </div>
@@ -224,7 +275,7 @@
   const get = (selector) => dialog.querySelector(selector);
   const scope = () =>
     Object.fromEntries(
-      ["shared", "youtube", ...Object.keys(authors)].map((key) => [
+      ["shared", "watchlist", "youtube", ...authorKeys].map((key) => [
         key,
         get(`input[name="${key}"]`).checked,
       ]),
@@ -237,34 +288,45 @@
   let remaining = durations[0];
   let paused = false;
 
+  function filedCountForStage(assignedCount) {
+    if (stage < 3) return 0;
+    if (stage === 3) return Math.min(1, assignedCount);
+    if (stage === 4) return Math.min(2, assignedCount);
+    return assignedCount;
+  }
+
   function render() {
     const words = messages[language];
     const allowed = scope();
-    const assigned = Object.keys(authors).filter((key) => allowed.shared && allowed[key]);
+    const assigned = authorKeys.filter((key) => allowed.shared && allowed[key]);
     const phase = assigned.length ? phases[stage] : "blocked";
     dialog.dataset.phase = phase;
     dialog.dataset.paused = String(paused || document.hidden);
     for (const el of dialog.querySelectorAll("[data-source-item]"))
       el.hidden = !allowed[el.dataset.sourceItem];
-    get("[data-no-sources]").hidden = allowed.shared || allowed.youtube;
+    get("[data-no-sources]").hidden = allowed.shared || allowed.watchlist || allowed.youtube;
     get("[data-sample-context]").hidden = stage === 0 || !assigned.length;
     get("[data-sample-movement]").hidden = phase !== "movement";
     get("[data-sample-questions]").hidden = phase !== "questions";
     get("[data-sample-results]").hidden = stage < 2 || !assigned.length;
     get("[data-assignment]").textContent =
       assigned.length === 1 ? words.single.replace("{name}", authors[assigned[0]]) : words.dispatch;
-    const progress = Math.min(stage, 3);
+
+    const progress = stage === 5 ? 3 : Math.min(stage, 2);
     [...dialog.querySelectorAll("[data-track]")].forEach((el, index) => {
       el.dataset.progress =
         !assigned.length || index > progress ? "upcoming" : index === progress ? "current" : "done";
       if (assigned.length && index === progress) el.setAttribute("aria-current", "step");
       else el.removeAttribute("aria-current");
     });
+
+    const targetFiled = filedCountForStage(assigned.length);
     let count = 0;
-    for (const key of Object.keys(authors)) {
+    for (const key of authorKeys) {
       const lane = get(`[data-agent="${key}"]`);
-      const selected = assigned.includes(key);
-      const filed = selected && (stage === 4 || (stage === 3 && key === assigned[0]));
+      const pos = assigned.indexOf(key);
+      const selected = pos !== -1;
+      const filed = selected && pos < targetFiled;
       lane.dataset.state = !selected ? "off" : filed ? "filed" : stage >= 2 ? "working" : "queued";
       lane.hidden = !selected;
       lane.querySelector("[data-agent-state]").textContent = filed ? words.filed : words.research;
@@ -274,7 +336,7 @@
     }
     get("#fc-results-title").textContent = count ? words.returned : words.research;
     get("[data-sample-count]").dataset.count = String(count);
-    get("[data-sample-count]").textContent = words.counts[count];
+    get("[data-sample-count]").textContent = words.counts[count] || count + " / 4";
     const empty = get("[data-sample-empty]");
     empty.hidden = !!assigned.length;
     empty.textContent = allowed.shared ? words.unassigned : words.denied;
@@ -285,6 +347,7 @@
       words.movement,
       words.why + " " + words.next,
       words.research,
+      words.counts[count],
       words.counts[count],
       words.returned + " · " + words.counts[count],
     ];
@@ -315,7 +378,14 @@
     cancelTimer();
     if (dialog.dataset.phase === "blocked") return;
     const allowed = scope();
-    stage = stage === 2 && !(allowed.chatgpt && allowed.muse) ? 4 : (stage + 1) % phases.length;
+    const assignedCount = authorKeys.filter((key) => allowed[key]).length;
+    if (stage === 2 && assignedCount <= 1) {
+      stage = 5;
+    } else if (stage === 3 && assignedCount <= 2) {
+      stage = 5;
+    } else {
+      stage = (stage + 1) % phases.length;
+    }
     remaining = durations[stage];
     render();
     schedule();
@@ -327,7 +397,6 @@
     if (resetPlayback) paused = motion.matches;
     remaining = durations[stage];
     const graphic = get("[data-sample-movement]");
-    // A new assignment restarts the chart even if the first stage is already visible.
     graphic.hidden = true;
     graphic.getBoundingClientRect();
     render();
