@@ -1,12 +1,17 @@
 """Read and verify the committed User vault authority and recorded migration proof."""
 
+import copy
+import hashlib
 import os
+from collections import OrderedDict
+from threading import Lock
 from typing import Literal
 
 from google.cloud import firestore
 from pydantic import ValidationError
 
 from folioview_shared.encrypted.constants import CONTRACT_VERSION
+from folioview_shared.encrypted.crypto import _signed_parts
 from folioview_shared.encrypted.errors import ContractError
 from folioview_shared.encrypted.jsonutil import canonical_json, strict_json_loads
 from folioview_shared.encrypted.private_resources import (
@@ -19,6 +24,7 @@ from folioview_shared.identity import owner_key
 
 from ..firestore_reads import read_documents
 from ..resources import FirestoreUserResourceStore, ResourceUnavailable, SQLiteUserResourceStore
+from .legacy_baselines import store_cache_key
 from .recovery import COLLECTION as HEADS
 from .recovery import (
     ClosedModel,
@@ -41,6 +47,26 @@ WITNESSES = "user_private_handover_witnesses"
 HANDOVERS = "user_private_handover_receipts"
 ARCHIVE_RECORDS = "user_private_archive_records"
 _BYTES_FIELDS = {HEADS: "view", HISTORY: "entry", HANDOVERS: "record", ARCHIVE_RECORDS: "record"}
+_MAX_VERIFIED_START_CACHE = 128
+_VERIFIED_START_CACHE: OrderedDict[tuple, tuple] = OrderedDict()
+_VERIFIED_START_LOCK = Lock()
+
+
+def clear_verified_start_cache():
+    with _VERIFIED_START_LOCK:
+        _VERIFIED_START_CACHE.clear()
+
+
+def evict_verified_start_cache(store, owner, vault=None):
+    target_store = store_cache_key(store)
+    with _VERIFIED_START_LOCK:
+        stale = [
+            key
+            for key in _VERIFIED_START_CACHE
+            if key[0] == target_store and key[1] == owner and (vault is None or key[2] == vault)
+        ]
+        for key in stale:
+            _VERIFIED_START_CACHE.pop(key, None)
 
 
 class FrozenScope(ClosedModel):
@@ -117,10 +143,34 @@ class UserAuthorityCutover:
         evidence, _ = self.verified_start(uid, vault, nonce, now=now, allow_deleted=allow_deleted)
         return evidence
 
-    def verified_start(self, uid, vault, nonce, *, now, allow_deleted=False, prefetched=None):
+    def verified_start(
+        self, uid, vault, nonce, *, now, allow_deleted=False, prefetched=None, use_cache=False
+    ):
         validate_schema("OperationIdentifier", nonce)
         self._named_store()
         owner = owner_key(uid)
+        store_key = store_cache_key(self.store) if use_cache else None
+
+        def build_reply(head, first, root_jwk, first_bundle, stored):
+            reply = {
+                "contractVersion": CONTRACT_VERSION,
+                "profile": "folioview.owner-registry-start-evidence.v1",
+                "nonce": nonce,
+                "ownerSubject": owner,
+                "vaultId": vault,
+                "rootKeyId": head.rootKeyId,
+                "vaultVersion": head.vaultVersion,
+                "archive": head.archive.model_dump(),
+                "registry": head.registry.model_dump(),
+                "registryStart": first,
+                "sourcesDigest": head.sourcesDigest,
+                "rootJwk": root_jwk,
+                "signedTransition": stored["signedTransition"],
+                "firstBundle": first_bundle,
+            }
+            if len(canonical_json(reply)) > MAX_REGISTRY_PAGE_BYTES:
+                raise ContractError("payload_too_large")
+            return reply
 
         def snapshot(read, _create):
             stored, raw_head = (
@@ -134,6 +184,42 @@ class UserAuthorityCutover:
             ):
                 raise ContractError("key_authorization_required")
             first = receipt.registryStart.model_dump()
+            cache_key = None
+            if use_cache:
+                transition_digest = hashlib.sha256(
+                    canonical_json(stored["signedTransition"])
+                ).hexdigest()
+                cache_key = (
+                    store_key,
+                    owner,
+                    vault,
+                    receipt.baselineDigest,
+                    head.rootKeyId,
+                    first["registryEpoch"],
+                    first["registrySequence"],
+                    transition_digest,
+                )
+                with _VERIFIED_START_LOCK:
+                    cached = _VERIFIED_START_CACHE.get(cache_key)
+                    if cached is not None:
+                        _VERIFIED_START_CACHE.move_to_end(cache_key)
+                if (
+                    cached is not None
+                    and not isinstance(now, bool)
+                    and type(now) is int
+                    and now >= cached[3]
+                ):
+                    root_jwk, first_bundle, accepted, _ = cached
+                    return (
+                        build_reply(
+                            head,
+                            first,
+                            copy.deepcopy(root_jwk),
+                            copy.deepcopy(first_bundle),
+                            stored,
+                        ),
+                        accepted,
+                    )
             key = _index(owner, vault, first["registryEpoch"], first["registrySequence"])
             entry = read(((HISTORY, key),))[0]
             if (
@@ -155,25 +241,20 @@ class UserAuthorityCutover:
             )
             if accepted.head() != first:
                 raise ContractError("registry_conflict")
-            reply = {
-                "contractVersion": CONTRACT_VERSION,
-                "profile": "folioview.owner-registry-start-evidence.v1",
-                "nonce": nonce,
-                "ownerSubject": owner,
-                "vaultId": vault,
-                "rootKeyId": head.rootKeyId,
-                "vaultVersion": head.vaultVersion,
-                "archive": head.archive.model_dump(),
-                "registry": head.registry.model_dump(),
-                "registryStart": first,
-                "sourcesDigest": head.sourcesDigest,
-                "rootJwk": entry["rootJwk"],
-                "signedTransition": stored["signedTransition"],
-                "firstBundle": entry["bundle"],
-            }
-            if len(canonical_json(reply)) > MAX_REGISTRY_PAGE_BYTES:
-                raise ContractError("payload_too_large")
-            return reply, accepted
+            if use_cache and cache_key is not None:
+                _, transition_payload = _signed_parts(stored["signedTransition"])
+                min_valid_now = max(accepted.registry.issued_at, transition_payload["issuedAt"])
+                with _VERIFIED_START_LOCK:
+                    _VERIFIED_START_CACHE[cache_key] = (
+                        copy.deepcopy(entry["rootJwk"]),
+                        copy.deepcopy(entry["bundle"]),
+                        accepted,
+                        min_valid_now,
+                    )
+                    _VERIFIED_START_CACHE.move_to_end(cache_key)
+                    while len(_VERIFIED_START_CACHE) > _MAX_VERIFIED_START_CACHE:
+                        _VERIFIED_START_CACHE.popitem(last=False)
+            return build_reply(head, first, entry["rootJwk"], entry["bundle"], stored), accepted
 
         try:
             return self._transaction(snapshot, writes=False)

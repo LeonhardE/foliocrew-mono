@@ -111,7 +111,7 @@ class RegistryUpdateTests(unittest.TestCase):
         bundles = [self.fixture.packet["firstBundle"]]
         request = self.request
         root = self.fixture.vault["rootJwk"]
-        for offset in range(13):
+        for offset in range(registry_pages.HISTORY_READ_BATCH_SIZE + 1):
             receipt = self.writer.update(fixture.UID, request)
             bundles.append(request.registryBundle)
             checkpoint = verify_jws(
@@ -142,12 +142,15 @@ class RegistryUpdateTests(unittest.TestCase):
             evidence, registry, verified = current_registry(
                 self.cutover, fixture.UID, fixture.VAULT, 1001
             )
-        self.assertEqual(verify.call_count, 13)
+        self.assertEqual(verify.call_count, registry_pages.HISTORY_READ_BATCH_SIZE + 1)
         self.assertTrue(all(call.kwargs["previous"] is not None for call in verify.call_args_list))
         self.assertEqual(verified, bundles)
         self.assertEqual(evidence["registry"], receipt["registry"])
         self.assertEqual(registry.checkpoint_digest, receipt["registry"]["checkpointDigest"])
-        self.assertEqual([len(call.args[2]) for call in read.call_args_list], [12, 1])
+        self.assertEqual(
+            [len(call.args[2]) for call in read.call_args_list],
+            [registry_pages.HISTORY_READ_BATCH_SIZE, 1],
+        )
 
     def test_corrupt_successor_fails_as_unavailable_without_exposing_a_partial_chain(self):
         self.writer.update(fixture.UID, self.request)

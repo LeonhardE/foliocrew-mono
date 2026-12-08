@@ -1,7 +1,10 @@
 """Immutable User-side baselines for migration of an existing encrypted vault."""
 
 import hashlib
+import os
 import re
+from collections import OrderedDict
+from threading import Lock
 
 from google.cloud import firestore
 
@@ -31,6 +34,41 @@ _VAULT_FIELDS = {
 }
 _DIGEST = re.compile(r"[a-f0-9]{64}\Z")
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
+_MAX_BASELINE_CACHE = 128
+_BASELINE_CACHE: OrderedDict[tuple, bytes] = OrderedDict()
+_BASELINE_CACHE_LOCK = Lock()
+
+
+def store_cache_key(store):
+    """Identify distinct backing stores so tests never share cached entries."""
+    if isinstance(store, SQLiteUserResourceStore):
+        return ("sqlite", os.path.abspath(str(store.path)))
+    if isinstance(store, FirestoreUserResourceStore):
+        client = store.client
+        return (
+            "firestore",
+            id(client),
+            getattr(client, "_database", None),
+            id(getattr(client, "_firestore_api_internal", None)),
+        )
+    return (type(store).__qualname__, id(store))
+
+
+def clear_baseline_cache():
+    with _BASELINE_CACHE_LOCK:
+        _BASELINE_CACHE.clear()
+
+
+def evict_baseline_cache(store, owner, vault=None):
+    target_store = store_cache_key(store)
+    with _BASELINE_CACHE_LOCK:
+        stale = [
+            key
+            for key in _BASELINE_CACHE
+            if key[0] == target_store and key[1] == owner and (vault is None or key[2] == vault)
+        ]
+        for key in stale:
+            _BASELINE_CACHE.pop(key, None)
 
 
 def _sha(value):
@@ -264,6 +302,8 @@ class LegacyVaultBaselines:
                     db.executemany(
                         f"DELETE FROM {COLLECTION} WHERE key=?", [(key,) for key in keys]
                     )
+                if apply and keys:
+                    evict_baseline_cache(self.store, owner, vault)
                 return len(keys)
 
         query = self._collection().select(["body"]).order_by("__name__").limit(64)
@@ -291,10 +331,18 @@ class LegacyVaultBaselines:
                 batch.commit(timeout=10)
             if keys and next(inventory(), None) is not None:
                 raise ContractError("authorization_unavailable")
+        if apply and keys:
+            evict_baseline_cache(self.store, owner, vault)
         return len(keys)
 
     def read(self, owner, vault, digest):
         key = self._key(owner, vault, digest)
+        cache_key = (store_cache_key(self.store), owner, vault, digest)
+        with _BASELINE_CACHE_LOCK:
+            cached = _BASELINE_CACHE.get(cache_key)
+            if cached is not None:
+                _BASELINE_CACHE.move_to_end(cache_key)
+                return cached
         if isinstance(self.store, SQLiteUserResourceStore):
             with self.store.connection() as db:
                 raw = self._read_local(db, key)
@@ -311,4 +359,9 @@ class LegacyVaultBaselines:
             or stored.get("vaultId") != vault
         ):
             raise ContractError("recipient_binding_mismatch")
+        with _BASELINE_CACHE_LOCK:
+            _BASELINE_CACHE[cache_key] = raw
+            _BASELINE_CACHE.move_to_end(cache_key)
+            while len(_BASELINE_CACHE) > _MAX_BASELINE_CACHE:
+                _BASELINE_CACHE.popitem(last=False)
         return raw
