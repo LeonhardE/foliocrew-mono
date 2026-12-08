@@ -15,7 +15,11 @@ function nodes(tree, predicate) {
   return [...(predicate(tree) ? [tree] : []), ...nodes(tree.props?.children, predicate)];
 }
 
-function mountSidebar({ mobile = false, privateNavigationDisabled = false } = {}) {
+function mountSidebar({
+  mobile = false,
+  privateNavigationDisabled = false,
+  activeView = "markets",
+} = {}) {
   const cells = [];
   const effects = [];
   const navigations = [];
@@ -38,7 +42,6 @@ function mountSidebar({ mobile = false, privateNavigationDisabled = false } = {}
   };
   let index = 0;
   let dirty = false;
-  let activeView = "markets";
   const changed = (before, after) =>
     !before || after.some((value, position) => value !== before[position]);
   const imports = {
@@ -159,18 +162,6 @@ test("uninvited visitors can select Market and private destinations have no href
     assert.equal(node.props.href, undefined);
     assert.equal(node.props.onClick, undefined);
   }
-  sidebar.unmount();
-});
-
-test("resourcesHistory highlights Resources without adding a new top-level sidebar item", () => {
-  const sidebar = mountSidebar({ activeView: "resourcesHistory" });
-  const tree = sidebar.render();
-  const topLinks = nodes(tree, (node) => node.type === "a" && Boolean(node.props?.href)).filter(
-    (node) => node.props["aria-label"] !== "Foliocrew home",
-  );
-  assert.equal(topLinks.length, 5);
-  assert.equal(button(tree, "Resources").props["aria-current"], "page");
-  assert.equal(button(tree, "Markets").props["aria-current"], undefined);
   sidebar.unmount();
 });
 

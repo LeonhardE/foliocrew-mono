@@ -652,9 +652,9 @@
         "mismatch": "Revision link mismatch",
         "legacy": "Pre-history baseline"
       },
-      "summaryAdded": "{count, plural, one {# added} other {# added}}",
-      "summaryChanged": "{count, plural, one {# changed} other {# changed}}",
-      "summaryRemoved": "{count, plural, one {# removed} other {# removed}}",
+      "summaryAdded": "{count} added",
+      "summaryChanged": "{count} changed",
+      "summaryRemoved": "{count} removed",
       "noChanges": "No position or cash changes detected.",
       "baselineMissing": "Previous revision could not be decrypted to compute diff.",
       "undecryptable": "This revision could not be decrypted on this device.",
