@@ -789,3 +789,126 @@ class BatchActivationAndReadinessTests(unittest.TestCase):
             )
             self.assertEqual(deleted.status_code, 200, deleted.text)
             self.assertEqual(deleted.json()["items"], [])
+
+    def test_ack_and_delete_readiness_under_deferred_firestore_tx_writes(self):
+        import copy
+
+        body = self.f.task_body(resources=[{"ref": self.watchlist_ref, "sourceEpoch": 1}])
+        task_fp = signing_input_fingerprint(body["envelope"]["signedObject"])
+        self.tasks.create(UID, body, "synthetic_oauth_task_create_1", self.f.kid("device_sig"))
+        muse_identity = self.store.transact(
+            lambda u: stored_identity(u, self.f.owner, self.f.vault, CONNECTION)
+        )["identity"]
+        rules_op, rules_cmd = self._sign_control("set_rules", schedule=None)
+        projected_def = {
+            "taskVersion": 1,
+            "executionEpoch": 1,
+            "ruleVersion": 1,
+            "lifecycleEpoch": 1,
+            "definitionVersion": 1,
+        }
+        pub_op, carrier, pub_fp = self._task_carrier(CONNECTION, muse_identity, task_fp)
+        assign_op, assign_cmd = self._sign_control(
+            "set_assignment",
+            definition=projected_def,
+            slot=self.muse_slot,
+            identity=muse_identity,
+            fingerprint=pub_fp,
+        )
+        batch_body = {
+            "contractVersion": CONTRACT_VERSION,
+            "profile": TASK_CENTER_BATCH_ACTIVATION_PROFILE,
+            "setRules": {"operationId": rules_op, "command": rules_cmd},
+            "removeAssignments": [],
+            "providers": [
+                {
+                    "provider": "muse",
+                    "connectionId": CONNECTION,
+                    "resourceConsent": None,
+                    "publications": [
+                        {
+                            "kind": "task",
+                            "operationId": pub_op,
+                            "carrier": carrier,
+                            "resolveResource": False,
+                        }
+                    ],
+                    "setAssignment": {"operationId": assign_op, "command": assign_cmd},
+                    "serverSealedAgentKeys": None,
+                }
+            ],
+        }
+        batch_out = self.owner.activate_batch(
+            UID, self.f.vault, TASK, batch_body, "batch_op_deferred_tx_0001"
+        )
+        aid = batch_out["providerReceipts"][0]["assignmentReceipt"]["assignment"]["assignmentId"]
+
+        orig_transact = self.store.transact
+
+        class DeferredTxUnit:
+            def __init__(self, inner):
+                self._inner = inner
+                self._wrote = False
+                self._ops = []
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+            def get(self, path):
+                if self._wrote:
+                    raise AssertionError(f"Firestore transaction read after write: {path}")
+                return self._inner.get(path)
+
+            def get_many(self, paths, *, field_paths=None):
+                if self._wrote:
+                    raise AssertionError(f"Firestore transaction get_many after write: {paths}")
+                return self._inner.get_many(paths, field_paths=field_paths)
+
+            def put(self, path, value):
+                self._wrote = True
+                self._ops.append(("put", path, copy.deepcopy(value)))
+
+            def delete(self, path):
+                self._wrote = True
+                self._ops.append(("delete", path, None))
+
+            def flush(self):
+                for kind, path, val in self._ops:
+                    if kind == "put":
+                        self._inner.put(path, val)
+                    else:
+                        self._inner.delete(path)
+
+        def deferred_transact(fn):
+            def wrapped(inner_unit):
+                proxy = DeferredTxUnit(inner_unit)
+                out = fn(proxy)
+                proxy.flush()
+                return out
+
+            return orig_transact(wrapped)
+
+        ack_payload = {
+            "contractVersion": CONTRACT_VERSION,
+            "profile": EXECUTOR_READINESS_PROFILE,
+            "assignmentId": aid,
+            "provider": "muse",
+            "confirmedTaskVersion": 1,
+            "confirmedExecutionEpoch": 1,
+            "confirmedRuleVersion": 1,
+            "confirmedAssignmentVersion": 1,
+            "confirmedRoute": "mcp",
+            "confirmedConnectionId": CONNECTION,
+            "confirmationKind": "external_schedule",
+        }
+        with patch.object(self.store, "transact", side_effect=deferred_transact):
+            posted = self.owner.ack_readiness(UID, self.f.vault, TASK, ack_payload)
+        self.assertEqual(len(posted["items"]), 1)
+        self.assertFalse(posted["items"][0]["stale"])
+        self.assertEqual(posted["items"][0]["ack"]["assignmentId"], aid)
+        self.assertEqual(self.owner.readiness_state(UID, self.f.vault, TASK), posted)
+
+        with patch.object(self.store, "transact", side_effect=deferred_transact):
+            cleared = self.owner.delete_readiness(UID, self.f.vault, TASK, aid)
+        self.assertEqual(cleared["items"], [])
+        self.assertEqual(self.owner.readiness_state(UID, self.f.vault, TASK)["items"], [])

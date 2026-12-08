@@ -24,7 +24,7 @@ def readiness_path(owner, vault, task, assignment_id):
     return document_path("hub_center_readiness", owner, vault, task, assignment_id)
 
 
-def read_task_readiness(unit, owner, vault, task, state, *, definition_entry=None):
+def read_task_readiness(unit, owner, vault, task, state, *, definition_entry=None, overrides=None):
     """Build live version-checked readiness state for a task without touching execution fences."""
     active_definition = None
     rules_entry = state.get("rules")
@@ -51,9 +51,10 @@ def read_task_readiness(unit, owner, vault, task, state, *, definition_entry=Non
     items = []
     if raw_ids:
         paths = [readiness_path(owner, vault, task, ident) for ident in raw_ids]
-        rows = unit.get_many(paths)
+        fetch_paths = paths if overrides is None else [p for p in paths if p not in overrides]
+        rows = unit.get_many(fetch_paths) if fetch_paths else {}
         for ident, path in zip(raw_ids, paths, strict=True):
-            row = rows.get(path)
+            row = overrides[path] if overrides is not None and path in overrides else rows.get(path)
             if row is None:
                 continue
             try:
@@ -168,9 +169,19 @@ def ack_readiness(service, uid, vault, task, payload):
                 "authority": READINESS_AUTHORITY,
             }
         )
-        unit.put(readiness_path(owner, vault, task, assignment_id), ack)
+        target_path = readiness_path(owner, vault, task, assignment_id)
         state = service._state(unit, owner, vault, task, meta)
-        return read_task_readiness(unit, owner, vault, task, state, definition_entry=row)
+        result = read_task_readiness(
+            unit,
+            owner,
+            vault,
+            task,
+            state,
+            definition_entry=row,
+            overrides={target_path: ack},
+        )
+        unit.put(target_path, ack)
+        return result
 
     return service.store.transact(write)
 
@@ -185,9 +196,19 @@ def delete_readiness(service, uid, vault, task, assignment_id):
 
         owner, _, _, meta = service._owner_task(unit, uid, vault, task, user_scope=user_scope)
         require_visible(unit, owner, vault, task)
-        unit.delete(readiness_path(owner, vault, task, assignment_id))
+        target_path = readiness_path(owner, vault, task, assignment_id)
         state = service._state(unit, owner, vault, task, meta)
         row = definition_row(unit, owner, vault, task)
-        return read_task_readiness(unit, owner, vault, task, state, definition_entry=row)
+        result = read_task_readiness(
+            unit,
+            owner,
+            vault,
+            task,
+            state,
+            definition_entry=row,
+            overrides={target_path: None},
+        )
+        unit.delete(target_path)
+        return result
 
     return service.store.transact(write)
