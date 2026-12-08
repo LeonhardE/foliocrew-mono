@@ -577,7 +577,7 @@ export function computeExecutorReadiness({
     }
 
     if (provider === "muse" && route === "mcp") {
-      if (scheduled && plan?.status === "enabled" && plan?.currentAssignment) {
+      if (scheduled && plan?.status === "enabled" && plan?.currentAssignment !== false) {
         return make({
           tone: "positive",
           source: "agent_reported",
