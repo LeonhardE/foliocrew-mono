@@ -235,6 +235,28 @@ function hubOwnerRule(path: string, method: PrivateMethod): EncryptedRule | null
       if (/\/operations\/[^/]+\/cancel$/.test(pathname))
         return { keys: ["contractVersion", "fingerprint"] };
       if (/\/(maintenance|cancel)$/.test(pathname)) return { keys: ["contractVersion"] };
+      if (pathname.endsWith("/activation-contexts/query"))
+        return { keys: ["contractVersion", "profile", "providers"] };
+      if (pathname.endsWith("/activate-batch"))
+        return {
+          keys: ["contractVersion", "profile", "setRules", "removeAssignments", "providers"],
+        };
+      if (pathname.endsWith("/readiness"))
+        return {
+          keys: [
+            "contractVersion",
+            "profile",
+            "assignmentId",
+            "provider",
+            "confirmedTaskVersion",
+            "confirmedExecutionEpoch",
+            "confirmedRuleVersion",
+            "confirmedAssignmentVersion",
+            "confirmedRoute",
+            "confirmedConnectionId",
+            "confirmationKind",
+          ],
+        };
       return { keys: ["contractVersion", "request"] };
     })();
     rule = {

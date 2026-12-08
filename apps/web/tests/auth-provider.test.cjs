@@ -4050,3 +4050,123 @@ for (const [bytes, status] of [
       await f.close();
     }
   });
+
+test("actual AuthProvider admits batch activation and readiness payloads and rejects malformed bodies", async () => {
+  const seen = [];
+  const h = mountProvider({
+    fetchOwnerConfig: async () => configResponse(false, true),
+    fetchProfile: async (url, options) => {
+      if (url.endsWith("/api/v1/me")) return profileResponse("a");
+      seen.push({ url, method: options?.method, headers: options?.headers });
+      return Response.json({ ok: true });
+    },
+  });
+  try {
+    h.emitUser(user("a"));
+    await settle();
+    const key = h.actions.sessionKey;
+    assert.ok(key);
+    const CONTRACT = "folioview.agent-workspace.v2.0";
+
+    const ctxPath = "/api/v3/provider-connections/vault_A/activation-contexts/query";
+    await h.actions.requestPrivate("agent-hub", ctxPath, key, {
+      method: "POST",
+      json: {
+        contractVersion: CONTRACT,
+        profile: "folioview.persistent-activation-context-batch.v1",
+        providers: ["muse", "chatgpt"],
+      },
+    });
+    await assert.rejects(
+      h.actions.requestPrivate("agent-hub", ctxPath, key, {
+        method: "POST",
+        json: { contractVersion: CONTRACT, request: {} },
+      }),
+      /Invalid private API request/,
+    );
+
+    const batchPath = "/api/v3/task-center/vault_A/tasks/task_A/activate-batch";
+    await h.actions.requestPrivate("agent-hub", batchPath, key, {
+      method: "POST",
+      headers: { "Idempotency-Key": "batch_0123456789012345678901" },
+      json: {
+        contractVersion: CONTRACT,
+        profile: "folioview.task-center-batch-activation.v1",
+        setRules: null,
+        removeAssignments: [],
+        providers: [],
+      },
+    });
+    await assert.rejects(
+      h.actions.requestPrivate("agent-hub", batchPath, key, {
+        method: "POST",
+        json: {
+          contractVersion: CONTRACT,
+          profile: "folioview.task-center-batch-activation.v1",
+          setRules: null,
+          removeAssignments: [],
+          providers: [],
+        },
+      }),
+      /Invalid private API request/,
+    );
+    await assert.rejects(
+      h.actions.requestPrivate("agent-hub", batchPath, key, {
+        method: "POST",
+        headers: { "Idempotency-Key": "batch_0123456789012345678901" },
+        json: { contractVersion: CONTRACT, request: {} },
+      }),
+      /Invalid private API request/,
+    );
+
+    const readinessPath = "/api/v3/task-center/vault_A/tasks/task_A/readiness";
+    await h.actions.requestPrivate("agent-hub", readinessPath, key, { method: "GET" });
+    await h.actions.requestPrivate("agent-hub", readinessPath, key, {
+      method: "POST",
+      json: {
+        contractVersion: CONTRACT,
+        profile: "folioview.executor-readiness.v1",
+        assignmentId: "assign_A",
+        provider: "muse",
+        confirmedTaskVersion: 1,
+        confirmedExecutionEpoch: 1,
+        confirmedRuleVersion: 1,
+        confirmedAssignmentVersion: 1,
+        confirmedRoute: "mcp",
+        confirmedConnectionId: "conn_A",
+        confirmationKind: "external_schedule",
+      },
+    });
+    await assert.rejects(
+      h.actions.requestPrivate("agent-hub", readinessPath, key, {
+        method: "POST",
+        json: { contractVersion: CONTRACT, request: {} },
+      }),
+      /Invalid private API request/,
+    );
+
+    const deletePath = readinessPath + "/assign_A";
+    await h.actions.requestPrivate("agent-hub", deletePath, key, { method: "DELETE" });
+    await assert.rejects(
+      h.actions.requestPrivate("agent-hub", deletePath, key, {
+        method: "DELETE",
+        json: { contractVersion: CONTRACT },
+      }),
+      /Invalid private API request/,
+    );
+
+    assert.equal(seen.length, 5);
+    assert.deepEqual(
+      seen.map((entry) => [entry.method, entry.url]),
+      [
+        ["POST", "/api/private/agent-hub" + ctxPath],
+        ["POST", "/api/private/agent-hub" + batchPath],
+        ["GET", "/api/private/agent-hub" + readinessPath],
+        ["POST", "/api/private/agent-hub" + readinessPath],
+        ["DELETE", "/api/private/agent-hub" + deletePath],
+      ],
+    );
+  } finally {
+    h.unmount();
+  }
+});
