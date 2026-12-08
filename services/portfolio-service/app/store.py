@@ -223,6 +223,13 @@ def stored_document(value: dict, *, path: str, project: str, database: str) -> d
     return data
 
 
+def _history_page_args(owner: str, source: str, before_revision: int | None, limit: int) -> None:
+    if not owner or not source or type(limit) is not int or not 1 <= limit <= 21:
+        raise StoreUnavailable
+    if before_revision is not None and (type(before_revision) is not int or before_revision < 1):
+        raise StoreUnavailable
+
+
 class SQLiteTransaction:
     def __init__(self, connection, store):
         self.connection = connection
@@ -275,6 +282,34 @@ class SQLiteTransaction:
             (after or collection + "/", collection + "0", *values, limit),
         )
         return list(rows)
+
+    def snapshot_history_page(
+        self, owner: str, source: str, *, before_revision: int | None = None, limit: int = 10
+    ) -> list[dict]:
+        _history_page_args(owner, source, before_revision, limit)
+        condition = (
+            "json_extract(body, '$.ownerSubject') = ? AND json_extract(body, '$.sourceId') = ?"
+        )
+        values: list[object] = [owner, source]
+        if before_revision is not None:
+            condition += " AND json_extract(body, '$.revision') < ?"
+            values.append(before_revision)
+        rows = self.connection.execute(
+            "SELECT path, body FROM portfolio_documents WHERE path > ? AND path < ? AND "
+            + condition
+            + " ORDER BY json_extract(body, '$.revision') DESC LIMIT ?",
+            ("portfolio_snapshots/", "portfolio_snapshots0", *values, limit),
+        ).fetchall()
+        result = []
+        for path, body in rows:
+            try:
+                value = strict_json_loads(body, max_bytes=MAX_STORED_DOCUMENT_BYTES)
+            except ContractError:
+                raise StoreUnavailable from None
+            if type(value) is not dict:
+                raise StoreUnavailable
+            result.append(_read_document(value, path=path))
+        return result
 
     def get_many(self, paths: list[str]) -> dict:
         _batch_paths(paths)
@@ -400,6 +435,29 @@ class FirestoreTransaction:
             (row.reference.path, row.get("ownerSubject"), row.to_dict().get("sourceId"))
             for row in query.stream(transaction=self.transaction, timeout=4, retry=None)
         ]
+
+    def snapshot_history_page(
+        self, owner: str, source: str, *, before_revision: int | None = None, limit: int = 10
+    ) -> list[dict]:
+        from google.cloud import firestore
+        from google.cloud.firestore_v1.base_query import FieldFilter
+
+        _history_page_args(owner, source, before_revision, limit)
+        query = (
+            self.store.client.collection("portfolio_snapshots")
+            .where(filter=FieldFilter("ownerSubject", "==", owner))
+            .where(filter=FieldFilter("sourceId", "==", source))
+        )
+        if before_revision is not None:
+            query = query.where(filter=FieldFilter("revision", "<", before_revision))
+        query = query.order_by("revision", direction=firestore.Query.DESCENDING).limit(limit)
+        result = []
+        for row in query.stream(transaction=self.transaction, timeout=4, retry=None):
+            value = row.to_dict()
+            if type(value) is not dict:
+                raise StoreUnavailable
+            result.append(_read_document(value, path=row.reference.path))
+        return result
 
     def get_many(self, paths: list[str]) -> dict:
         _batch_paths(paths)
