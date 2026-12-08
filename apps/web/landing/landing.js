@@ -25,7 +25,7 @@
     en: english,
     "zh-Hans": {
       sysBadge: "4 AGENT · 端到端加密",
-      category: "加密投资研究 Agent 枢纽 · 4 大模型",
+      category: "投资研究 Agent 平台",
       t0a: "一份简报，",
       t0b: "四位 Agent。",
       b0: "Cedar 股价回落，其余持仓保持平稳。将同一份加密简报分发给 ChatGPT、Claude、Gemini 与 Muse，平行对照四种独立研判。",
@@ -84,7 +84,7 @@
     },
     "zh-Hant": {
       sysBadge: "4 AGENT · 端對端加密",
-      category: "加密投資研究 Agent 樞紐 · 4 大模型",
+      category: "投資研究 Agent 平台",
       t0a: "一份簡報，",
       t0b: "四位 Agent。",
       b0: "Cedar 股價回落，其餘持倉表現平穩。將同一份加密簡報分派給 ChatGPT、Claude、Gemini 與 Muse，平行對照四種獨立研判。",
