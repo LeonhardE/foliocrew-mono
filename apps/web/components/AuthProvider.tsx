@@ -1,5 +1,6 @@
 "use client";
 import { holdingsViewRequest } from "@/lib/holdings-view";
+import { holdingsHistoryRequest } from "@/lib/holdings-history";
 import { USER_RECOVERY_PROXY, userRecoveryRoute } from "@/lib/user-recovery-route";
 import { invitationRoute } from "@/lib/workspace-invitations";
 import { taskControlsRequest, taskDetailRequest } from "@/lib/task-detail-read";
@@ -195,6 +196,7 @@ type EncryptedRule = {
   taskOverview?: boolean;
   taskDetail?: boolean;
   holdingsView?: string;
+  holdingsHistory?: boolean;
 };
 function hubOwnerRule(path: string, method: PrivateMethod): EncryptedRule | null {
   if (path.length > 8192 || /[\\#]/.test(path)) return null;
@@ -496,6 +498,13 @@ function encryptedRule(
       maxBytes: 16384,
       holdingsView: path.split("/")[5],
     };
+  if (method === "POST" && new RegExp(`^/api/v3/holdings/sources/${id}/history/query$`).test(path))
+    return {
+      method: "POST",
+      keys: ["contractVersion", "beforeRevision", "limit"],
+      maxBytes: 1024,
+      holdingsHistory: true,
+    };
   if (
     method === "POST" &&
     new RegExp(`^/api/v2/holdings/sources/${id}/operation-cancellations$`).test(path)
@@ -554,6 +563,8 @@ function encryptedRequestHeaders(
       throw new Error("Invalid private API request");
   } else if (options.json !== undefined) throw new Error("Invalid private API request");
   if (rule.holdingsView && !holdingsViewRequest(options.json, rule.holdingsView))
+    throw new Error("Invalid private API request");
+  if (rule.holdingsHistory && !holdingsHistoryRequest(options.json))
     throw new Error("Invalid private API request");
   if (rule.taskPackets) {
     const ids = (options.json as Record<string, unknown>).taskIds;

@@ -31,6 +31,7 @@ const compile = (file, imports, globals = {}) => {
       if (name === "../display-name-contract")
         return require("./resource-library-helpers.cjs").compile("../lib/display-name-contract.ts");
       if (name === "@/lib/holdings-view") return require("./holdings-view-helpers.cjs");
+      if (name === "@/lib/holdings-history") return require("./holdings-history-helpers.cjs");
       if (name === "@/lib/workspace-cache") return cacheContracts;
       if (name === "@/lib/agent-connections")
         return require("./resource-library-helpers.cjs").compile("../lib/agent-connections.ts");

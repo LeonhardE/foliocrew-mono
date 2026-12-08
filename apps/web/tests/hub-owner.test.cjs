@@ -132,6 +132,7 @@ function compile(name, imports, globals = {}) {
       if (name === "../display-name-contract")
         return require("./resource-library-helpers.cjs").compile("../lib/display-name-contract.ts");
       if (name === "../holdings-view") return require("./holdings-view-helpers.cjs");
+      if (name === "../holdings-history") return require("./holdings-history-helpers.cjs");
       assert.ok(Object.hasOwn(imports, name), "Unexpected import " + name);
       return imports[name];
     },

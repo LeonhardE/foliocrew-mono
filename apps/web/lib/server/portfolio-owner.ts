@@ -4,6 +4,7 @@ import {
   parseHoldingsView,
   type HoldingsViewExpected,
 } from "../holdings-view";
+import { holdingsHistoryRequest, parseHoldingsHistoryPage } from "../holdings-history";
 import { cancellationRequest, cancellationResponse } from "./upload-cancellation";
 
 import {
@@ -38,6 +39,7 @@ type Config = { project: string; origin: string; audience: string };
 type Rule = {
   kind:
     | "view"
+    | "history"
     | "read"
     | "snapshot"
     | "mutation"
@@ -82,6 +84,17 @@ function ruleFor(
     )
       fail("insufficient_scope");
     return { path, rule: { kind: "view", max: 16384 } };
+  }
+  if (
+    request.method === "POST" &&
+    new RegExp(`^/api/v3/holdings/sources/${ID}/history/query$`).test(path)
+  ) {
+    if (
+      request.headers.has("x-folioview-delegation") ||
+      request.headers.has("x-serverless-authorization")
+    )
+      fail("insufficient_scope");
+    return { path, rule: { kind: "history", max: 1024 } };
   }
   if (
     (request.method === "GET" &&
@@ -151,6 +164,7 @@ async function transport(request: Request, rule: Rule, signal: AbortSignal) {
           ? name === "x-folioview-authority-delegation"
           : rule.kind !== "read" &&
             rule.kind !== "view" &&
+            rule.kind !== "history" &&
             rule.kind !== "synchronize" &&
             rule.kind !== "revision" &&
             name !== "x-folioview-authority-delegation";
@@ -170,15 +184,31 @@ async function transport(request: Request, rule: Rule, signal: AbortSignal) {
   if (request.headers.has("content-encoding")) fail("unsupported_media_type");
   const raw = await bytes(request.body, rule.max, signal);
   if (rule.kind === "read")
-    return { headers, raw: undefined, token: auth.slice(7), viewExpected: undefined };
+    return {
+      headers,
+      raw: undefined,
+      token: auth.slice(7),
+      viewExpected: undefined,
+      historyExpected: undefined,
+    };
   if (request.headers.get("content-type")?.split(";", 1)[0].toLowerCase() !== "application/json")
     fail("unsupported_media_type");
   const body = json(raw);
   let viewExpected: HoldingsViewExpected | undefined;
+  let historyExpected:
+    { sourceId: string; beforeRevision: number | null; limit: number } | undefined;
   if (rule.kind === "view") {
     if (holdingsViewRequest(body, new URL(request.url).pathname.slice(PREFIX.length).split("/")[5]))
       viewExpected = body.expected;
     else return fail();
+  } else if (rule.kind === "history") {
+    if (holdingsHistoryRequest(body)) {
+      historyExpected = {
+        sourceId: new URL(request.url).pathname.slice(PREFIX.length).split("/")[5],
+        beforeRevision: body.beforeRevision,
+        limit: body.limit,
+      };
+    } else return fail();
   } else if (rule.kind === "cancellation") {
     if (!cancellationRequest("holdings", body, rule.cancel!.slot, headers.get("idempotency-key")!))
       fail();
@@ -219,6 +249,7 @@ async function transport(request: Request, rule: Rule, signal: AbortSignal) {
     raw,
     token: auth.slice(7),
     viewExpected,
+    historyExpected,
   };
 }
 
@@ -308,7 +339,11 @@ export function createPortfolioProxy(options: Options = {}) {
       const config = portfolioConfiguration(env);
       if (!config) fail("authorization_unavailable");
       const { path, rule } = ruleFor(request, edgeOrigin);
-      const { headers, raw, token, viewExpected } = await transport(request, rule, signal);
+      const { headers, raw, token, viewExpected, historyExpected } = await transport(
+        request,
+        rule,
+        signal,
+      );
       const uid = await verifyOwner(token, config!.project, signal);
       headers.set(
         "X-Serverless-Authorization",
@@ -328,6 +363,7 @@ export function createPortfolioProxy(options: Options = {}) {
       );
       if (
         (rule.kind === "view" ||
+          rule.kind === "history" ||
           rule.kind === "synchronize" ||
           rule.kind === "revision" ||
           rule.cancel) &&
@@ -349,19 +385,29 @@ export function createPortfolioProxy(options: Options = {}) {
                   return false;
                 }
               }
-            : rule.cancel
-              ? (value) =>
-                  cancellationResponse(
-                    "holdings",
-                    value,
-                    rule.cancel!.slot,
-                    rule.cancel!.id ?? headers.get("idempotency-key") ?? undefined,
-                  )
-              : rule.kind === "synchronize"
-                ? (value) => synchronizedReceipt(value, path)
-                : rule.kind === "revision"
-                  ? (value) => confirmedRevision(value, path)
-                  : undefined,
+            : rule.kind === "history"
+              ? (value) => {
+                  try {
+                    if (!historyExpected) return false;
+                    parseHoldingsHistoryPage(value, historyExpected);
+                    return true;
+                  } catch {
+                    return false;
+                  }
+                }
+              : rule.cancel
+                ? (value) =>
+                    cancellationResponse(
+                      "holdings",
+                      value,
+                      rule.cancel!.slot,
+                      rule.cancel!.id ?? headers.get("idempotency-key") ?? undefined,
+                    )
+                : rule.kind === "synchronize"
+                  ? (value) => synchronizedReceipt(value, path)
+                  : rule.kind === "revision"
+                    ? (value) => confirmedRevision(value, path)
+                    : undefined,
         ),
         started,
       );
