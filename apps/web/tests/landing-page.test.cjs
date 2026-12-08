@@ -13,9 +13,11 @@ function readLanding(name) {
   return fs.readFileSync(path.join(landingDir, name), "utf8");
 }
 
-test("landing index.html preserves build placeholder, 6 slides, 4 providers, and strict CSP hygiene", () => {
+test("landing index.html preserves build placeholder, 6 slides, 4 providers, original title, and strict CSP hygiene", () => {
   const html = readLanding("index.html");
   assert.equal(html.split("__FOLIOCREW_WORKSPACE_URL__").length, 2);
+  assert.ok(html.includes("<title>Foliocrew · Agent hub for investment research</title>"));
+  assert.equal(/<title>[^<]*4 providers[^<]*<\/title>/i.test(html), false);
 
   // Zero inline script bodies, zero inline event handlers, zero inline styles, zero remote assets
   assert.equal(/<script(?![^>]*\bsrc=)[^>]*>/i.test(html), false);
