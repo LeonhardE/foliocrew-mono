@@ -58,12 +58,37 @@ def digest(value):
     return hashlib.sha256(canonical_json(value)).hexdigest()
 
 
-def source_versions(catalogue, uid):
-    """Only observed positive source revisions become encryptable evidence pointers."""
+def source_versions_for_write(
+    catalogue, uid, verified_scope=None, *, required_kinds=None, skip_after_scope_read=False
+):
+    """Return observed positive source versions and the post-read verified user scope."""
+    kinds = None if required_kinds is None else frozenset(required_kinds)
+    if kinds is not None and not kinds:
+        return {}, verified_scope, False
     if catalogue is None:
         raise ContractError("source_unavailable")
+    final_scope = verified_scope
+    used_task_write = False
+    if verified_scope is not None and hasattr(catalogue, "read_for_task_write"):
+        try:
+            read, final_scope = catalogue.read_for_task_write(
+                uid,
+                verified_scope,
+                required_kinds=kinds,
+                skip_after_scope_read=skip_after_scope_read,
+            )
+            used_task_write = True
+        except TypeError:
+            read = catalogue.read(uid)
+    elif kinds is not None:
+        try:
+            read = catalogue.read(uid, required_kinds=kinds)
+        except TypeError:
+            read = catalogue.read(uid)
+    else:
+        read = catalogue.read(uid)
     result = {}
-    for group in catalogue.read(uid)["groups"]:
+    for group in read["groups"]:
         for row in group["items"]:
             if (
                 row["ref"] is not None
@@ -79,7 +104,21 @@ def source_versions(catalogue, uid):
                     "sourceEpoch": row["sourceEpoch"],
                     "producerSnapshotId": row.get("snapshotId"),
                 }
-    return result
+    return result, (final_scope if used_task_write else verified_scope), used_task_write
+
+
+def source_versions(
+    catalogue, uid, *, verified_scope=None, required_kinds=None, skip_after_scope_read=False
+):
+    """Only observed positive source revisions become encryptable evidence pointers."""
+    sources, _, _ = source_versions_for_write(
+        catalogue,
+        uid,
+        verified_scope=verified_scope,
+        required_kinds=required_kinds,
+        skip_after_scope_read=skip_after_scope_read,
+    )
+    return sources
 
 
 def preparation_id(connection, grant):

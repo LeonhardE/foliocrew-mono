@@ -400,7 +400,29 @@ class TaskCenterOwnerService(PersistentPublicationService):
 
         return self.store.transact(read)
 
-    def command(self, uid, vault, task, signed, operation):
+    def readiness_state(self, uid, vault, task):
+        from .task_center_readiness import readiness_state
+
+        return readiness_state(self, uid, vault, task)
+
+    def ack_readiness(self, uid, vault, task, payload):
+        from .task_center_readiness import ack_readiness
+
+        return ack_readiness(self, uid, vault, task, payload)
+
+    def delete_readiness(self, uid, vault, task, assignment):
+        from .task_center_readiness import delete_readiness
+
+        return delete_readiness(self, uid, vault, task, assignment)
+
+    def activate_batch(self, uid, vault, task, payload, operation, *, provider_service=None):
+        from .task_center_batch import activate_task_batch
+
+        return activate_task_batch(
+            self, uid, vault, task, payload, operation, provider_service=provider_service
+        )
+
+    def command(self, uid, vault, task, signed, operation, *, user_scope=None):
         for value in (vault, task):
             validate_schema("Identifier", value)
         validate_schema("OperationIdentifier", operation)
@@ -419,12 +441,10 @@ class TaskCenterOwnerService(PersistentPublicationService):
         if payload.get("stableOperationId") != operation:
             raise ContractError("recipient_binding_mismatch")
         fp = signing_input_fingerprint(signed)
-        user_scope = self.user_vaults.read(uid, vault)
+        scope = user_scope if user_scope is not None else self.user_vaults.read(uid, vault)
 
         def write(unit):
-            owner, _, registry, meta = self._owner_task(
-                unit, uid, vault, task, user_scope=user_scope
-            )
+            owner, _, registry, meta = self._owner_task(unit, uid, vault, task, user_scope=scope)
             op = document_path("hub_center_operations", owner, vault, operation)
             old = unit.get(op)
             if old is not None:
@@ -531,9 +551,7 @@ class TaskCenterOwnerService(PersistentPublicationService):
                         raise ContractError("key_authorization_required")
                     slot = slotrow["slot"]
                     connection = slot["currentCredential"]["connectionId"]
-                    _, _, _, _, identity = self.live(
-                        unit, uid, vault, connection, user_scope=user_scope
-                    )
+                    _, _, _, _, identity = self.live(unit, uid, vault, connection, user_scope=scope)
                 assigned = plan_assignment(
                     signed,
                     **args,

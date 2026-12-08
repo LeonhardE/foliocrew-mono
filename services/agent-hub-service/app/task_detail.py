@@ -94,18 +94,31 @@ def _detail_rows(unit, paths, fences):
         return _TaskReadView(unit, unit.get_many(paths)), False
 
 
-def _controls_and_manual(service, uid, vault, task):
+def _controls_and_manual(service, uid, vault, task, *, include_readiness=False):
     user_scope = service.user_vaults.read(uid, vault)
 
     def read(unit):
         owner, _, _, meta = service._owner_task(unit, uid, vault, task, user_scope=user_scope)
         require_visible(unit, owner, vault, task)
+        state = service._state(unit, owner, vault, task, meta)
         result = {
             "contractVersion": CONTRACT_VERSION,
             "profile": PROFILE,
-            "state": service._state(unit, owner, vault, task, meta),
+            "state": state,
             "manual": manual_history(unit, owner, vault, task, service.now),
         }
+        if include_readiness:
+            from .task_center import definition_row
+            from .task_center_readiness import read_task_readiness
+
+            result["readiness"] = read_task_readiness(
+                unit,
+                owner,
+                vault,
+                task,
+                state,
+                definition_entry=definition_row(unit, owner, vault, task),
+            )
         check_read_response(result)
         return result
 
@@ -115,9 +128,10 @@ def _controls_and_manual(service, uid, vault, task):
 def read_task_detail(service, uid, vault, task, options):
     if (
         type(options) is not dict
-        or set(options) - {"includeVault", "includeManual"}
+        or set(options) - {"includeVault", "includeManual", "includeReadiness"}
         != {"contractVersion", "includePacket", "includeAttribution"}
         or options.get("includeVault", True) is not True
+        or options.get("includeReadiness", True) is not True
         or options["contractVersion"] != CONTRACT_VERSION
         or type(options["includePacket"]) is not bool
         or type(options["includeAttribution"]) is not bool
@@ -125,6 +139,7 @@ def read_task_detail(service, uid, vault, task, options):
         raise ContractError("malformed_request")
     for ident in (vault, task):
         validate_schema("Identifier", ident)
+    include_readiness = options.get("includeReadiness") is True
 
     if "includeManual" in options:
         if (
@@ -134,7 +149,7 @@ def read_task_detail(service, uid, vault, task, options):
             or "includeVault" in options
         ):
             raise ContractError("malformed_request")
-        return _controls_and_manual(service, uid, vault, task)
+        return _controls_and_manual(service, uid, vault, task, include_readiness=include_readiness)
 
     def read(unit):
         owner = owner_key(uid)
@@ -161,6 +176,18 @@ def read_task_detail(service, uid, vault, task, options):
             "attribution": None,
             "packet": None,
         }
+        if include_readiness:
+            from .task_center import definition_row
+            from .task_center_readiness import read_task_readiness
+
+            result["readiness"] = read_task_readiness(
+                unit,
+                owner,
+                vault,
+                task,
+                state,
+                definition_entry=definition_row(unit, owner, vault, task),
+            )
         if include_vault:
             result["taskMetadata"] = meta
             result["vaultResponse"] = (

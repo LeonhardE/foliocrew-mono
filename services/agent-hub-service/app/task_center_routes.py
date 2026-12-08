@@ -6,6 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from starlette.concurrency import run_in_threadpool
 
+from folioview_shared.encrypted.batch_activation import MAX_BATCH_ACTIVATION_BYTES
 from folioview_shared.encrypted.constants import CONTRACT_VERSION
 from folioview_shared.encrypted.crypto import _signed_parts
 from folioview_shared.encrypted.errors import ContractError
@@ -38,7 +39,11 @@ def task_center_enabled():
 
 
 def get_owner_center():
-    return ManualOwnerService(get_store())
+    from .catalogue import CatalogueService, get_sources
+    from .vaults import VaultService
+
+    store = get_store()
+    return ManualOwnerService(store, CatalogueService(VaultService(store), get_sources()))
 
 
 def get_agent_center():
@@ -100,12 +105,78 @@ async def detail(vault: str, task: str, request: Request, user: Owner, service: 
     options = await body(
         request,
         {"contractVersion", "includePacket", "includeAttribution"},
-        optional_fields=("includeVault", "includeManual"),
+        optional_fields=("includeVault", "includeManual", "includeReadiness"),
         max_bytes=512,
     )
     return await run_in_threadpool(
         _invoke, lambda: read_task_detail(service, user.uid, vault, task, options)
     )
+
+
+@owner_router.post("/{vault}/tasks/{task}/activate-batch", status_code=201)
+async def activate_batch(
+    vault: str, task: str, request: Request, user: Owner, service: OwnerService
+):
+    _invoke(lambda: control_transport(request, operation=True))
+    value = await body(
+        request,
+        {"contractVersion", "profile", "setRules", "removeAssignments", "providers"},
+        max_bytes=MAX_BATCH_ACTIVATION_BYTES,
+    )
+
+    def apply():
+        if not task_center_enabled() or not uid_allowed(user.uid):
+            raise ContractError("authorization_unavailable")
+        return service.activate_batch(
+            user.uid, vault, task, value, request.headers["idempotency-key"]
+        )
+
+    return await run_in_threadpool(_invoke, apply)
+
+
+@owner_router.get("/{vault}/tasks/{task}/readiness")
+def readiness(vault: str, task: str, request: Request, user: Owner, service: OwnerService):
+    _invoke(lambda: control_transport(request))
+    return _invoke(lambda: service.readiness_state(user.uid, vault, task))
+
+
+@owner_router.post("/{vault}/tasks/{task}/readiness")
+async def confirm_readiness(
+    vault: str, task: str, request: Request, user: Owner, service: OwnerService
+):
+    _invoke(lambda: control_transport(request))
+    value = await body(
+        request,
+        {
+            "contractVersion",
+            "profile",
+            "assignmentId",
+            "provider",
+            "confirmedTaskVersion",
+            "confirmedExecutionEpoch",
+            "confirmedRuleVersion",
+            "confirmedAssignmentVersion",
+            "confirmedRoute",
+            "confirmedConnectionId",
+            "confirmationKind",
+        },
+        max_bytes=4096,
+    )
+
+    def apply():
+        if not task_center_enabled() or not uid_allowed(user.uid):
+            raise ContractError("authorization_unavailable")
+        return service.ack_readiness(user.uid, vault, task, value)
+
+    return await run_in_threadpool(_invoke, apply)
+
+
+@owner_router.delete("/{vault}/tasks/{task}/readiness/{assignment}")
+def clear_readiness(
+    vault: str, task: str, assignment: str, request: Request, user: Owner, service: OwnerService
+):
+    _invoke(lambda: control_transport(request))
+    return _invoke(lambda: service.delete_readiness(user.uid, vault, task, assignment))
 
 
 @owner_router.get("/{vault}/tasks/{task}/operations/{operation}")
