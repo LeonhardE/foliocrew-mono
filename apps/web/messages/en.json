@@ -448,7 +448,9 @@
       "confirm_position_removal": "Confirm removing this position.",
       "confirm_manual_overwrite": "Confirm replacing the manually updated positions.",
       "no_changes": "No changes to save.",
-      "search_failed": "Search is unavailable. Try again."
+      "search_failed": "Search is unavailable. Try again.",
+      "invalid_cash_number": "Enter a valid decimal number (negative allowed for debit balances).",
+      "duplicate_cash_currency": "Each currency can appear only once per account."
     },
     "warnings": {
       "generic": "Some imported information needs review.",
@@ -598,6 +600,8 @@
       "edit": "Edit",
       "editPosition": "Edit {symbol} position",
       "addPosition": "Add position",
+      "updateCash": "Update cash",
+      "cashEntry": "Cash · {currency}",
       "reviewTitle": "Review changes",
       "importMode": "Import mode",
       "replace": "Replace current positions",
@@ -2008,6 +2012,14 @@
   "holdingsEditor": {
     "addTitle": "Add a position",
     "editTitle": "Edit position",
+    "cashTitle": "Update cash",
+    "cashAmount": "Cash amount ({currency})",
+    "cashCurrency": "Cash currency",
+    "addCashCurrency": "Add currency",
+    "removeCash": "Remove",
+    "removeCashCurrency": "Remove {currency} cash",
+    "cashEmpty": "No cash balances in this account. Save to clear recorded cash, or add a currency.",
+    "cashHelp": "Enter cash balances per currency. Use a negative value for margin debit balances.",
     "manualAccount": "Manual holdings",
     "account": "Account",
     "ticker": "Ticker",
@@ -2038,7 +2050,9 @@
       "too_many_positions": "This snapshot has too many positions.",
       "confirm_manual_overwrite": "Confirm replacing the manually updated positions.",
       "no_changes": "No changes to save.",
-      "search_failed": "Search is unavailable. Try again."
+      "search_failed": "Search is unavailable. Try again.",
+      "invalid_cash_number": "Enter a valid decimal number (negative allowed for debit balances).",
+      "duplicate_cash_currency": "Each currency can appear only once per account."
     }
   },
   "holdingsValuation": {
@@ -2084,6 +2098,7 @@
     "weight": "Weight",
     "edit": "Edit",
     "editPosition": "Edit {symbol}",
+    "editCash": "Edit cash",
     "valuationSource": "Valuation source",
     "marketValuation": "Latest market quotes",
     "brokerValuation": "Imported broker values",

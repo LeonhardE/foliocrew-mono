@@ -674,6 +674,19 @@
   align-items: center;
   color: var(--danger, #c63249);
 }
+.cashRows {
+  display: grid;
+  gap: 10px;
+}
+.cashRow {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+}
+.cashRemove {
+  min-height: 42px;
+}
 .instrumentChoices {
   display: grid;
   gap: 8px;
@@ -756,6 +769,10 @@
   }
   .positionNumbers label:last-child {
     grid-column: 1 / -1;
+  }
+  .cashRow {
+    grid-template-columns: 96px minmax(0, 1fr) auto;
+    gap: 8px;
   }
 }
 @keyframes source-enter {

@@ -413,6 +413,8 @@ test("reloading a private route waits for access without showing or fetching Mar
       assert.equal(market(page).props.hidden, true);
       assert.equal(mountedPanel(page), null);
       assert.ok(find(page, (n) => n.props?.children === "account.checking"));
+      assert.ok(find(page, (n) => n.props?.className === "workspace-session-loading"));
+      assert.ok(find(page, (n) => n.props?.className === "workspace-session-spinner"));
     }
     Object.assign(access, { privateWorkspaceAvailable: true, status: "authenticated" });
     const { page } = h.render();

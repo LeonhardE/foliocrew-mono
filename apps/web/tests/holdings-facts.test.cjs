@@ -277,3 +277,157 @@ test("stale base, absent account and snapshot limits reject without altering the
     facts.boundedFacts({ ...value, largeUnknown: "x".repeat(200000) }),
   );
 });
+
+test("formatFixedAmount rounds half-even without JS Number precision loss", () => {
+  assert.equal(facts.formatFixedAmount("208.323569307271411"), "208.32");
+  assert.equal(facts.formatFixedAmount("208.325"), "208.32");
+  assert.equal(facts.formatFixedAmount("208.335"), "208.34");
+  assert.equal(facts.formatFixedAmount("264"), "264.00");
+  assert.equal(facts.formatFixedAmount("-1234.5"), "-1,234.50");
+  assert.equal(facts.formatFixedAmount("-0.001"), "0.00");
+  assert.equal(facts.formatFixedAmount("1234.6", 0), "1,235");
+  assert.equal(facts.formatFixedAmount("9007199254740993.125"), "9,007,199,254,740,993.12");
+});
+
+test("inputSignedDecimal normalizes signed cash numbers and rejects invalid inputs", () => {
+  assert.equal(facts.inputSignedDecimal("0"), "0");
+  assert.equal(facts.inputSignedDecimal("-0.00"), "0");
+  assert.equal(facts.inputSignedDecimal("-50.2500"), "-50.25");
+  assert.equal(facts.inputSignedDecimal("00123.40"), "123.4");
+  for (const bad of ["", "abc", "+1", "1.", "1e2", " 1"])
+    rejects("invalid_cash_number", () => facts.inputSignedDecimal(bad));
+  for (const huge of ["1".repeat(21), "-0." + "1".repeat(19)])
+    rejects("number_out_of_range", () => facts.inputSignedDecimal(huge));
+});
+
+test("editCash updates signed balances, preserves unknown currencies, and reports cash changes", () => {
+  const initial = facts.editCash({
+    content: null,
+    base: null,
+    snapshotId: "snapshot_CASH_1",
+    at,
+    newAccount: account,
+    edit: {
+      accountId: account.accountId,
+      balances: [{ currency: "CAD", cashBalance: "404.830" }],
+    },
+  });
+  valid(initial, 1);
+  assert.equal(initial.state, "ready");
+  assert.equal(initial.data.editKind, "manual");
+  assert.deepEqual(copy(initial.data.accounts[0].balances), [
+    { currency: "CAD", cashBalance: "404.83", buyingPower: null },
+  ]);
+  const initialDiffs = facts.holdingsChanges(
+    { ...initial, data: { ...initial.data, accounts: [] } },
+    initial,
+  );
+  assert.deepEqual(copy(initialDiffs), [
+    {
+      entryKind: "cash",
+      account: account.displayName,
+      symbol: "CAD",
+      kind: "added",
+      before: null,
+      after: { cashBalance: "404.83", currency: "CAD" },
+      manualConflict: false,
+    },
+  ]);
+
+  // Preserve an existing unknown currency balance while sorting and updating CAD + USD.
+  initial.data.accounts[0].balances.push({
+    currency: "EUR",
+    cashBalance: null,
+    buyingPower: null,
+  });
+  assert.equal(
+    facts.holdingsChanges(initial, initial).length,
+    0,
+    "untouched null balances never emit phantom changes",
+  );
+
+  const updated = facts.editCash({
+    content: initial,
+    base: { ...base, snapshotId: "snapshot_CASH_1" },
+    snapshotId: "snapshot_CASH_2",
+    at: later,
+    edit: {
+      accountId: account.accountId,
+      balances: [
+        { currency: "USD", cashBalance: "-50.25" },
+        { currency: "CAD", cashBalance: "1000.00" },
+      ],
+    },
+  });
+  valid(updated, 2);
+  assert.deepEqual(
+    copy(updated.data.accounts[0].balances.map((b) => [b.currency, b.cashBalance])),
+    [
+      ["CAD", "1000"],
+      ["EUR", null],
+      ["USD", "-50.25"],
+    ],
+  );
+  const updateDiffs = facts.holdingsChanges(initial, updated);
+  assert.deepEqual(copy(updateDiffs), [
+    {
+      entryKind: "cash",
+      account: account.displayName,
+      symbol: "CAD",
+      kind: "changed",
+      before: { cashBalance: "404.83", currency: "CAD" },
+      after: { cashBalance: "1000", currency: "CAD" },
+      manualConflict: false,
+    },
+    {
+      entryKind: "cash",
+      account: account.displayName,
+      symbol: "USD",
+      kind: "added",
+      before: null,
+      after: { cashBalance: "-50.25", currency: "USD" },
+      manualConflict: false,
+    },
+  ]);
+
+  const cleared = facts.editCash({
+    content: updated,
+    base: { ...base, snapshotId: "snapshot_CASH_2", sourceRevision: 2 },
+    snapshotId: "snapshot_CASH_3",
+    at: later,
+    edit: { accountId: account.accountId, balances: [] },
+  });
+  valid(cleared, 3);
+  assert.equal(cleared.state, "empty");
+  assert.deepEqual(copy(cleared.data.accounts[0].balances), [
+    { currency: "EUR", cashBalance: null, buyingPower: null },
+  ]);
+  const removedDiffs = facts.holdingsChanges(updated, cleared);
+  assert.equal(removedDiffs.length, 2);
+  assert.ok(removedDiffs.every((d) => d.kind === "removed" && d.entryKind === "cash"));
+
+  rejects("duplicate_cash_currency", () =>
+    facts.editCash({
+      content: updated,
+      base: { ...base, snapshotId: "snapshot_CASH_2", sourceRevision: 2 },
+      snapshotId: "snapshot_CASH_BAD",
+      at: later,
+      edit: {
+        accountId: account.accountId,
+        balances: [
+          { currency: "CAD", cashBalance: "10" },
+          { currency: "CAD", cashBalance: "20" },
+        ],
+      },
+    }),
+  );
+  rejects("version_conflict", () =>
+    facts.editCash({
+      content: updated,
+      base: { ...base, snapshotId: "wrong_snapshot" },
+      snapshotId: "snapshot_CASH_BAD",
+      at: later,
+      edit: { accountId: account.accountId, balances: [] },
+    }),
+  );
+});

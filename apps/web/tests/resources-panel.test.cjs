@@ -385,7 +385,8 @@ test("loaded source captions use actual manual or imported content and keep sele
 function interactiveWorkspace(model, locale = "en") {
   const { hooks, jsx, all } = require("./resource-ui-harness.cjs"),
     ui = hooks(),
-    Editor = () => null;
+    Editor = () => null,
+    CashEditor = () => null;
   const mod = resourceTest.compile("../components/ResourcesPanel.tsx", {
     react: ui.react,
     "react/jsx-runtime": { jsx, jsxs: jsx },
@@ -396,7 +397,7 @@ function interactiveWorkspace(model, locale = "en") {
     "next/dynamic": { __esModule: true, default: () => () => null },
     "@/components/useHoldingsWorkspace": {},
     "@/lib/holdings-facts": resourceTest.compile("../lib/holdings-facts.ts"),
-    "./HoldingsEditor": { __esModule: true, default: Editor },
+    "./HoldingsEditor": { __esModule: true, default: Editor, CashEditor },
     "./HoldingsValuation": { __esModule: true, default: () => null },
     "./ResourceLibrary": { __esModule: true, default: () => null },
     "./PasskeyHelp": {},
@@ -416,6 +417,7 @@ function interactiveWorkspace(model, locale = "en") {
       }),
     all,
     Editor,
+    CashEditor,
     close: ui.close,
   };
 }
@@ -435,11 +437,22 @@ test("unloaded or failed heads cannot open an editing preview; confirmed empty a
       tree,
       (node) => node.type === "button" && node.props.children === "Add position",
     )[0];
+    const updateCash = view.all(
+      tree,
+      (node) => node.type === "button" && node.props.children === "Update cash",
+    )[0];
     const inputs = view.all(tree, (node) => node.type === "input" && node.props.type === "file");
     assert.equal(add.props.disabled, !patch.empty);
+    assert.equal(updateCash.props.disabled, !patch.empty);
     if (!add.props.disabled) add.props.onClick(); // Match native disabled-button event behavior.
     tree = view.draw();
     assert.equal(view.all(tree, (node) => node.type === view.Editor).length, patch.empty ? 1 : 0);
+    if (!updateCash.props.disabled) updateCash.props.onClick();
+    tree = view.draw();
+    assert.equal(
+      view.all(tree, (node) => node.type === view.CashEditor).length,
+      patch.empty ? 1 : 0,
+    );
     assert.equal(inputs.length, patch.empty ? 1 : 0);
     if (inputs.length)
       inputs[0].props.onChange({ target: { files: [{ name: "synthetic.csv" }], value: "" } });
@@ -544,4 +557,95 @@ test("uncertain creation offers original-result recovery without declaring a com
     "unread existing holdings stay hidden behind creation recovery",
   );
   assert.match(html, /<button[^>]*disabled[^>]*>Add position<\/button>/);
+});
+
+test("edit preview rounds unit prices to 2 decimals and displays cash change entries clearly", () => {
+  const factsMod = resourceTest.compile("../lib/holdings-facts.ts");
+  const baseSnapshot = factsMod.editHoldings({
+    content: null,
+    base: null,
+    snapshotId: "snap_1",
+    at: "2026-11-14T06:00:00Z",
+    newAccount: { accountId: "acc_1", displayName: "TFSA" },
+    edit: {
+      accountId: "acc_1",
+      assetId: null,
+      instrument: {
+        symbol: "AAPL",
+        market: "XNAS",
+        currency: "USD",
+        name: "Apple",
+        assetType: "stock",
+      },
+      quantity: "2.125",
+      unitCost: "208.323569307271411",
+    },
+  });
+  const afterPos = factsMod.editHoldings({
+    content: baseSnapshot,
+    base: { snapshotId: "snap_1", sourceRevision: 1 },
+    snapshotId: "snap_2",
+    at: "2026-11-14T07:00:00Z",
+    edit: {
+      accountId: "acc_1",
+      assetId: baseSnapshot.data.accounts[0].positions[0].assetId,
+      instrument: null,
+      quantity: "3.125",
+      unitCost: "210.456789123456",
+    },
+  });
+  const posHtml = render({
+    ...managed,
+    content: baseSnapshot,
+    preview: {
+      brokerId: "manual",
+      reportType: "holdings_snapshot",
+      adapterId: "manual-holdings-v2",
+      reportDate: null,
+      resourceContent: afterPos,
+      intent: "edit",
+      changes: factsMod.holdingsChanges(baseSnapshot, afterPos),
+      selectedAccountIds: ["acc_1"],
+      accounts: [],
+      warnings: [],
+      stats: { inputRows: 0, positions: 1, excluded: 0, duplicates: 0, accounts: 1, totals: {} },
+    },
+  });
+  assert.ok(posHtml.includes("208.32 USD"));
+  assert.ok(posHtml.includes("210.46 USD"));
+  assert.ok(posHtml.includes("210.46"));
+  assert.ok(posHtml.includes("3.125"));
+  assert.ok(!posHtml.includes("208.323569307271411"));
+  assert.ok(!posHtml.includes("210.456789123456"));
+
+  const withCash = factsMod.editCash({
+    content: baseSnapshot,
+    base: { snapshotId: "snap_1", sourceRevision: 1 },
+    snapshotId: "snap_3",
+    at: "2026-11-14T07:00:00Z",
+    edit: {
+      accountId: "acc_1",
+      balances: [{ currency: "CAD", cashBalance: "1000" }],
+    },
+  });
+  const cashHtml = render({
+    ...managed,
+    content: baseSnapshot,
+    preview: {
+      brokerId: "manual",
+      reportType: "holdings_snapshot",
+      adapterId: "manual-holdings-v2",
+      reportDate: null,
+      resourceContent: withCash,
+      intent: "edit",
+      changes: factsMod.holdingsChanges(baseSnapshot, withCash),
+      selectedAccountIds: ["acc_1"],
+      accounts: [],
+      warnings: [],
+      stats: { inputRows: 0, positions: 1, excluded: 0, duplicates: 0, accounts: 1, totals: {} },
+    },
+  });
+  assert.ok(cashHtml.includes("Cash · CAD"));
+  assert.ok(cashHtml.includes("1,000.00 CAD"));
+  assert.ok(cashHtml.includes("1,000.00"));
 });

@@ -448,7 +448,9 @@
       "confirm_position_removal": "請確認移除此持倉。",
       "confirm_manual_overwrite": "請確認替換已手動修改的持倉。",
       "no_changes": "沒有需要儲存的修改。",
-      "search_failed": "證券搜尋暫不可用，請重試。"
+      "search_failed": "證券搜尋暫不可用，請重試。",
+      "invalid_cash_number": "請輸入有效的十進位制數值（負值表示現金負債）。",
+      "duplicate_cash_currency": "每個帳戶內同一幣種只能新增一項現金餘額。"
     },
     "warnings": {
       "generic": "部分匯入資訊需要檢查。",
@@ -598,6 +600,8 @@
       "edit": "編輯",
       "editPosition": "編輯 {symbol} 持倉",
       "addPosition": "新增證券",
+      "updateCash": "更新現金",
+      "cashEntry": "現金 · {currency}",
       "reviewTitle": "檢查本次修改",
       "importMode": "匯入方式",
       "replace": "替換當前持倉",
@@ -2008,6 +2012,14 @@
   "holdingsEditor": {
     "addTitle": "新增持倉",
     "editTitle": "編輯持倉",
+    "cashTitle": "更新現金",
+    "cashAmount": "{currency} 現金金額",
+    "cashCurrency": "現金幣種",
+    "addCashCurrency": "新增幣種",
+    "removeCash": "移除",
+    "removeCashCurrency": "移除 {currency} 現金",
+    "cashEmpty": "此帳戶暫無現金餘額。預覽儲存可清空已記錄現金，或新增幣種。",
+    "cashHelp": "按幣種填寫現金餘額，負值表示現金負債或融資欠款。",
     "manualAccount": "手動持倉",
     "account": "帳戶",
     "ticker": "證券代碼",
@@ -2038,7 +2050,9 @@
       "too_many_positions": "本次快照的持倉項過多。",
       "confirm_manual_overwrite": "請確認替換已手動修改的持倉。",
       "no_changes": "沒有需要儲存的修改。",
-      "search_failed": "證券搜尋暫不可用，請重試。"
+      "search_failed": "證券搜尋暫不可用，請重試。",
+      "invalid_cash_number": "請輸入有效的十進位制數值（負值表示現金負債）。",
+      "duplicate_cash_currency": "每個帳戶內同一幣種只能新增一項現金餘額。"
     }
   },
   "holdingsValuation": {
@@ -2084,6 +2098,7 @@
     "weight": "佔比",
     "edit": "編輯",
     "editPosition": "編輯 {symbol}",
+    "editCash": "編輯現金",
     "valuationSource": "估值來源",
     "marketValuation": "最新行情報價",
     "brokerValuation": "券商匯入估值",

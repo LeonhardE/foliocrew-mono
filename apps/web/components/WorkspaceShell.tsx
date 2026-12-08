@@ -949,10 +949,18 @@ export default function WorkspaceShell() {
       />
       {!pickerOpen && activeView === "markets" && <WatchlistNotification watchlist={watchlist} />}
       <main className="workspace-content" id="workspace-content">
-        {blockedView && (checkingAccess || ownerCapabilities?.invitationRequired) && (
-          <p role="status" className="workspace-invitation-notice">
-            {t(checkingAccess ? "account.checking" : "nav.invitationRequired")}
-          </p>
+        {blockedView && checkingAccess ? (
+          <div className="workspace-session-loading" role="status" aria-live="polite">
+            <span className="workspace-session-spinner" aria-hidden="true" />
+            <span className="sr-only">{t("account.checking")}</span>
+          </div>
+        ) : (
+          blockedView &&
+          ownerCapabilities?.invitationRequired && (
+            <p role="status" className="workspace-invitation-notice">
+              {t("nav.invitationRequired")}
+            </p>
+          )
         )}
         <div className="workspace-page" hidden={activeView !== "settings"}>
           {!privateNavigationDisabled && visited.current.has("settings") && (

@@ -38,6 +38,14 @@ export type ConfirmedInstrument = {
   name: string;
   assetType: "stock" | "etf";
 };
+export type CashBalanceEdit = {
+  currency: Currency;
+  cashBalance: string;
+};
+export type CashEdit = {
+  accountId: string;
+  balances: CashBalanceEdit[];
+};
 export type PositionEdit = {
   accountId: string;
   assetId: string | null;
@@ -46,7 +54,8 @@ export type PositionEdit = {
   unitCost: string;
   removeConfirmed?: boolean;
 };
-export type HoldingChange = {
+export type PositionChange = {
+  entryKind?: "position";
   account: string;
   symbol: string;
   kind: "added" | "changed" | "removed";
@@ -54,6 +63,16 @@ export type HoldingChange = {
   after: { quantity: string; unitCost: string | null; currency: Currency } | null;
   manualConflict: boolean;
 };
+export type CashChange = {
+  entryKind: "cash";
+  account: string;
+  symbol: Currency;
+  kind: "added" | "changed" | "removed";
+  before: { cashBalance: string; currency: Currency } | null;
+  after: { cashBalance: string; currency: Currency } | null;
+  manualConflict: boolean;
+};
+export type HoldingChange = PositionChange | CashChange;
 export class HoldingsEditError extends Error {
   constructor(readonly code: string) {
     super(code);
@@ -65,21 +84,66 @@ function fail(code: string): never {
 const zero = BigInt(0),
   ten = BigInt(10);
 const encoder = new TextEncoder();
+const CURRENCIES = new Set<Currency>([
+  "USD",
+  "CAD",
+  "CNY",
+  "EUR",
+  "GBP",
+  "JPY",
+  "HKD",
+  "AUD",
+  "CHF",
+  "NZD",
+  "SGD",
+  "TWD",
+]);
 export function factsContent(value: SavedHoldings): value is HoldingsFacts {
   return "profile" in value.data && value.data.profile === "folioview.holdings-facts.v2";
 }
 export const BROKER_DECIMAL_MAX_LENGTH = 80;
-function boundedDecimal(value: string, precision: number, maxLength: number) {
-  if (typeof value !== "string" || value.length > maxLength || !/^\d+(?:\.\d+)?$/.test(value))
-    fail("invalid_number");
-  const [raw, fraction = ""] = value.split(".");
+function normalizeBoundedDecimal(
+  value: string,
+  precision: number,
+  maxLength: number,
+  signed: boolean,
+  invalidCode: string,
+) {
+  const pattern = signed ? /^-?\d+(?:\.\d+)?$/ : /^\d+(?:\.\d+)?$/;
+  if (typeof value !== "string" || value.length > maxLength || !pattern.test(value))
+    fail(invalidCode);
+  const negative = signed && value.startsWith("-");
+  const unsigned = negative ? value.slice(1) : value;
+  const [raw, fraction = ""] = unsigned.split(".");
   const whole = raw.replace(/^0+(?=\d)/, ""),
     tail = fraction.replace(/0+$/, "");
   if (whole.length > 20 || tail.length > precision) fail("number_out_of_range");
-  return whole + (tail ? "." + tail : "");
+  const isZero = whole === "0" && !tail;
+  return `${negative && !isZero ? "-" : ""}${whole}${tail ? "." + tail : ""}`;
+}
+function boundedDecimal(value: string, precision: number, maxLength: number) {
+  return normalizeBoundedDecimal(value, precision, maxLength, false, "invalid_number");
 }
 export function inputDecimal(value: string, precision = 18) {
   return boundedDecimal(value, precision, 40);
+}
+export function inputSignedDecimal(value: string, precision = 18) {
+  return normalizeBoundedDecimal(value, precision, 40, true, "invalid_cash_number");
+}
+export function formatFixedAmount(value: string, decimals = 2): string {
+  const negative = value.startsWith("-");
+  const unsigned = negative ? value.slice(1) : value;
+  if (!/^\d+(?:\.\d+)?$/.test(unsigned)) return value;
+  const [rawWhole, rawFraction = ""] = unsigned.split(".");
+  const digits = BigInt(rawWhole + rawFraction);
+  const scaled =
+    rawFraction.length > decimals
+      ? roundHalfEven(digits, ten ** BigInt(rawFraction.length - decimals))
+      : digits * ten ** BigInt(decimals - rawFraction.length);
+  const text = String(scaled).padStart(decimals + 1, "0");
+  const whole = (decimals ? text.slice(0, -decimals) : text).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  const formatted = decimals ? `${whole}.${text.slice(-decimals)}` : whole;
+  return `${negative && scaled !== zero ? "-" : ""}${formatted}`;
 }
 function integer(value: string) {
   const [whole, fraction = ""] = value.split(".");
@@ -222,6 +286,7 @@ export function holdingsChanges(before: HoldingsFacts, after: HoldingsFacts): Ho
       );
       if (!old || !equalPosition(old, p))
         changes.push({
+          entryKind: "position",
           account: account.displayName,
           symbol: p.instrument.symbol ?? p.name ?? "—",
           kind: old ? "changed" : "added",
@@ -232,14 +297,30 @@ export function holdingsChanges(before: HoldingsFacts, after: HoldingsFacts): Ho
           ),
         });
     }
+    for (const b of account.balances) {
+      if (b.cashBalance === null) continue;
+      const oldAmount =
+        previous?.balances.find((row) => row.currency === b.currency)?.cashBalance ?? null;
+      if (oldAmount !== b.cashBalance)
+        changes.push({
+          entryKind: "cash",
+          account: account.displayName,
+          symbol: b.currency,
+          kind: oldAmount === null ? "added" : "changed",
+          before: oldAmount === null ? null : { cashBalance: oldAmount, currency: b.currency },
+          after: { cashBalance: b.cashBalance, currency: b.currency },
+          manualConflict: false,
+        });
+    }
   }
-  for (const account of before.data.accounts)
+  for (const account of before.data.accounts) {
+    const next = after.data.accounts.find((a) => a.accountId === account.accountId);
     for (const p of account.positions) {
-      const next = after.data.accounts.find((a) => a.accountId === account.accountId);
       if (
         !next?.positions.some((row) => row.assetId === p.assetId || identity(row) === identity(p))
       )
         changes.push({
+          entryKind: "position",
           account: account.displayName,
           symbol: p.instrument.symbol ?? p.name ?? "—",
           kind: "removed",
@@ -248,19 +329,34 @@ export function holdingsChanges(before: HoldingsFacts, after: HoldingsFacts): Ho
           manualConflict: Object.values(p.provenance).some((v) => v.origin === "manual"),
         });
     }
+    for (const b of account.balances) {
+      if (b.cashBalance === null) continue;
+      const nextBalance = next?.balances.find((row) => row.currency === b.currency);
+      if (!nextBalance || nextBalance.cashBalance === null)
+        changes.push({
+          entryKind: "cash",
+          account: account.displayName,
+          symbol: b.currency,
+          kind: "removed",
+          before: { cashBalance: b.cashBalance, currency: b.currency },
+          after: null,
+          manualConflict: false,
+        });
+    }
+  }
   return changes;
 }
 const reference = (v: SnapshotReference | null) =>
   v ? { snapshotId: v.snapshotId, sourceRevision: v.sourceRevision } : null;
-export function editHoldings(args: {
+function prepareEditedSnapshot(args: {
   content: SavedHoldings | null;
   base: SnapshotReference | null;
   snapshotId: string;
   at: string;
-  edit: PositionEdit;
+  accountId: string;
   newAccount?: { accountId: string; displayName: string };
-}): HoldingsFacts {
-  const { edit, at, base } = args;
+}) {
+  const { at, base } = args;
   const value: HoldingsFacts = args.content
     ? asFacts(args.content)
     : {
@@ -283,8 +379,40 @@ export function editHoldings(args: {
       };
   if (args.content && (!base || base.snapshotId !== args.content.data.snapshotId))
     fail("version_conflict");
-  const account = value.data.accounts.find((a) => a.accountId === edit.accountId);
+  const account = value.data.accounts.find((a) => a.accountId === args.accountId);
   if (!account) fail("invalid_account_selection");
+  return { value, account };
+}
+function finalizeEditedSnapshot(
+  value: HoldingsFacts,
+  args: {
+    content: SavedHoldings | null;
+    base: SnapshotReference | null;
+    snapshotId: string;
+    at: string;
+  },
+) {
+  value.data = {
+    ...value.data,
+    snapshotId: args.snapshotId,
+    editKind: args.content ? "edit" : "manual",
+    previousSnapshot: reference(args.base),
+  };
+  if (args.content && !factsContent(args.content)) value.data.importSnapshot = reference(args.base);
+  value.fetchedAt = args.at;
+  value.freshness = "unknown";
+  return state(value);
+}
+export function editHoldings(args: {
+  content: SavedHoldings | null;
+  base: SnapshotReference | null;
+  snapshotId: string;
+  at: string;
+  edit: PositionEdit;
+  newAccount?: { accountId: string; displayName: string };
+}): HoldingsFacts {
+  const { edit, at } = args;
+  const { value, account } = prepareEditedSnapshot({ ...args, accountId: edit.accountId });
   const old = edit.assetId ? account.positions.find((p) => p.assetId === edit.assetId) : undefined;
   if (edit.assetId && !old) fail("version_conflict");
   const quantity = inputDecimal(edit.quantity, 12);
@@ -345,16 +473,37 @@ export function editHoldings(args: {
     if (old) account.positions[account.positions.indexOf(old)] = position;
     else account.positions.push(position);
   }
-  value.data = {
-    ...value.data,
-    snapshotId: args.snapshotId,
-    editKind: args.content ? "edit" : "manual",
-    previousSnapshot: reference(base),
-  };
-  if (args.content && !factsContent(args.content)) value.data.importSnapshot = reference(base);
-  value.fetchedAt = at;
-  value.freshness = "unknown";
-  return state(value);
+  return finalizeEditedSnapshot(value, args);
+}
+export function editCash(args: {
+  content: SavedHoldings | null;
+  base: SnapshotReference | null;
+  snapshotId: string;
+  at: string;
+  edit: CashEdit;
+  newAccount?: { accountId: string; displayName: string };
+}): HoldingsFacts {
+  const { value, account } = prepareEditedSnapshot({ ...args, accountId: args.edit.accountId });
+  const seen = new Set<Currency>();
+  const nextBalances: HoldingsFacts["data"]["accounts"][number]["balances"] = [];
+  for (const entry of args.edit.balances) {
+    if (!CURRENCIES.has(entry.currency)) fail("invalid_field");
+    if (seen.has(entry.currency)) fail("duplicate_cash_currency");
+    seen.add(entry.currency);
+    nextBalances.push({
+      currency: entry.currency,
+      cashBalance: inputSignedDecimal(entry.cashBalance),
+      buyingPower: null,
+    });
+  }
+  for (const existing of account.balances) {
+    if (existing.cashBalance === null && !seen.has(existing.currency)) {
+      nextBalances.push(existing);
+    }
+  }
+  nextBalances.sort((a, b) => a.currency.localeCompare(b.currency));
+  account.balances = nextBalances;
+  return finalizeEditedSnapshot(value, args);
 }
 export function importHoldings(args: {
   incoming: HoldingsFacts;
