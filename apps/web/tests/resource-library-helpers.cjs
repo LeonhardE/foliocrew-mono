@@ -42,6 +42,11 @@ function compile(file, imports = {}, globals = {}) {
         return require("./holdings-view-helpers.cjs");
       if (
         !Object.hasOwn(imports, name) &&
+        ["@/lib/holdings-history", "../holdings-history"].includes(name)
+      )
+        return require("./holdings-history-helpers.cjs");
+      if (
+        !Object.hasOwn(imports, name) &&
         ["@/lib/task-overview", "../task-overview"].includes(name)
       )
         return require("./task-overview-helpers.cjs").overview;

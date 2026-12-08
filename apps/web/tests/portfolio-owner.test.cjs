@@ -45,6 +45,7 @@ function compile(file, imports) {
     exports: module.exports,
     require: (name) => {
       if (name === "../holdings-view") return require("./holdings-view-helpers.cjs");
+      if (name === "../holdings-history") return require("./holdings-history-helpers.cjs");
       assert.ok(Object.hasOwn(imports, name), `Unexpected server import ${name}`);
       return imports[name];
     },
@@ -141,7 +142,8 @@ function harness({
     if (url.startsWith(METADATA + "?"))
       return metadata ? metadata(options, url) : metadataResponse();
     assert.ok(
-      url.startsWith(ORIGIN + "/api/v2/holdings/sources/"),
+      url.startsWith(ORIGIN + "/api/v2/holdings/sources/") ||
+        url.startsWith(ORIGIN + "/api/v3/holdings/sources/"),
       "only the fixed Portfolio origin receives an upstream call",
     );
     return upstream ? upstream(url, options) : jsonResponse();
@@ -1201,4 +1203,106 @@ test("Owner proxy forwards only closed numeric backend timing and measures its c
     moduleApi.timeProxyResponse(new Response("test"), Infinity).headers.get("server-timing"),
     "fv_proxy_total;dur=0.000",
   );
+});
+
+test("Portfolio history query proxy validates requests and closed public receipt pages", async () => {
+  const historyRoute = "/api/v3/holdings/sources/source_A/history/query";
+  const validRequest = { contractVersion: CONTRACT, beforeRevision: null, limit: 10 };
+  const validPage = {
+    contractVersion: CONTRACT,
+    profile: "folioview.holdings-history.v1",
+    vaultId: "vault_A",
+    sourceId: "source_A",
+    resourceRef: {
+      kind: "holdings",
+      sourceService: "portfolio",
+      resourceId: "source_A",
+      incarnation: "inc_A",
+    },
+    currentRevision: 2,
+    items: [
+      {
+        snapshotId: "snapshot_2",
+        revision: 2,
+        sourceEpoch: 1,
+        stableOperationId: OPERATION,
+        envelopeFingerprint: "a".repeat(64),
+        snapshotPath: SOURCE + "/snapshots/snapshot_2",
+        storedAt: "2026-10-29T23:30:00Z",
+      },
+    ],
+    nextBeforeRevision: null,
+  };
+
+  const okHarness = harness({ upstream: () => jsonResponse(validPage) });
+  const ok = await okHarness.proxy(request(historyRoute, { method: "POST", json: validRequest }));
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await ok.json(), validPage);
+  const forwarded = okHarness.upstream()[0].options;
+  assert.equal(forwarded.headers.has("idempotency-key"), false);
+  assert.equal(forwarded.headers.has("x-folioview-author-key"), false);
+  assert.equal(forwarded.headers.has("x-serverless-authorization"), true);
+
+  for (const [route, options, expectedStatus] of [
+    [historyRoute + "?limit=1", { method: "POST", json: validRequest }, 400],
+    [
+      historyRoute,
+      {
+        method: "POST",
+        json: validRequest,
+        headers: { "X-FolioView-Delegation": "forged" },
+      },
+      403,
+    ],
+    [
+      historyRoute,
+      {
+        method: "POST",
+        json: validRequest,
+        headers: { "X-Serverless-Authorization": "forged" },
+      },
+      403,
+    ],
+    [
+      historyRoute,
+      { method: "POST", json: { contractVersion: CONTRACT, beforeRevision: 0, limit: 10 } },
+      400,
+    ],
+    [
+      historyRoute,
+      { method: "POST", json: { contractVersion: CONTRACT, beforeRevision: null, limit: 21 } },
+      400,
+    ],
+    [historyRoute, { method: "POST", json: { ...validRequest, extra: true } }, 400],
+  ]) {
+    const blocked = harness();
+    const res = await blocked.proxy(request(route, options));
+    assert.equal(res.status, expectedStatus);
+    assert.equal(blocked.upstream().length, 0);
+  }
+
+  const createdStatus = harness({
+    upstream: () => Response.json(validPage, { status: 201 }),
+  });
+  assert.equal(
+    (await createdStatus.proxy(request(historyRoute, { method: "POST", json: validRequest })))
+      .status,
+    503,
+  );
+
+  for (const mutate of [
+    (v) => (v.sourceId = "other_source"),
+    (v) => (v.profile = "wrong"),
+    (v) => (v.items[0].carrierJson = "PRIVATE_CANARY"),
+    (v) => (v.items[0].revision = 1),
+  ]) {
+    const bad = structuredClone(validPage);
+    mutate(bad);
+    const badUpstream = harness({ upstream: () => jsonResponse(bad) });
+    const res = await badUpstream.proxy(
+      request(historyRoute, { method: "POST", json: validRequest }),
+    );
+    assert.equal(res.status, 503);
+    assert.ok(!(await res.text()).includes("PRIVATE_CANARY"));
+  }
 });

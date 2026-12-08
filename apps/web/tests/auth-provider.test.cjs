@@ -181,6 +181,7 @@ function mountProvider({
       "../lib/workspace-invitations.ts",
     ),
     "@/lib/holdings-view": require("./holdings-view-helpers.cjs"),
+    "@/lib/holdings-history": require("./holdings-history-helpers.cjs"),
     "@/lib/task-detail-read": require("./task-overview-helpers.cjs").detail,
     "@/lib/task-overview-request": require("./task-overview-helpers.cjs").request,
     "@/lib/native-owner-bridge": {
@@ -4165,6 +4166,58 @@ test("actual AuthProvider admits batch activation and readiness payloads and rej
         ["POST", "/api/private/agent-hub" + readinessPath],
         ["DELETE", "/api/private/agent-hub" + deletePath],
       ],
+    );
+  } finally {
+    h.unmount();
+  }
+});
+
+test("actual AuthProvider admits Portfolio holdings history query and rejects malformed requests", async () => {
+  const seen = [];
+  const h = mountProvider({
+    fetchOwnerConfig: async () => configResponse(true, false),
+    fetchProfile: async (url, options) => {
+      if (url.endsWith("/api/v1/me")) return profileResponse("a");
+      seen.push({ url, method: options?.method, body: options?.body });
+      return Response.json({ ok: true });
+    },
+  });
+  try {
+    h.emitUser(user("a"));
+    await settle();
+    const key = h.actions.sessionKey;
+    assert.ok(key);
+    const CONTRACT = "folioview.agent-workspace.v2.0";
+    const historyPath = "/api/v3/holdings/sources/source_A/history/query";
+    await h.actions.requestPrivate("portfolio", historyPath, key, {
+      method: "POST",
+      json: { contractVersion: CONTRACT, beforeRevision: null, limit: 10 },
+    });
+    await assert.rejects(
+      h.actions.requestPrivate("portfolio", historyPath + "?limit=10", key, {
+        method: "POST",
+        json: { contractVersion: CONTRACT, beforeRevision: null, limit: 10 },
+      }),
+      /Invalid private API path/,
+    );
+    await assert.rejects(
+      h.actions.requestPrivate("portfolio", historyPath, key, {
+        method: "POST",
+        json: { contractVersion: CONTRACT, beforeRevision: null, limit: 21 },
+      }),
+      /Invalid private API request/,
+    );
+    await assert.rejects(
+      h.actions.requestPrivate("portfolio", historyPath, key, {
+        method: "POST",
+        json: { contractVersion: CONTRACT, beforeRevision: null, limit: 10, extra: 1 },
+      }),
+      /Invalid private API request/,
+    );
+    assert.equal(seen.length, 1);
+    assert.deepEqual(
+      [seen[0].method, seen[0].url],
+      ["POST", "/api/private/portfolio" + historyPath],
     );
   } finally {
     h.unmount();
