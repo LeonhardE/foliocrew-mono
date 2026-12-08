@@ -21,6 +21,7 @@ are rejected. No query parameters or server-side financial searches are supporte
 | `PUT /api/v2/holdings/sources/{sourceId}/snapshots/{snapshotId}`               | Verify and atomically save immutable ciphertext, operation/receipt and latest pointer  |
 | `GET /api/v2/holdings/sources/{sourceId}/snapshots/{snapshotId}`               | Authorized retained ciphertext, original receipt and historical public key proofs      |
 | `GET /api/v2/holdings/sources/{sourceId}/latest`                               | Latest authorized snapshot, or 404 if the source has no saved snapshot                 |
+| `POST /api/v3/holdings/sources/{sourceId}/history/query`                       | Bounded descending page of public snapshot receipts (metadata only, no ciphertext)     |
 | `GET /api/v2/holdings/sources/{sourceId}/operations/{operationId}`             | Recover the original immutable receipt after current owner/vault authorization         |
 | `POST /api/v2/holdings/sources/{sourceId}/mutations/{action}`                  | Owner-signed `fence`, `disconnect` or `delete`; persist a local pending fence          |
 | `GET /api/v2/holdings/sources/{sourceId}/mutations/{operationId}`              | Recover one pending/completed source mutation without scanning history                 |
