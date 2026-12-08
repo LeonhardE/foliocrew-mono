@@ -126,6 +126,40 @@ export type PersistentApi = (
     headers?: Record<string, string>;
   },
 ) => Promise<any>;
+export type BatchTaskActivationInput = {
+  selected: TaskMetadata;
+  packet?: Json | null;
+  catalogueOptions?: Array<{
+    kind: string;
+    state: string;
+    ref: ResourceBindingMetadata["ref"] | null;
+    binding: ResourceBindingMetadata | null;
+    revision: number | null;
+  }>;
+  state: Json;
+  previousLegacyAuthority?: Json | null;
+  updateRules: boolean;
+  setRules: Json | null;
+  removeAssignments: Array<{ assignmentId: string; deleteServerSealedKeys: boolean }>;
+  providers: Array<{
+    provider: ProviderId;
+    connection: PersistentConnection;
+    slot: Json;
+    executionRoute: ExecutionRoute;
+    modelId: string | null;
+    multiTrack: boolean;
+    includeModel: boolean;
+    allowReassign: boolean;
+    serverSealedAgentKeysAction: "upsert" | "delete" | null;
+  }>;
+};
+export type BatchTaskActivationOutcome =
+  | { fallback: null; response: Json }
+  | { fallback: "unsupported" | "payload_too_large" | "fallback_required" };
+const BATCH_ACTIVATION_PROFILE = "folioview.task-center-batch-activation.v1";
+const ACTIVATION_CONTEXT_BATCH_PROFILE = "folioview.persistent-activation-context-batch.v1";
+const MAX_BATCH_ACTIVATION_BYTES = 1_572_864;
+
 export class PersistentExperienceController {
   private activationContextUnsupported = false;
   constructor(
@@ -890,6 +924,319 @@ export class PersistentExperienceController {
       catalogue,
       reviewedContext,
     );
+  }
+
+  async activateTaskBatch(args: BatchTaskActivationInput): Promise<BatchTaskActivationOutcome> {
+    const v = this.vault();
+    if (args.selected.vaultId !== v.vaultId) fail("version_conflict");
+    const taskPacket =
+      args.packet && same(args.packet.metadata, args.selected)
+        ? args.packet
+        : await this.request("/api/v2/tasks/" + args.selected.taskId);
+    if (!same(taskPacket.metadata, args.selected)) fail("version_conflict");
+    this.assert();
+
+    const bindings: ResourceBindingMetadata[] = taskPacket.metadata.resourceBindings ?? [];
+    const needsHoldingsSnapshot = bindings.some((b) => b.ref.kind === "holdings");
+    const selectedItems = new Map<string, Json>();
+    let resolvedFromCaller = false;
+    if (!needsHoldingsSnapshot && Array.isArray(args.catalogueOptions)) {
+      resolvedFromCaller = true;
+      for (const b of bindings) {
+        const opt = args.catalogueOptions.find(
+          (entry) => entry.ref && sourceKey(entry.ref) === sourceKey(b.ref),
+        );
+        if (
+          !opt ||
+          !opt.binding ||
+          opt.binding.sourceEpoch !== b.sourceEpoch ||
+          opt.revision === null ||
+          !["active", "ready", "empty"].includes(opt.state)
+        ) {
+          resolvedFromCaller = false;
+          selectedItems.clear();
+          break;
+        }
+        selectedItems.set(sourceKey(b.ref), {
+          ref: opt.ref,
+          sourceEpoch: opt.binding.sourceEpoch,
+          revision: opt.revision,
+          state: opt.state,
+        });
+      }
+    }
+    if (!resolvedFromCaller) {
+      const catalogue = await this.catalogue();
+      for (const b of bindings) {
+        const item = catalogue.groups
+          .flatMap((g) => g.items)
+          .find((i) => (i.ref ? sourceKey(i.ref) : "") === sourceKey(b.ref));
+        if (
+          !item ||
+          item.sourceEpoch !== b.sourceEpoch ||
+          item.revision === null ||
+          !["active", "ready", "empty"].includes(item.state)
+        )
+          fail("source_unavailable");
+        selectedItems.set(sourceKey(b.ref), item!);
+      }
+    }
+
+    let contextItems: Json[] = [];
+    if (args.providers.length > 0) {
+      let batchContextReply: Json;
+      try {
+        batchContextReply = await this.request(
+          `/api/v3/provider-connections/${v.vaultId}/activation-contexts/query`,
+          {
+            method: "POST",
+            json: {
+              contractVersion: PERSISTENT_CONTRACT,
+              profile: ACTIVATION_CONTEXT_BATCH_PROFILE,
+              providers: args.providers.map((p) => p.provider),
+            },
+          },
+        );
+      } catch (error) {
+        if (error instanceof PersistentExperienceError && error.code === "not_found")
+          return { fallback: "unsupported" };
+        throw error;
+      }
+      if (
+        batchContextReply?.contractVersion !== PERSISTENT_CONTRACT ||
+        batchContextReply?.profile !== ACTIVATION_CONTEXT_BATCH_PROFILE ||
+        !Array.isArray(batchContextReply.items)
+      )
+        fail("invalid_response");
+      contextItems = batchContextReply.items;
+    }
+    this.assert();
+
+    const authorityPromises = new Map<string, Promise<Json>>();
+    const readAuthorityForProvider = (connId: string): Promise<Json> => {
+      const existing = authorityPromises.get(connId);
+      if (existing) return existing;
+      const promise = (async () => {
+        if (args.state.rules) {
+          const head =
+            args.state.assignments?.find(
+              (r: Json) => r.assignment.credential.connectionId === connId,
+            )?.authority ??
+            (args.previousLegacyAuthority?.authority?.context?.connectionId === connId
+              ? args.previousLegacyAuthority.authority
+              : null);
+          if (!head) {
+            return {
+              contractVersion: PERSISTENT_CONTRACT,
+              profile: "folioview.persistent-content.v1",
+              authority: null,
+              envelope: null,
+            };
+          }
+          const leg = args.previousLegacyAuthority;
+          if (leg && leg.authority?.publicationId === head.publicationId) {
+            return {
+              contractVersion: PERSISTENT_CONTRACT,
+              profile: "folioview.persistent-content.v1",
+              authority: head,
+              envelope: leg.envelope,
+            };
+          }
+          const opReceipt = await this.request(
+            `/api/v2/persistent-content/${v.vaultId}/connections/${connId}/operations/${head.publicationId}`,
+          );
+          return {
+            contractVersion: PERSISTENT_CONTRACT,
+            profile: "folioview.persistent-content.v1",
+            authority: head,
+            envelope: opReceipt.envelope,
+          };
+        }
+        if (args.previousLegacyAuthority) return args.previousLegacyAuthority;
+        if (args.selected.taskVersion === 1) {
+          return {
+            contractVersion: PERSISTENT_CONTRACT,
+            profile: "folioview.persistent-content.v1",
+            authority: null,
+            envelope: null,
+          };
+        }
+        return this.request(
+          `/api/v2/persistent-content/${v.vaultId}/tasks/${args.selected.taskId}/authority`,
+        );
+      })();
+      authorityPromises.set(connId, promise);
+      return promise;
+    };
+
+    const providerContextMap = new Map<string, Json>();
+    const missingSourceItems = new Map<string, Json>();
+    const providerPublishKeys = new Map<string, string[]>();
+    const providerResourcesToApprove = new Map<string, Json[]>();
+
+    for (const p of args.providers) {
+      const ctxItem = contextItems.find((item) => item.provider === p.provider);
+      if (
+        !ctxItem ||
+        ctxItem.connectionId !== p.connection.connectionId ||
+        !ctxItem.identityState ||
+        !ctxItem.resourceState ||
+        !ctxItem.slot?.currentCredential
+      )
+        return fail("connection_unavailable");
+      providerContextMap.set(p.provider, ctxItem);
+      const permissions: Json[] = ctxItem.resourceState.consent?.permissions ?? [];
+      const serverPublished: Json[] = Array.isArray(ctxItem.publishedResources)
+        ? ctxItem.publishedResources
+        : [];
+      const id = ctxItem.identityState.identity;
+      const toApprove: Json[] = [];
+      const toPublishKeys: string[] = [];
+      for (const [key, item] of selectedItems.entries()) {
+        const perm = permissions.find(
+          (permRow) =>
+            permRow.status === "active" &&
+            same(permRow.ref, item.ref) &&
+            permRow.sourceEpoch === item.sourceEpoch,
+        );
+        if (!perm) {
+          toApprove.push({
+            ref: item.ref,
+            sourceEpoch: item.sourceEpoch,
+            revision: item.revision,
+            state: "active",
+          });
+          toPublishKeys.push(key);
+          missingSourceItems.set(key, item);
+          continue;
+        }
+        const expectedSnapshotId = item.ref.kind === "holdings" ? (item.snapshotId ?? null) : null;
+        const confirmedLocal = this.workspace().hasConfirmedResourcePublication?.({
+          vaultId: id.vaultId,
+          rootKeyId: id.rootKeyId,
+          connectionId: id.connectionId,
+          bindingFingerprint: id.bindingFingerprint,
+          permissionId: perm.permissionId,
+          permissionEpoch: perm.permissionEpoch,
+          ref: item.ref,
+          sourceEpoch: item.sourceEpoch,
+          revision: item.revision,
+          snapshotId: expectedSnapshotId,
+        });
+        const confirmedServer = serverPublished.some((pub) => {
+          const ctx = pub?.context;
+          return (
+            ctx &&
+            ctx.vaultId === id.vaultId &&
+            ctx.rootKeyId === id.rootKeyId &&
+            ctx.connectionId === id.connectionId &&
+            ctx.bindingFingerprint === id.bindingFingerprint &&
+            ctx.permissionId === perm.permissionId &&
+            ctx.permissionEpoch === perm.permissionEpoch &&
+            ctx.sourceEpoch === item.sourceEpoch &&
+            ctx.sourceRevision === item.revision &&
+            same(ctx.ref, item.ref) &&
+            (item.ref.kind !== "holdings" || ctx.objectId === expectedSnapshotId)
+          );
+        });
+        if (!confirmedLocal && !confirmedServer) {
+          toPublishKeys.push(key);
+          missingSourceItems.set(key, item);
+        }
+      }
+      providerResourcesToApprove.set(p.provider, toApprove);
+      providerPublishKeys.set(p.provider, toPublishKeys);
+    }
+
+    const [fetchedAuthorities, fetchedSources] = await Promise.all([
+      Promise.all(
+        args.providers.map(
+          async (p) =>
+            [p.provider, await readAuthorityForProvider(p.connection.connectionId)] as const,
+        ),
+      ),
+      Promise.all(
+        [...missingSourceItems.entries()].map(async ([key, item]) => {
+          const source = await this.readPublicationSource(item);
+          if (!source) fail("source_unavailable");
+          return { key, source };
+        }),
+      ),
+    ]);
+    this.assert();
+    const authorityByProvider = Object.fromEntries(fetchedAuthorities);
+
+    let prepared: { operationId: string; body: Json };
+    try {
+      prepared = await this.workspace().prepareTaskCenterBatchActivation({
+        state: args.state,
+        task: taskPacket,
+        updateRules: args.updateRules,
+        setRules: args.setRules,
+        removeAssignments: args.removeAssignments,
+        uniqueSources: fetchedSources,
+        providers: args.providers.map((p) => {
+          const ctxItem = providerContextMap.get(p.provider)!;
+          return {
+            provider: p.provider,
+            connectionId: p.connection.connectionId,
+            clientId: p.connection.clientId,
+            identityState: ctxItem.identityState,
+            resourceState: ctxItem.resourceState,
+            receipts: ctxItem.receipts,
+            slot: ctxItem.slot,
+            authority: authorityByProvider[p.provider],
+            resourcesToApprove: providerResourcesToApprove.get(p.provider) ?? [],
+            publishSourceKeys: providerPublishKeys.get(p.provider) ?? [],
+            resultPolicy: "owner_inbox",
+            allowReassign: p.allowReassign,
+            executionRoute: p.executionRoute,
+            modelId: p.modelId,
+            multiTrack: p.multiTrack,
+            includeModel: p.includeModel,
+            serverSealedAgentKeysAction: p.serverSealedAgentKeysAction,
+          };
+        }),
+      });
+    } catch (error) {
+      const code = (error as { code?: string })?.code ?? (error as Error)?.message;
+      if (code === "payload_too_large") return { fallback: "payload_too_large" };
+      if (["persistent_operation_pending", "agent_keys_unavailable"].includes(code ?? ""))
+        return { fallback: "fallback_required" };
+      throw error;
+    }
+    this.assert();
+
+    if (
+      new TextEncoder().encode(JSON.stringify(prepared.body)).byteLength >
+      MAX_BATCH_ACTIVATION_BYTES
+    ) {
+      return { fallback: "payload_too_large" };
+    }
+
+    let response: Json;
+    try {
+      response = await this.request(
+        `/api/v3/task-center/${v.vaultId}/tasks/${args.selected.taskId}/activate-batch`,
+        {
+          method: "POST",
+          json: prepared.body,
+          headers: { "Idempotency-Key": prepared.operationId },
+        },
+      );
+    } catch (error) {
+      if (error instanceof PersistentExperienceError && error.code === "not_found")
+        return { fallback: "unsupported" };
+      throw error;
+    }
+    this.assert();
+    if (
+      response?.contractVersion !== PERSISTENT_CONTRACT ||
+      response?.profile !== BATCH_ACTIVATION_PROFILE ||
+      !response?.detail
+    )
+      fail("invalid_response");
+    return { fallback: null, response };
   }
 
   async approve(

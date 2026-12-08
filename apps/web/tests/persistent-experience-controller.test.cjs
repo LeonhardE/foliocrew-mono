@@ -1621,3 +1621,139 @@ test("approveTask uses activation-context, reuses packet, skips server-published
   assert.equal(catalogueCount, 2, "initial catalogue + single shared post-read catalogue");
   assert.equal(seen.filter(([, p]) => p.endsWith("/resource-publications")).length, 2);
 });
+
+test("activateTaskBatch batches activation-contexts/query and activate-batch while preserving fallbacks", async () => {
+  const seen = [];
+  let batchStatus = 200;
+  let prepareSize = 1024;
+  let postCount = 0;
+  let catalogueCalled = 0;
+  const watchlistRef = {
+    kind: "watchlist",
+    sourceService: "user",
+    resourceId: "default_watchlist",
+    incarnation: 1,
+  };
+  const selected = {
+    contractVersion: "folioview.agent-workspace.v2.0",
+    vaultId: "vault_A",
+    taskId: "task_A",
+    taskVersion: 1,
+    executionEpoch: 1,
+    status: "active",
+    resourceBindings: [{ ref: watchlistRef, sourceEpoch: 1 }],
+    objectRevision: 1,
+    deliveryRevision: 1,
+    envelopeFingerprint: "a".repeat(64),
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+  };
+  const h = harness(async (service, path, options = {}) => {
+    seen.push([service, path, options.method ?? "GET"]);
+    if (path.endsWith("/activation-contexts/query")) {
+      if (batchStatus === 404) throw new ErrorType("not_found");
+      return {
+        contractVersion: "folioview.agent-workspace.v2.0",
+        profile: "folioview.persistent-activation-context-batch.v1",
+        items: ["muse", "chatgpt", "claude", "gemini"].map((p) => ({
+          provider: p,
+          connectionId: `conn_${p}`,
+          slot: { currentCredential: { connectionId: `conn_${p}`, clientId: `cli_${p}` } },
+          identityState: {
+            identity: {
+              vaultId: "vault_A",
+              rootKeyId: "rk_1",
+              connectionId: `conn_${p}`,
+              bindingFingerprint: "b".repeat(64),
+            },
+          },
+          resourceState: { consent: { permissions: [] } },
+          receipts: [],
+          publishedResources: [],
+        })),
+      };
+    }
+    if (path === "/api/v1/watchlist") {
+      return { items: [], limit: 50 };
+    }
+    if (path.endsWith("/activate-batch")) {
+      postCount++;
+      if (batchStatus === 404) throw new ErrorType("not_found");
+      return {
+        contractVersion: "folioview.agent-workspace.v2.0",
+        profile: "folioview.task-center-batch-activation.v1",
+        rulesReceipt: {},
+        removedAssignmentReceipts: [],
+        providerReceipts: [],
+        detail: { state: { taskId: "task_A" }, manual: { items: [] }, readiness: { items: [] } },
+      };
+    }
+    throw new Error("unexpected_call:" + path);
+  });
+  h.c.catalogue = async () => {
+    catalogueCalled++;
+    throw new Error("should_not_fetch_catalogue");
+  };
+  h.w.prepareTaskCenterBatchActivation = async () => ({
+    operationId: "batch_op_00000000000000000001",
+    body: { padding: "x".repeat(prepareSize) },
+  });
+
+  const input = {
+    selected,
+    packet: { metadata: selected },
+    catalogueOptions: [
+      {
+        kind: "watchlist",
+        state: "ready",
+        ref: watchlistRef,
+        binding: { ref: watchlistRef, sourceEpoch: 1 },
+        revision: 3,
+      },
+    ],
+    state: { taskId: "task_A", rules: null, assignments: [] },
+    updateRules: true,
+    setRules: null,
+    removeAssignments: [],
+    providers: ["muse", "chatgpt", "claude", "gemini"].map((p) => ({
+      provider: p,
+      connection: {
+        connectionId: `conn_${p}`,
+        clientId: `cli_${p}`,
+        vaultId: "vault_A",
+        provider: p,
+        status: "active",
+        accountState: "connected",
+        linkedAt: 1000,
+      },
+      slot: null,
+      executionRoute: "mcp",
+      modelId: null,
+      multiTrack: false,
+      includeModel: false,
+      allowReassign: false,
+      serverSealedAgentKeysAction: null,
+    })),
+  };
+
+  // 1. Happy path reuses caller catalogueOptions and fetches watchlist once across all 4 providers.
+  const ok = await h.c.activateTaskBatch(input);
+  assert.equal(ok.fallback, null);
+  assert.equal(catalogueCalled, 0);
+  assert.equal(seen.filter(([, p]) => p === "/api/v1/watchlist").length, 1);
+  assert.equal(seen.filter(([, p]) => p.endsWith("/activation-contexts/query")).length, 1);
+  assert.equal(postCount, 1);
+
+  // 2. Oversized batch payload falls back gracefully before HTTP POST.
+  prepareSize = 1_600_000;
+  postCount = 0;
+  const big = await h.c.activateTaskBatch(input);
+  assert.equal(big.fallback, "payload_too_large");
+  assert.equal(postCount, 0);
+
+  // 3. Backend 404 returns fallback="unsupported".
+  prepareSize = 1024;
+  batchStatus = 404;
+  const legacy = await h.c.activateTaskBatch(input);
+  assert.equal(legacy.fallback, "unsupported");
+});

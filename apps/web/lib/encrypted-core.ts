@@ -6295,6 +6295,118 @@ export class VaultCore {
     );
     return { ...packet, localPending };
   }
+  async prepareTaskCenterBatchActivation(args: Json) {
+    exact(args, [
+      "state",
+      "task",
+      "updateRules",
+      "setRules",
+      "removeAssignments",
+      "uniqueSources",
+      "providers",
+    ]);
+    this.requireOrdinarySession();
+    if (!this.wrapping || !this.vault) throw new VaultError("locked");
+    const owner = await this.owner;
+    const taskContent = await this.openTask(args.task);
+    const preparedSources = new Map<
+      string,
+      {
+        ref: Json;
+        sourceEpoch: number;
+        revision: number;
+        objectId: string;
+        ownerEnvelopeFingerprint: string;
+        content: Json;
+      }
+    >();
+    for (const item of args.uniqueSources) {
+      exact(item, ["key", "source"]);
+      const source = item.source as AgentPreparationSource;
+      const objectId =
+        source.kind === "holdings" ? source.snapshot.receipt.snapshotId : source.ref.resourceId;
+      const content = await this.agentResourceContent(source, objectId);
+      const ownerEnvelopeFingerprint =
+        source.kind === "holdings"
+          ? await signingFingerprint(source.snapshot.carrier.signedObject)
+          : await sha(
+              canonical({
+                ref: source.ref,
+                sourceEpoch: source.sourceEpoch,
+                revision: source.revision,
+                response:
+                  source.kind === "watchlist"
+                    ? { items: source.response.items, limit: source.response.limit }
+                    : source.response,
+                sourceAsOf: source.sourceAsOf,
+              }),
+            );
+      preparedSources.set(item.key, {
+        ref: source.ref,
+        sourceEpoch: source.sourceEpoch,
+        revision: source.revision,
+        objectId,
+        ownerEnvelopeFingerprint,
+        content,
+      });
+    }
+    const providers = [];
+    for (const p of args.providers) {
+      let agentKeysPayload: Json | null = null;
+      if (p.serverSealedAgentKeysAction === "upsert") {
+        const r = p.localAgentKeysRecord;
+        const current = p.slot?.currentCredential;
+        if (
+          !r ||
+          !current ||
+          r.profile !== "folioview.provider-agent-keys.v1" ||
+          r.ownerSubject !== owner ||
+          r.vaultId !== this.vault.vaultId ||
+          r.rootKeyId !== this.vault.rootKeyId ||
+          r.provider !== p.provider ||
+          r.slotId !== p.slot.slotId ||
+          r.connectionId !== current.connectionId ||
+          r.credentialFingerprint !== current.credentialFingerprint
+        )
+          throw new VaultError("agent_keys_unavailable");
+        agentKeysPayload = await open(this.wrapping, r);
+      }
+      const resourceSources = (p.publishSourceKeys as string[]).map((key) => {
+        const found = preparedSources.get(key);
+        if (!found) throw new VaultError("invalid_data");
+        return found;
+      });
+      providers.push({
+        provider: p.provider,
+        connectionId: p.connectionId,
+        clientId: p.clientId,
+        identityState: p.identityState,
+        resourceState: p.resourceState,
+        receipts: p.receipts,
+        slot: p.slot,
+        authority: p.authority,
+        resourcesToApprove: p.resourcesToApprove,
+        resourceSources,
+        taskMetadata: args.task.metadata,
+        taskContent,
+        resultPolicy: p.resultPolicy,
+        allowReassign: p.allowReassign,
+        ...(p.executionRoute !== undefined ? { executionRoute: p.executionRoute } : {}),
+        ...(p.modelId !== undefined ? { modelId: p.modelId } : {}),
+        ...(p.multiTrack !== undefined ? { multiTrack: p.multiTrack } : {}),
+        ...(p.includeModel !== undefined ? { includeModel: p.includeModel } : {}),
+        serverSealedAgentKeysAction: p.serverSealedAgentKeysAction,
+        agentKeysPayload,
+      });
+    }
+    return (await this.persistentOwner(undefined, true)).batchTaskActivation({
+      state: args.state,
+      updateRules: Boolean(args.updateRules),
+      setRules: args.setRules ?? null,
+      removeAssignments: args.removeAssignments,
+      providers,
+    });
+  }
   async openTaskCenterPending(args: Json) {
     exact(args, ["record", "taskId", "operationId"]);
     this.requireOrdinarySession();

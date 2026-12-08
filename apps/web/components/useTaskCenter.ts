@@ -2,15 +2,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SelectedTaskDetail } from "./useTasks";
 import {
+  EXECUTOR_READINESS_PROFILE,
+  isExecutorReadinessState,
   parseTaskControls,
   TASK_CONTROLS_REQUEST,
+  TASK_CONTROLS_WITH_READINESS_REQUEST,
   type TaskDetailRead,
 } from "@/lib/task-detail-read";
 import type { TaskOverviewRead } from "@/lib/task-overview";
 import { useAuth } from "./AuthProvider";
 import type { HoldingsWorkspace } from "./useHoldingsWorkspace";
 import {
+  BATCH_ACTIVATION_CLIENT_MS,
   BYOK_RUN_CLIENT_MS,
+  isBatchActivationWrite,
   isByokRunWrite,
   isManualPreflightRead,
 } from "@/lib/persistent-owner-routes";
@@ -86,6 +91,7 @@ export function useTaskCenter(
   overview?: TaskOverviewRead,
   selectedDetail?: SelectedTaskDetail,
   bodyReady = false,
+  onMutated?: (taskId: string) => void,
 ) {
   const auth = useAuth(),
     owner = auth.status === "authenticated" ? auth.sessionKey : null;
@@ -107,6 +113,7 @@ export function useTaskCenter(
     detailLoading: string | null;
     records: Record<string, J>;
     manual: Record<string, J[]>;
+    readiness: Record<string, J>;
     pending: J | null;
     trash: J[];
     trashCursor: string | null;
@@ -121,6 +128,7 @@ export function useTaskCenter(
     detailLoading: null,
     records: {},
     manual: {},
+    readiness: {},
     pending: null,
     trash: [],
     trashCursor: null,
@@ -156,6 +164,9 @@ export function useTaskCenter(
   const unsupportedControls = useRef<string | null>(null);
   const failedControls = useRef<symbol | null>(null);
   const recordHeads = useRef(new Map<string, { key: string; at: number }>());
+  const lastMutationAtRef = useRef(new Map<string, number>());
+  const onMutatedRef = useRef(onMutated);
+  onMutatedRef.current = onMutated;
   const runReceipts = useRef(new WeakMap<J, number>());
   const [runRead, setRunRead] = useState<{
     visit: typeof visit;
@@ -209,7 +220,7 @@ export function useTaskCenter(
     async (
       path: string,
       options: {
-        method?: "POST";
+        method?: "GET" | "POST" | "DELETE";
         json?: unknown;
         operation?: string;
         signal?: AbortSignal;
@@ -217,11 +228,14 @@ export function useTaskCenter(
       } = {},
     ): Promise<J> => {
       const start = live.current;
+      const method = options.method ?? "GET";
       const controlsRead =
-        options.json === TASK_CONTROLS_REQUEST &&
-        options.method === "POST" &&
+        (options.json === TASK_CONTROLS_REQUEST ||
+          options.json === TASK_CONTROLS_WITH_READINESS_REQUEST) &&
+        method === "POST" &&
         path.endsWith("/detail/query");
-      if (options.method && !controlsRead) overview?.invalidate();
+      const readinessWrite = /\/readiness(?:\/[^/]+)?$/.test(path) && method !== "GET";
+      if (method !== "GET" && !controlsRead && !readinessWrite) overview?.invalidate();
       if (!start.owner) throw Error("session_expired");
       const control = new AbortController();
       controllers.current.add(control);
@@ -230,7 +244,6 @@ export function useTaskCenter(
       else options.signal?.addEventListener("abort", abort, { once: true });
       let timedOut = false;
       const cancelled = () => Error(timedOut ? "request_timeout" : "cancelled");
-      const method = options.method ?? "GET";
       const timer = setTimeout(
         () => {
           timedOut = true;
@@ -238,9 +251,11 @@ export function useTaskCenter(
         },
         isByokRunWrite(path, method)
           ? BYOK_RUN_CLIENT_MS
-          : controlsRead || isManualPreflightRead(path, method)
-            ? 24_000
-            : 14_000,
+          : isBatchActivationWrite(path, method)
+            ? BATCH_ACTIVATION_CLIENT_MS
+            : controlsRead || isManualPreflightRead(path, method)
+              ? 24_000
+              : 14_000,
       );
       try {
         const response = await untilSignal(
@@ -312,6 +327,10 @@ export function useTaskCenter(
     (task: string) => `/api/v3/task-center/${live.current.workspace.vault!.vaultId}/tasks/${task}`,
     [],
   );
+  const markMutated = useCallback((taskId: string) => {
+    lastMutationAtRef.current.set(taskId, Date.now());
+    onMutatedRef.current?.(taskId);
+  }, []);
   // Invalidate the visible receipt even when an assignment changes without a new task version.
   const invalidateDetail = useCallback((task: string) => {
     generations.current.set(task, Symbol());
@@ -327,9 +346,11 @@ export function useTaskCenter(
       const receipt = recordHeads.current.get(task);
       const age = receipt ? Date.now() - receipt.at : Infinity;
       if (!force && receipt?.key === key && age >= 0 && age < 15000) return null;
+      const lastMutationAt = lastMutationAtRef.current.get(task) ?? -1;
       const source =
         !force &&
         start.selectedDetail?.current() &&
+        (start.selectedDetail.createdAt ?? 0) > lastMutationAt &&
         start.selectedDetail.scope === start.scope &&
         start.selectedDetail.vaultVersion === start.workspace.vault?.version &&
         JSON.stringify(taskHead(start.selectedDetail.metadata)) === JSON.stringify(taskHead(meta))
@@ -364,18 +385,19 @@ export function useTaskCenter(
         }
         return stateRead;
       };
-      const read = async (): Promise<TaskDetailRead | { state: J }> => {
+      const read = async (): Promise<TaskDetailRead | { state: J; readiness?: J }> => {
         if (!combined) return original();
         try {
           const wire = await api(base(task) + "/detail/query", {
             method: "POST",
-            json: TASK_CONTROLS_REQUEST,
+            json: TASK_CONTROLS_WITH_READINESS_REQUEST,
           });
           const view = parseTaskControls(
             wire,
             meta.vaultId,
             task,
             start.workspace.vault?.archive?.ownerSubject,
+            { includeReadiness: true },
           );
           if (sameGeneration() && runVisit.current === openingVisit)
             queuedHistory.current = {
@@ -416,11 +438,13 @@ export function useTaskCenter(
               attribution: response.attribution,
             });
           recordHeads.current.set(task, { key, at: Date.now() });
+          const nextReadiness = "readiness" in response ? response.readiness : undefined;
           const visible = live.current.selectedKey === key;
           setState((s) => ({
             ...s,
             scope: start.scope,
             records: { ...s.records, [task]: checked },
+            ...(nextReadiness ? { readiness: { ...s.readiness, [task]: nextReadiness } } : {}),
             ...(visible ? { detailLoading: null, detailFailure: null } : {}),
           }));
           return data;
@@ -515,11 +539,12 @@ export function useTaskCenter(
         return receipt;
       }
       invalidateDetail(packet.taskId);
+      markMutated(packet.taskId);
       update({ pending: null }, start.scope);
       if (refreshDetail) await load(packet.taskId, true);
       return receipt;
     },
-    [api, base, load, update, invalidateDetail],
+    [api, base, load, update, invalidateDetail, markMutated],
   );
   const command = useCallback(
     async (
@@ -882,6 +907,7 @@ export function useTaskCenter(
     failedControls.current = null;
     unsupportedControls.current = null;
     recordHeads.current.clear();
+    lastMutationAtRef.current.clear();
     setLegacy(null);
     setState({
       scope,
@@ -894,6 +920,7 @@ export function useTaskCenter(
       detailLoading: null,
       records: {},
       manual: {},
+      readiness: {},
       pending: null,
       trash: [],
       trashCursor: null,
@@ -1372,6 +1399,101 @@ export function useTaskCenter(
     },
     [api, base, update],
   );
+  const hydrateBatchDetail = useCallback(
+    async (taskId: string, detail: { state: J; manual: { items: J[] }; readiness: J }) => {
+      const start = live.current;
+      if (!start.scope) throw Error("unlock_required");
+      const checked = await start.workspace.verifyTaskCenterState(detail.state);
+      if (live.current.scope !== start.scope) throw Error("cancelled");
+      if (checked.taskId !== taskId) throw Error("version_conflict");
+      const vaultId = start.workspace.vault?.vaultId;
+      if (!isExecutorReadinessState(detail.readiness, taskId, vaultId))
+        throw Error("invalid_response");
+      const targetKey =
+        live.current.selected?.taskId === taskId ? live.current.selectedKey : start.selectedKey;
+      const nextGeneration = Symbol();
+      generations.current.set(taskId, nextGeneration);
+      reads.current.delete(taskId);
+      failedControls.current = null;
+      queuedHistory.current = null;
+      recordHeads.current.set(taskId, { key: targetKey, at: Date.now() });
+      runReceipts.current.set(checked, Date.now());
+      markMutated(taskId);
+      setState((s) => {
+        if (s.scope !== null && s.scope !== start.scope) return s;
+        return {
+          ...s,
+          scope: start.scope,
+          records: { ...s.records, [taskId]: checked },
+          manual: { ...s.manual, [taskId]: detail.manual.items },
+          readiness: { ...s.readiness, [taskId]: detail.readiness },
+          ...(live.current.selectedKey === targetKey
+            ? { detailLoading: null, detailFailure: null, error: "" }
+            : {}),
+        };
+      });
+      return checked;
+    },
+    [markMutated],
+  );
+  const ackReadiness = useCallback(
+    async (
+      taskId: string,
+      payload: {
+        assignmentId: string;
+        provider: string;
+        confirmedTaskVersion: number;
+        confirmedExecutionEpoch: number;
+        confirmedRuleVersion: number;
+        confirmedAssignmentVersion: number;
+        confirmedRoute: string;
+        confirmedConnectionId: string;
+        confirmationKind: "external_schedule" | "conversational_pickup";
+      },
+    ) => {
+      const start = live.current;
+      if (!start.scope || !start.workspace.canWriteState) throw Error("unlock_required");
+      const vaultId = start.workspace.vault!.vaultId;
+      const body = await api(base(taskId) + "/readiness", {
+        method: "POST",
+        json: {
+          contractVersion: CONTRACT,
+          profile: EXECUTOR_READINESS_PROFILE,
+          ...payload,
+        },
+      });
+      if (!isExecutorReadinessState(body, taskId, vaultId)) throw Error("invalid_response");
+      if (live.current.scope !== start.scope) throw Error("cancelled");
+      markMutated(taskId);
+      setState((s) =>
+        s.scope === start.scope || s.scope === null
+          ? { ...s, scope: start.scope, readiness: { ...s.readiness, [taskId]: body } }
+          : s,
+      );
+      return body;
+    },
+    [api, base, markMutated],
+  );
+  const revokeReadiness = useCallback(
+    async (taskId: string, assignmentId: string) => {
+      const start = live.current;
+      if (!start.scope || !start.workspace.canWriteState) throw Error("unlock_required");
+      const vaultId = start.workspace.vault!.vaultId;
+      const body = await api(base(taskId) + `/readiness/${assignmentId}`, {
+        method: "DELETE",
+      });
+      if (!isExecutorReadinessState(body, taskId, vaultId)) throw Error("invalid_response");
+      if (live.current.scope !== start.scope) throw Error("cancelled");
+      markMutated(taskId);
+      setState((s) =>
+        s.scope === start.scope || s.scope === null
+          ? { ...s, scope: start.scope, readiness: { ...s.readiness, [taskId]: body } }
+          : s,
+      );
+      return body;
+    },
+    [api, base, markMutated],
+  );
   const retryExecutors = () => {
     if (!active || !task) return;
     if (
@@ -1395,7 +1517,11 @@ export function useTaskCenter(
     error: current?.error ?? "",
     records: current?.records ?? {},
     selectedRecord: record,
+    readiness: (task ? current?.readiness[task] : undefined) ?? null,
     currentAssignments,
+    hydrateBatchDetail,
+    ackReadiness,
+    revokeReadiness,
     executors,
     retryExecutors,
     runState,

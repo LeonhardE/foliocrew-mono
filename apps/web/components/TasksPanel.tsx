@@ -925,20 +925,19 @@ export default function TasksPanel({
     overview: true,
     orchestratedTasks: true,
     preferredTaskId: linkedTask ?? undefined,
-    readDetail: readTaskDetail,
+    readDetail: (send, vault, task, includePacket, includeAttribution, signal, includeVault) =>
+      readTaskDetail(
+        send,
+        vault,
+        task,
+        includePacket,
+        includeAttribution,
+        signal,
+        includeVault,
+        true,
+      ),
     catalogueRequested: editing || Boolean(request && request.owner === workspace.owner),
   });
-  // Only the editor and active Run Now execution flows need eligible connection and credential discovery.
-  const needsAgents =
-    active &&
-    model.unlocked &&
-    workspace.owner === model.owner &&
-    workspace.phase === "unlocked" &&
-    Boolean(editing || runningAgents || model.dirty || (model.form && !model.selected));
-  useEffect(() => {
-    onAgentConnectionsNeeded?.(needsAgents);
-  }, [needsAgents, onAgentConnectionsNeeded]);
-  useEffect(() => () => onAgentConnectionsNeeded?.(false), [onAgentConnectionsNeeded]);
   const center = useTaskCenter(
     workspace,
     active,
@@ -946,7 +945,25 @@ export default function TasksPanel({
     model.overview,
     model.selectedDetail,
     Boolean(model.selected && model.form && !model.opening),
+    model.invalidateSelectedDetail,
   );
+  // Only the editor, active Run Now flows, and assigned-task readiness overviews need connection summaries.
+  const needsAgents =
+    active &&
+    model.unlocked &&
+    workspace.owner === model.owner &&
+    workspace.phase === "unlocked" &&
+    Boolean(
+      editing ||
+      runningAgents ||
+      model.dirty ||
+      (model.form && !model.selected) ||
+      center.currentAssignments?.length,
+    );
+  useEffect(() => {
+    onAgentConnectionsNeeded?.(needsAgents);
+  }, [needsAgents, onAgentConnectionsNeeded]);
+  useEffect(() => () => onAgentConnectionsNeeded?.(false), [onAgentConnectionsNeeded]);
   const observed = Object.values(center.manual)
     .flatMap((rows) =>
       rows.flatMap(

@@ -26,6 +26,7 @@ import {
   PersistentExperienceController,
   PersistentExperienceError,
   PERSISTENT_CONTRACT,
+  type BatchTaskActivationInput,
   type PersistentConnection,
   type PersistentConnectionView,
   type PersistentTask,
@@ -1028,6 +1029,25 @@ export function usePersistentWorkspace(
     canSyncHoldings: Boolean(scope && hubOrigin && auth.agentHubConfigured),
     executeTaskActivation: <T>(action: Parameters<typeof execute<T>>[0]) =>
       execute(action, "authorization", false, undefined, false, 180000),
+    activateTaskBatch: (args: BatchTaskActivationInput) =>
+      execute(
+        (c) =>
+          c.activateTaskBatch(args).catch((err) => ({
+            fallback: null,
+            error:
+              err instanceof PersistentExperienceError
+                ? err.code
+                : err instanceof Error
+                  ? err.message
+                  : "request_failed",
+          })),
+        "authorization",
+        false,
+        undefined,
+        false,
+        120000,
+        true,
+      ),
     review: (connection: PersistentConnection) => execute((c) => c.review(connection)),
     approve: (
       connection: PersistentConnection,

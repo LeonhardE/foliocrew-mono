@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { WorkEventsSummary } from "@/lib/connection-summary";
 
 type State = "ready" | "needs_subscription" | "unavailable" | "checking" | "error";
@@ -12,6 +12,7 @@ export function useWorkSubscription(
   read: Reader,
   prefetched?: WorkEventsSummary | null,
   prefetchedRevision = 0,
+  prefetchedPending = false,
 ) {
   const key = scope && vault && connection ? JSON.stringify([scope, vault, connection]) : null;
   const latest = useRef(read);
@@ -22,6 +23,8 @@ export function useWorkSubscription(
     prefetchedRevision: number;
   } | null>(null);
   const [value, setValue] = useState<{ key: string; state: State } | null>(null);
+  const lastResolved = useRef<{ key: string; state: State } | null>(null);
+  const liveVerify = useRef<{ key: string; controller: AbortController } | null>(null);
   const prefetchedState: State | null =
     !key || !prefetched
       ? null
@@ -30,42 +33,89 @@ export function useWorkSubscription(
           ? prefetched.state
           : "unavailable"
         : "unavailable";
+  if (key && prefetchedState !== null) {
+    lastResolved.current = { key, state: prefetchedState };
+  }
   const manualActive =
     manualOverride !== null &&
     manualOverride.key === key &&
     manualOverride.prefetchedRevision === prefetchedRevision;
   useEffect(() => {
     if (!key || !vault) return;
+    if (prefetchedPending && !manualActive) return;
     if (prefetchedState !== null && !manualActive) return;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden" && !manualActive)
+      return;
+    if (lastResolved.current?.key === key && !manualActive) return;
     const abort = new AbortController();
-    setValue({ key, state: "checking" });
+    setValue((prev) => (prev?.key === key ? prev : { key, state: "checking" }));
     void latest
       .current(`/api/v3/provider-connections/${vault}/chatgpt/work-events`, abort.signal)
       .then((reply) => {
         if (abort.signal.aborted) return;
-        let state: State = "unavailable";
+        let resolved: State = "unavailable";
         if (
           reply.connectionId === connection &&
           (reply.state === "ready" || reply.state === "needs_subscription")
         )
-          state = reply.state;
-        setValue({ key, state });
+          resolved = reply.state;
+        lastResolved.current = { key, state: resolved };
+        setValue({ key, state: resolved });
       })
       .catch(() => {
         if (!abort.signal.aborted) setValue({ key, state: "error" });
       });
     return () => abort.abort();
-  }, [key, vault, connection, revision, prefetchedState, manualActive]);
-  const refresh = () => {
+  }, [key, vault, connection, revision, prefetchedState, prefetchedPending, manualActive]);
+  useEffect(
+    () => () => {
+      liveVerify.current?.controller.abort();
+      liveVerify.current = null;
+    },
+    [key],
+  );
+  const verifyLive = useCallback(async (): Promise<State> => {
+    if (!key || !vault) return "unavailable";
+    liveVerify.current?.controller.abort();
+    const controller = new AbortController();
+    liveVerify.current = { key, controller };
+    setManualOverride({ key, prefetchedRevision });
+    setValue({ key, state: "checking" });
+    try {
+      const reply = await latest.current(
+        `/api/v3/provider-connections/${vault}/chatgpt/work-events`,
+        controller.signal,
+      );
+      if (controller.signal.aborted) return "checking";
+      let resolved: State = "unavailable";
+      if (
+        reply.connectionId === connection &&
+        (reply.state === "ready" || reply.state === "needs_subscription")
+      )
+        resolved = reply.state;
+      lastResolved.current = { key, state: resolved };
+      setValue({ key, state: resolved });
+      return resolved;
+    } catch {
+      if (controller.signal.aborted) return "checking";
+      setValue({ key, state: "error" });
+      return "error";
+    } finally {
+      if (liveVerify.current?.controller === controller) liveVerify.current = null;
+    }
+  }, [key, vault, connection, prefetchedRevision]);
+  const refresh = useCallback(() => {
     if (key) setManualOverride({ key, prefetchedRevision });
     setRevision((n) => n + 1);
-  };
+  }, [key, prefetchedRevision]);
   const state: State = !key
     ? "checking"
     : prefetchedState !== null && !manualActive
       ? prefetchedState
       : value?.key === key
         ? value.state
-        : "checking";
-  return { state, refresh };
+        : lastResolved.current?.key === key
+          ? lastResolved.current.state
+          : "checking";
+  return { state, refresh, verifyLive };
 }

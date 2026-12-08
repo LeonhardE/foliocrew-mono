@@ -493,6 +493,151 @@
   background: var(--bg);
   font-size: 13px;
 }
+.executorBadges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.executorBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+}
+button.executorBadge {
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+.executorBadgeDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: currentColor;
+}
+.tonePositive {
+  color: var(--positive);
+  border-color: color-mix(in srgb, var(--positive) 42%, var(--border));
+  background: color-mix(in srgb, var(--positive) 10%, var(--panel));
+}
+.toneWarning {
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 48%, var(--border));
+  background: color-mix(in srgb, var(--warning) 10%, var(--panel));
+}
+.toneNegative {
+  color: var(--negative);
+  border-color: color-mix(in srgb, var(--negative) 48%, var(--border));
+  background: color-mix(in srgb, var(--negative) 10%, var(--panel));
+}
+.readinessBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  margin-bottom: 18px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--positive) 40%, var(--border));
+  background: color-mix(in srgb, var(--positive) 9%, var(--panel));
+  font-size: 13px;
+}
+.readinessBanner strong {
+  color: var(--positive);
+}
+.readinessCard {
+  display: grid;
+  gap: 14px;
+  padding: 16px 18px;
+  margin-bottom: 20px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+  background: color-mix(in srgb, var(--panel) 95%, var(--accent) 5%);
+  font-size: 13px;
+}
+.readinessHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.readinessHeader h3 {
+  margin: 0 0 4px;
+  font-size: 15px;
+}
+.readinessList {
+  display: grid;
+  gap: 12px;
+}
+.readinessItem {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+.readinessItemHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.readinessItemActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.readinessSkipped {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 0;
+}
+.readinessStale {
+  color: var(--warning);
+  font-size: 12px;
+  margin: 0;
+}
+.inlineRoutineForm {
+  display: grid;
+  gap: 8px;
+  margin-top: 4px;
+}
+.inlineRoutineRow {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.inlineRoutineRow input {
+  flex: 1 1 240px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+}
+.legacyMuseDetails {
+  margin-top: 4px;
+  font-size: 12px;
+}
+.legacyMuseDetails summary {
+  cursor: pointer;
+  color: var(--muted);
+}
 @keyframes taskSpin {
   to {
     transform: rotate(360deg);

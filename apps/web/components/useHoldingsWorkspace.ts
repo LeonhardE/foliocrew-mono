@@ -3766,6 +3766,11 @@ export function useHoldingsWorkspace(
     (args: Record<string, any>) => taskCall((instance) => instance.prepareTaskCenterControl(args)),
     [taskCall],
   );
+  const prepareTaskCenterBatchActivation = useCallback(
+    (args: Record<string, any>) =>
+      taskCall((instance) => instance.prepareTaskCenterBatchActivation(args)),
+    [taskCall],
+  );
   const loadTaskCenterPending = useCallback(
     (taskId: string) => taskCall((instance) => instance.loadTaskCenterPending(taskId)),
     [taskCall],
@@ -6108,6 +6113,7 @@ export function useHoldingsWorkspace(
     discardDisplayNamePending,
     verifyTaskCenterState,
     prepareTaskCenterControl,
+    prepareTaskCenterBatchActivation,
     loadTaskCenterPending,
     finishTaskCenterPending,
     clearConfirmedPurge,

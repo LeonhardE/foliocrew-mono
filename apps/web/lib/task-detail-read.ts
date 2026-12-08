@@ -13,11 +13,107 @@ import { readReportProviders } from "./report-provider-attribution";
 
 type JsonObject = Record<string, any>;
 type Section<T> = null | { status: "unavailable" } | { status: "ready"; data: T };
+export const EXECUTOR_READINESS_PROFILE = "folioview.executor-readiness.v1";
+const READINESS_PROVIDERS = ["muse", "chatgpt", "claude", "gemini"] as const;
+const READINESS_ROUTES = ["mcp", "api_key", "platform_trial"] as const;
+const READINESS_CONFIRMATION_KINDS = ["external_schedule", "conversational_pickup"] as const;
+const READINESS_STALE_REASONS = [
+  "task_version",
+  "execution_epoch",
+  "rule_version",
+  "assignment_version",
+  "route",
+  "connection",
+  "assignment_inactive",
+] as const;
+export function isExecutorReadinessState(
+  value: unknown,
+  expectedTaskId?: string,
+  expectedVaultId?: string,
+): value is JsonObject {
+  if (
+    !exact(value, ["contractVersion", "profile", "taskId", "items"]) ||
+    value.contractVersion !== TASK_CONTRACT ||
+    value.profile !== EXECUTOR_READINESS_PROFILE ||
+    !identifier(value.taskId) ||
+    (expectedTaskId !== undefined && value.taskId !== expectedTaskId) ||
+    !Array.isArray(value.items) ||
+    value.items.length > 32
+  )
+    return false;
+  const seenAssignments = new Set<string>();
+  for (const entry of value.items) {
+    if (
+      !exact(entry, ["ack", "stale", "staleReasons"]) ||
+      typeof entry.stale !== "boolean" ||
+      !Array.isArray(entry.staleReasons) ||
+      entry.staleReasons.length > 7
+    )
+      return false;
+    const seenReasons = new Set<string>();
+    for (const r of entry.staleReasons) {
+      if (
+        typeof r !== "string" ||
+        !READINESS_STALE_REASONS.includes(r as (typeof READINESS_STALE_REASONS)[number]) ||
+        seenReasons.has(r)
+      )
+        return false;
+      seenReasons.add(r);
+    }
+    const ack = entry.ack;
+    if (
+      !exact(ack, [
+        "contractVersion",
+        "profile",
+        "vaultId",
+        "taskId",
+        "assignmentId",
+        "provider",
+        "confirmedTaskVersion",
+        "confirmedExecutionEpoch",
+        "confirmedRuleVersion",
+        "confirmedAssignmentVersion",
+        "confirmedRoute",
+        "confirmedConnectionId",
+        "confirmationKind",
+        "confirmedAt",
+        "authority",
+      ]) ||
+      ack.contractVersion !== TASK_CONTRACT ||
+      ack.profile !== EXECUTOR_READINESS_PROFILE ||
+      ack.authority !== "owner_checklist_ack" ||
+      !identifier(ack.vaultId) ||
+      (expectedVaultId !== undefined && ack.vaultId !== expectedVaultId) ||
+      ack.taskId !== value.taskId ||
+      !identifier(ack.assignmentId) ||
+      seenAssignments.has(ack.assignmentId) ||
+      !READINESS_PROVIDERS.includes(ack.provider) ||
+      !READINESS_ROUTES.includes(ack.confirmedRoute) ||
+      (ack.confirmedRoute === "platform_trial" && ack.provider !== "gemini") ||
+      !identifier(ack.confirmedConnectionId) ||
+      !READINESS_CONFIRMATION_KINDS.includes(ack.confirmationKind) ||
+      !Number.isSafeInteger(ack.confirmedTaskVersion) ||
+      ack.confirmedTaskVersion < 1 ||
+      !Number.isSafeInteger(ack.confirmedExecutionEpoch) ||
+      ack.confirmedExecutionEpoch < 1 ||
+      !Number.isSafeInteger(ack.confirmedRuleVersion) ||
+      ack.confirmedRuleVersion < 1 ||
+      !Number.isSafeInteger(ack.confirmedAssignmentVersion) ||
+      ack.confirmedAssignmentVersion < 1 ||
+      !Number.isSafeInteger(ack.confirmedAt) ||
+      ack.confirmedAt < 0
+    )
+      return false;
+    seenAssignments.add(ack.assignmentId);
+  }
+  return true;
+}
 type Request = {
   contractVersion: string;
   includePacket: boolean;
   includeAttribution: boolean;
   includeVault?: true;
+  includeReadiness?: true;
 };
 export type TaskDetailRead = {
   state: JsonObject;
@@ -26,10 +122,12 @@ export type TaskDetailRead = {
   packet: Section<EncryptedTask>;
   legacy: Section<JsonObject>;
   attribution: Section<JsonObject>;
+  readiness?: JsonObject;
 };
 export function taskDetailRequest(value: unknown): value is Request {
   const keys = ["contractVersion", "includePacket", "includeAttribution"];
   if (object(value) && value.includeVault === true) keys.push("includeVault");
+  if (object(value) && value.includeReadiness === true) keys.push("includeReadiness");
   return (
     exact(value, keys) &&
     value.contractVersion === TASK_CONTRACT &&
@@ -43,9 +141,15 @@ export const TASK_CONTROLS_REQUEST = Object.freeze({
   includeAttribution: false,
   includeManual: true,
 });
+export const TASK_CONTROLS_WITH_READINESS_REQUEST = Object.freeze({
+  ...TASK_CONTROLS_REQUEST,
+  includeReadiness: true as const,
+});
 export function taskControlsRequest(value: unknown) {
+  const keys = Object.keys(TASK_CONTROLS_REQUEST);
+  if (object(value) && value.includeReadiness === true) keys.push("includeReadiness");
   return (
-    exact(value, Object.keys(TASK_CONTROLS_REQUEST)) &&
+    exact(value, keys) &&
     Object.entries(TASK_CONTROLS_REQUEST).every(([key, expected]) => value[key] === expected)
   );
 }
@@ -133,9 +237,20 @@ function manualSummary(value: unknown, vault: string, task: string, owner?: stri
     )
   );
 }
-export function parseTaskControls(value: unknown, vault: string, task: string, owner?: string) {
+export function parseTaskControls(
+  value: unknown,
+  vault: string,
+  task: string,
+  owner?: string,
+  options?: { includeReadiness?: boolean },
+) {
+  const fields = ["contractVersion", "profile", "state", "manual"];
+  const hasReadiness = Boolean(
+    options?.includeReadiness && object(value) && Object.hasOwn(value, "readiness"),
+  );
+  if (hasReadiness) fields.push("readiness");
   if (
-    !exact(value, ["contractVersion", "profile", "state", "manual"]) ||
+    !exact(value, fields) ||
     value.contractVersion !== TASK_CONTRACT ||
     value.profile !== "folioview.owner-task-detail.v1" ||
     !object(value.state) ||
@@ -148,10 +263,15 @@ export function parseTaskControls(value: unknown, vault: string, task: string, o
     value.manual.items.length > 16 ||
     !value.manual.items.every((row: unknown) => manualSummary(row, vault, task, owner)) ||
     new Set(value.manual.items.map((row: JsonObject) => row.snapshot.requestId)).size !==
-      value.manual.items.length
+      value.manual.items.length ||
+    (hasReadiness && !isExecutorReadinessState(value.readiness, task, vault))
   )
     throw Error("invalid_response");
-  return { state: value.state, manual: value.manual };
+  return {
+    state: value.state,
+    manual: value.manual,
+    ...(hasReadiness ? { readiness: value.readiness as JsonObject } : {}),
+  };
 }
 function section<T>(value: unknown, parse: (data: unknown) => T): Section<T> {
   if (value === null) return null;
@@ -168,6 +288,10 @@ export function parseTaskDetail(
 ): TaskDetailRead {
   const fields = ["contractVersion", "profile", "state", "packet", "legacy", "attribution"];
   if (options.includeVault) fields.push("taskMetadata", "vaultResponse");
+  const hasReadiness = Boolean(
+    options.includeReadiness && object(value) && Object.hasOwn(value, "readiness"),
+  );
+  if (hasReadiness) fields.push("readiness");
   if (
     !exact(value, fields) ||
     value.contractVersion !== TASK_CONTRACT ||
@@ -179,7 +303,8 @@ export function parseTaskDetail(
     (!options.includePacket && value.packet !== null) ||
     (options.includePacket && value.packet === null) ||
     (!options.includeAttribution && value.attribution !== null) ||
-    (value.state.rules !== null && value.legacy !== null)
+    (value.state.rules !== null && value.legacy !== null) ||
+    (hasReadiness && !isExecutorReadinessState(value.readiness, task, vault))
   )
     throw Error("invalid_response");
   const packet = section(value.packet, (raw) => {
@@ -228,7 +353,13 @@ export function parseTaskDetail(
       throw Error("invalid_response");
     return raw;
   });
-  const detail = { state: value.state, packet, legacy, attribution };
+  const detail: TaskDetailRead = {
+    state: value.state,
+    packet,
+    legacy,
+    attribution,
+    ...(hasReadiness ? { readiness: value.readiness as JsonObject } : {}),
+  };
   if (!options.includeVault) return detail;
   const metadata = taskMetadata(value.taskMetadata);
   if (
@@ -263,22 +394,24 @@ export async function readTaskDetail(
   includeAttribution: boolean,
   signal: AbortSignal,
   includeVault = false,
+  includeReadiness = false,
 ): Promise<TaskDetailRead> {
   if (!identifier(vault) || !identifier(task)) throw Error("invalid_request");
-  const options: Request = {
+  const requestWith = (withReadiness: boolean): Request => ({
     contractVersion: TASK_CONTRACT,
     includePacket,
     includeAttribution,
     ...(includeVault ? { includeVault: true } : {}),
-  };
-  const response = await untilSignal(
-    send(`/api/v3/task-center/${vault}/tasks/${task}/detail/query`, {
-      method: "POST",
-      json: options,
-      signal,
-    }),
-    signal,
-  );
+    ...(withReadiness ? { includeReadiness: true } : {}),
+  });
+  const path = `/api/v3/task-center/${vault}/tasks/${task}/detail/query`;
+  let options = requestWith(includeReadiness);
+  let response = await untilSignal(send(path, { method: "POST", json: options, signal }), signal);
+  if (includeReadiness && response.status === 400) {
+    void response.body?.cancel().catch(() => {});
+    options = requestWith(false);
+    response = await untilSignal(send(path, { method: "POST", json: options, signal }), signal);
+  }
   if (!response.ok) {
     void response.body?.cancel().catch(() => {});
     throw Error(

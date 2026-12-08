@@ -134,3 +134,170 @@ test("orchestrated-tasks GET route is allowlisted and strictly typed", () => {
   assert.equal(dto.taskCenterResponse(path, { ...valid, extra: 1 }), false);
   assert.equal(dto.taskCenterResponse(path, { contractVersion: t.CONTRACT, items: [] }), false);
 });
+
+test("batch activation, activation-contexts/query, and readiness routes are closed and typed", () => {
+  assert.ok(routes.BATCH_ACTIVATION_PROXY_MS >= 20_000);
+  assert.ok(routes.BATCH_ACTIVATION_CLIENT_MS > routes.BATCH_ACTIVATION_PROXY_MS);
+
+  const batchCtxPath = "/api/v3/provider-connections/vault_A/activation-contexts/query";
+  assert.deepEqual(JSON.parse(JSON.stringify(routes.taskCenterRoute(batchCtxPath, "POST"))), {
+    kind: "center",
+    max: 4096,
+    responseStatus: 200,
+  });
+  assert.equal(routes.isBatchActivationResponse(batchCtxPath, "POST"), true);
+  assert.equal(routes.isBatchActivationWrite(batchCtxPath, "POST"), false);
+  assert.equal(
+    dto.taskCenterRequest(batchCtxPath, {
+      contractVersion: t.CONTRACT,
+      profile: "folioview.persistent-activation-context-batch.v1",
+      providers: ["muse", "chatgpt", "claude", "gemini"],
+    }),
+    true,
+  );
+  assert.equal(
+    dto.taskCenterRequest(batchCtxPath, {
+      contractVersion: t.CONTRACT,
+      profile: "folioview.persistent-activation-context-batch.v1",
+      providers: ["muse", "muse"],
+    }),
+    false,
+  );
+  assert.equal(
+    dto.taskCenterResponse(batchCtxPath, {
+      contractVersion: t.CONTRACT,
+      profile: "folioview.persistent-activation-context-batch.v1",
+      items: [
+        {
+          provider: "muse",
+          connectionId: "conn_1",
+          slot: null,
+          identityState: {},
+          resourceState: {},
+          receipts: [],
+          publishedResources: [],
+        },
+      ],
+    }),
+    true,
+  );
+
+  const activatePath = base + "/activate-batch";
+  assert.deepEqual(JSON.parse(JSON.stringify(routes.taskCenterRoute(activatePath, "POST"))), {
+    kind: "center",
+    max: 1572864,
+    operation: true,
+    responseStatus: 201,
+  });
+  assert.equal(routes.isBatchActivationWrite(activatePath, "POST"), true);
+  assert.equal(routes.isBatchActivationResponse(activatePath, "POST"), true);
+  const signed = { protected: "eyJhbGciOiJFUzI1NiJ9", payload: "e30", signature: "sig_abc123" };
+  assert.equal(
+    dto.taskCenterRequest(activatePath, {
+      contractVersion: t.CONTRACT,
+      profile: "folioview.task-center-batch-activation.v1",
+      setRules: { operationId: op, command: signed },
+      removeAssignments: [],
+      providers: [],
+    }),
+    true,
+  );
+  assert.equal(
+    dto.taskCenterRequest(activatePath, {
+      contractVersion: t.CONTRACT,
+      profile: "folioview.task-center-batch-activation.v1",
+      setRules: null,
+      removeAssignments: [],
+      providers: [],
+    }),
+    false,
+  );
+
+  const readinessPath = base + "/readiness";
+  const deleteReadinessPath = readinessPath + "/assignment_1";
+  assert.equal(routes.taskCenterRoute(readinessPath, "GET").responseStatus, 200);
+  assert.equal(routes.taskCenterRoute(readinessPath, "POST").max, 4096);
+  assert.equal(routes.taskCenterRoute(deleteReadinessPath, "DELETE").bodyless, true);
+  assert.equal(
+    dto.taskCenterRequest(readinessPath, {
+      contractVersion: t.CONTRACT,
+      profile: "folioview.executor-readiness.v1",
+      assignmentId: "assignment_1",
+      provider: "muse",
+      confirmedTaskVersion: 1,
+      confirmedExecutionEpoch: 1,
+      confirmedRuleVersion: 1,
+      confirmedAssignmentVersion: 1,
+      confirmedRoute: "mcp",
+      confirmedConnectionId: "conn_1",
+      confirmationKind: "external_schedule",
+    }),
+    true,
+  );
+  assert.equal(
+    dto.taskCenterRequest(readinessPath, {
+      contractVersion: t.CONTRACT,
+      profile: "folioview.executor-readiness.v1",
+      assignmentId: "assignment_1",
+      provider: "chatgpt",
+      confirmedTaskVersion: 1,
+      confirmedExecutionEpoch: 1,
+      confirmedRuleVersion: 1,
+      confirmedAssignmentVersion: 1,
+      confirmedRoute: "platform_trial",
+      confirmedConnectionId: "conn_1",
+      confirmationKind: "conversational_pickup",
+    }),
+    false,
+  );
+  const readinessState = {
+    contractVersion: t.CONTRACT,
+    profile: "folioview.executor-readiness.v1",
+    taskId: "task_A",
+    items: [
+      {
+        ack: {
+          contractVersion: t.CONTRACT,
+          profile: "folioview.executor-readiness.v1",
+          vaultId: "vault_A",
+          taskId: "task_A",
+          assignmentId: "assignment_1",
+          provider: "muse",
+          confirmedTaskVersion: 1,
+          confirmedExecutionEpoch: 1,
+          confirmedRuleVersion: 1,
+          confirmedAssignmentVersion: 1,
+          confirmedRoute: "mcp",
+          confirmedConnectionId: "conn_1",
+          confirmationKind: "external_schedule",
+          confirmedAt: 1700000000,
+          authority: "owner_checklist_ack",
+        },
+        stale: false,
+        staleReasons: [],
+      },
+    ],
+  };
+  assert.equal(dto.taskCenterResponse(readinessPath, readinessState), true);
+  assert.equal(dto.taskCenterResponse(deleteReadinessPath, readinessState), true);
+  const detail = require("./task-overview-helpers.cjs").detail;
+  assert.equal(detail.taskControlsRequest(detail.TASK_CONTROLS_WITH_READINESS_REQUEST), true);
+  const controlsParsed = detail.parseTaskControls(
+    {
+      contractVersion: t.CONTRACT,
+      profile: "folioview.owner-task-detail.v1",
+      state: {
+        contractVersion: t.CONTRACT,
+        profile: "folioview.task-center.v1",
+        taskId: "task_A",
+      },
+      manual: { contractVersion: t.CONTRACT, items: [] },
+      readiness: readinessState,
+    },
+    "vault_A",
+    "task_A",
+    undefined,
+    { includeReadiness: true },
+  );
+  assert.equal(controlsParsed.readiness.items.length, 1);
+});

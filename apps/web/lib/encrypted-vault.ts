@@ -1871,6 +1871,36 @@ export class EncryptedVaultSession {
       return packet;
     });
   }
+  async prepareTaskCenterBatchActivation(args: Json) {
+    return this.serial(async () => {
+      const g = this.generation;
+      if (await this.storage.get(this.taskCenterKey(args.state.taskId)))
+        throw new VaultError("persistent_operation_pending");
+      const providers = [];
+      for (const p of args.providers) {
+        const actor = { connectionId: p.connectionId, clientId: p.clientId };
+        const pKey = this.persistentKey(actor);
+        const pRow = await this.storage.get(pKey);
+        this.assert(g);
+        this.checkPersistentRow(pRow, actor);
+        if (pRow) throw new VaultError("persistent_operation_pending");
+        let localAgentKeysRecord: Json | null = null;
+        if (p.serverSealedAgentKeysAction === "upsert") {
+          const kRow = await this.storage.get(this.providerAgentKeysKey(p.provider));
+          this.assert(g);
+          if (!kRow?.record) throw new VaultError("agent_keys_unavailable");
+          localAgentKeysRecord = kRow.record;
+        }
+        providers.push({ ...p, localAgentKeysRecord });
+      }
+      const value = await this.rpc("prepareTaskCenterBatchActivation", {
+        ...args,
+        providers,
+      });
+      this.assert(g);
+      return value;
+    });
+  }
   async finishTaskCenterPending(taskId: string, receipt: Json) {
     return this.serial(async () => {
       const g = this.generation,

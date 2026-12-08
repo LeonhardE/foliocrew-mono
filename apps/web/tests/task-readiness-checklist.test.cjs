@@ -1,0 +1,239 @@
+const assert = require("node:assert/strict"),
+  test = require("node:test");
+const { compile } = require("./resource-library-helpers.cjs");
+const { hooks } = require("./resource-ui-harness.cjs");
+
+const helpers = compile("../lib/task-execution-helpers.ts");
+
+function makeAssignment(provider, overrides = {}) {
+  return {
+    assignment: {
+      assignmentId: `assign_${provider}`,
+      provider,
+      taskVersion: 2,
+      executionEpoch: 1,
+      ruleVersion: 3,
+      assignmentVersion: 4,
+      executionRoute: "mcp",
+      modelId: null,
+      credential: { connectionId: `conn_${provider}`, clientId: `cli_${provider}` },
+      ...overrides.assignment,
+    },
+    plan: overrides.plan ?? null,
+  };
+}
+
+function makeGroup(provider, overrides = {}) {
+  return {
+    provider,
+    current: { connection: { connectionId: `conn_${provider}` }, credential: { status: "active" } },
+    availableModels: [],
+    defaultModelId: null,
+    preferredRoute: "mcp",
+    tracks: {
+      mcp: true,
+      apiKey: false,
+      platformTrial: false,
+      hasTokenSealedKeys: true,
+      hasServerSealedKeys: false,
+      ...overrides.tracks,
+    },
+    apiKey: { configured: false, availableModels: [], defaultModelId: null },
+    routineTrigger: overrides.routineTrigger ?? null,
+    dispatchMode: "conversational_pickup",
+    ...overrides,
+  };
+}
+
+test("computeExecutorReadiness implements the 3-tone truth table and stale invalidation", () => {
+  const assignments = [
+    makeAssignment("muse"),
+    makeAssignment("chatgpt"),
+    makeAssignment("claude"),
+    makeAssignment("gemini", { assignment: { executionRoute: "platform_trial" } }),
+  ];
+  const groups = {
+    muse: makeGroup("muse"),
+    chatgpt: makeGroup("chatgpt"),
+    claude: makeGroup("claude"),
+    gemini: makeGroup("gemini", {
+      tracks: { mcp: false, apiKey: false, platformTrial: true, hasServerSealedKeys: true },
+    }),
+  };
+  const trial = {
+    enabled: true,
+    month: "2026-12",
+    model: "gemini-2.5-flash",
+    userLimit: 5,
+    userUsed: 1,
+    globalLimit: 500,
+    globalUsed: 10,
+    remainingRuns: 4,
+    exhausted: false,
+    globalExhausted: false,
+  };
+
+  // Initial unconfirmed scheduled state: Gemini Green, ChatGPT/Claude/Muse Amber.
+  const initial = helpers.computeExecutorReadiness({
+    currentAssignments: assignments,
+    scheduled: true,
+    activeRuleVersion: 3,
+    groupByProvider: groups,
+    workState: "needs_subscription",
+    geminiTrial: trial,
+    pendingConsentProviders: [],
+    readinessState: null,
+    connectionsPending: false,
+  });
+  const byProvider = Object.fromEntries(initial.map((item) => [item.provider, item]));
+  assert.equal(byProvider.gemini.tone, "positive");
+  assert.equal(byProvider.gemini.autoWake, true);
+  assert.equal(byProvider.chatgpt.tone, "warning");
+  assert.equal(byProvider.chatgpt.actionKind, "enable_chatgpt_work");
+  assert.equal(byProvider.claude.tone, "warning");
+  assert.equal(byProvider.claude.actionKind, "configure_claude_routine");
+  assert.equal(byProvider.muse.tone, "warning");
+  assert.equal(byProvider.muse.actionKind, "confirm_muse_setup");
+
+  const summary = helpers.summarizeScheduleReadiness(initial, true);
+  assert.equal(summary.mode, "partial");
+  assert.equal(summary.autoWakeCount, 1);
+  assert.equal(summary.needSetupCount, 3);
+
+  // Confirm Muse + Claude Routine + ChatGPT Work -> all 4 Green!
+  const confirmed = helpers.computeExecutorReadiness({
+    currentAssignments: assignments,
+    scheduled: true,
+    activeRuleVersion: 3,
+    groupByProvider: {
+      ...groups,
+      claude: makeGroup("claude", { routineTrigger: { configured: true } }),
+    },
+    workState: "ready",
+    geminiTrial: trial,
+    pendingConsentProviders: [],
+    readinessState: {
+      items: [
+        {
+          ack: {
+            assignmentId: "assign_muse",
+            provider: "muse",
+            confirmedTaskVersion: 2,
+            confirmedExecutionEpoch: 1,
+            confirmedRuleVersion: 3,
+            confirmedAssignmentVersion: 4,
+            confirmedRoute: "mcp",
+            confirmedConnectionId: "conn_muse",
+            confirmationKind: "external_schedule",
+          },
+          stale: false,
+          staleReasons: [],
+        },
+      ],
+    },
+    connectionsPending: false,
+  });
+  assert.ok(confirmed.every((item) => item.tone === "positive"));
+  assert.equal(helpers.summarizeScheduleReadiness(confirmed, true).mode, "all_ready");
+
+  // Schedule bump (ruleVersion 3 -> 4) auto-invalidates Muse ack back to Amber with stale=true.
+  const staleAfterEdit = helpers.computeExecutorReadiness({
+    currentAssignments: assignments,
+    scheduled: true,
+    activeRuleVersion: 4,
+    groupByProvider: groups,
+    workState: "ready",
+    geminiTrial: trial,
+    pendingConsentProviders: [],
+    readinessState: {
+      items: [
+        {
+          ack: {
+            assignmentId: "assign_muse",
+            provider: "muse",
+            confirmedTaskVersion: 2,
+            confirmedExecutionEpoch: 1,
+            confirmedRuleVersion: 3,
+            confirmedAssignmentVersion: 4,
+            confirmedRoute: "mcp",
+            confirmedConnectionId: "conn_muse",
+            confirmationKind: "external_schedule",
+          },
+          stale: false,
+          staleReasons: [],
+        },
+      ],
+    },
+    connectionsPending: false,
+  });
+  const museStale = staleAfterEdit.find((i) => i.provider === "muse");
+  assert.equal(museStale.tone, "warning");
+  assert.equal(museStale.stale, true);
+  assert.ok(museStale.staleReasons.includes("rule_version"));
+
+  // Pending consent and Gemini trial exhaustion show Red blockers.
+  const blocked = helpers.computeExecutorReadiness({
+    currentAssignments: assignments,
+    scheduled: true,
+    activeRuleVersion: 3,
+    groupByProvider: groups,
+    workState: "ready",
+    geminiTrial: { ...trial, remainingRuns: 0, exhausted: true },
+    pendingConsentProviders: ["muse"],
+    readinessState: null,
+  });
+  assert.equal(blocked.find((i) => i.provider === "muse").tone, "negative");
+  assert.equal(blocked.find((i) => i.provider === "muse").actionKind, "approve_consent");
+  assert.equal(blocked.find((i) => i.provider === "gemini").tone, "negative");
+  assert.equal(blocked.find((i) => i.provider === "gemini").actionKind, "upgrade_gemini_byok");
+});
+
+test("useWorkSubscription skips duplicate work-events calls while summary is prefetched or pending", async () => {
+  const h = hooks();
+  const { useWorkSubscription } = compile(
+    "../components/useWorkSubscription.ts",
+    { react: h.react },
+    { AbortController, document: { visibilityState: "visible" } },
+  );
+  let calls = 0;
+  let prefetched = null;
+  let prefetchedPending = true;
+  const read = async () => {
+    calls++;
+    return {
+      contractVersion: "folioview.agent-workspace.v2.0",
+      connectionId: "conn_cgpt",
+      state: "ready",
+    };
+  };
+  let result;
+  const draw = () =>
+    h.render(() => {
+      result = useWorkSubscription(
+        "scope_A",
+        "vault_A",
+        "conn_cgpt",
+        read,
+        prefetched,
+        0,
+        prefetchedPending,
+      );
+      return null;
+    });
+
+  draw();
+  await Promise.resolve();
+  assert.equal(calls, 0, "does not fire work-events while /summary?version=2 is pending");
+
+  prefetchedPending = false;
+  prefetched = { state: "ready", connectionId: "conn_cgpt" };
+  draw();
+  await Promise.resolve();
+  assert.equal(calls, 0, "uses prefetched /summary?version=2 state with zero extra HTTP call");
+  assert.equal(result.state, "ready");
+
+  const liveResult = await result.verifyLive();
+  assert.equal(calls, 1, "explicit verifyLive executes a live GET");
+  assert.equal(liveResult, "ready");
+  h.close();
+});

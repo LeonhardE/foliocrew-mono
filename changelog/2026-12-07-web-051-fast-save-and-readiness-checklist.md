@@ -1,0 +1,5 @@
+# Change Record: `WEB-051` Batch Task Activation, Tab-Return Fix & Executor Readiness Checklist
+
+- Collapsed multi-executor `configure()` activation in `apps/web` to reuse verified workspace/catalogue state, batch provider context reads via `POST /api/v3/provider-connections/{vaultId}/activation-contexts/query`, sign all rules/removals/consents/publications/assignments/server-sealed-keys in the Owner Worker, and commit via `POST /api/v3/task-center/{vaultId}/tasks/{taskId}/activate-batch` with automatic fallback on `404` or `> 1.5 MB`.
+- Fixed the `visibilitychange` `selectedDetail` stale overwrite regression across `useTasks.ts` and `useTaskCenter.ts`, eliminated duplicate/aborted `/chatgpt/work-events` requests in `useWorkSubscription.ts`, and preloaded `/summary?version=2` when browsing assigned tasks in `TasksPanel.tsx`.
+- Fixed misleading `workSchedule` copy and added 3-tone per-executor readiness badges plus the version-bound Next Steps Checklist (`GET/POST/DELETE .../readiness`) with inline Claude Routine trigger setup, live ChatGPT Work verification, Muse quick/legacy instructions, and trilingual `zh` / `zh-Hant` / `en` parity.

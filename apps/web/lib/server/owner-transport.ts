@@ -411,8 +411,9 @@ export async function forwardResponse(
   response: Response,
   signal: AbortSignal,
   accept?: (body: unknown) => boolean,
+  maxBytes = 1048576,
 ) {
-  const responseRaw = await bytes(response.body, 1048576, signal).catch(() => {
+  const responseRaw = await bytes(response.body, maxBytes, signal).catch(() => {
     throw new Failure("authorization_unavailable");
   });
   if (response.headers.get("content-type")?.split(";", 1)[0].toLowerCase() !== "application/json")
