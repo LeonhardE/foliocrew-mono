@@ -76,6 +76,7 @@ export function WorkspaceSidebar({
   const [mobileOpen, setMobileOpen] = useState(false);
   const toggle = useRef<HTMLButtonElement>(null);
   const rail = useRef<HTMLDivElement>(null);
+  const sidebarView = activeView === "resourcesHistory" ? "resources" : activeView;
   const compact = compactScreen ? !mobileOpen : collapsed;
   const modal = compactScreen && mobileOpen;
 
@@ -223,7 +224,7 @@ export function WorkspaceSidebar({
                     key={view}
                     role="link"
                     aria-disabled="true"
-                    aria-current={activeView === view ? "page" : undefined}
+                    aria-current={sidebarView === view ? "page" : undefined}
                     aria-label={label}
                     title={compact ? label : undefined}
                     className={styles.navItem}
@@ -238,7 +239,7 @@ export function WorkspaceSidebar({
                   href={workspaceHref(view)}
                   aria-label={label}
                   title={compact ? label : undefined}
-                  aria-current={activeView === view ? "page" : undefined}
+                  aria-current={sidebarView === view ? "page" : undefined}
                   className={styles.navItem}
                   onClick={(event) => {
                     if (

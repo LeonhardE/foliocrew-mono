@@ -46,6 +46,7 @@ test("workspace navigation keeps one owner session without server transitions af
   const cells = [];
   let index = 0;
   const ResourcePanel = () => null;
+  const HistoryPanel = () => null;
   const InboxPanel = () => null;
   const TasksPanel = () => null;
   const sharedWorkspace = { lock() {}, owner: "session_A", authenticated: true };
@@ -124,6 +125,7 @@ test("workspace navigation keeps one owner session without server transitions af
       },
       "@/components/SettingsPanel": { __esModule: true, default: () => null },
       "@/components/ResourcesPanel": { __esModule: true, default: ResourcePanel },
+      "@/components/HoldingsHistoryPanel": { __esModule: true, default: HistoryPanel },
       "@/components/AgentsPanel": { __esModule: true, default: () => null },
       "@/components/TasksPanel": { __esModule: true, default: TasksPanel },
       "@/components/InboxPanel": { __esModule: true, default: InboxPanel },
@@ -247,6 +249,7 @@ test("workspace navigation keeps one owner session without server transitions af
     ["/", "markets"],
     ["/market", "markets"],
     ["/resources", "resources"],
+    ["/resources/history", "resources"],
     ["/tasks", "tasks"],
     ["/agents", "agents"],
     ["/inbox", "tasks"],
@@ -259,6 +262,22 @@ test("workspace navigation keeps one owner session without server transitions af
     assert.equal(persistent.tree.props.workspace, sharedWorkspace);
     assert.deepEqual(persistent.trail, first.trail);
   }
+  pathname = "/resources";
+  tree = render();
+  find(tree, (node) => node.type === ResourcePanel).tree.props.onOpenHistory();
+  assert.equal(pathname, "/resources/history");
+  tree = render();
+  assert.equal(find(tree, (node) => node.type === Sidebar).tree.props.activeView, "resources");
+  const historyNode = find(tree, (node) => node.type === HistoryPanel);
+  assert.equal(historyNode.parent.props.hidden, false);
+  assert.equal(historyNode.tree.props.workspace, sharedWorkspace);
+  assert.equal(historyNode.tree.props.active, true);
+  assert.deepEqual(find(tree, (node) => node.type === ResourcePanel).trail, first.trail);
+  historyNode.tree.props.onBack();
+  assert.equal(pathname, "/resources");
+  tree = render();
+  assert.equal(find(tree, (node) => node.type === HistoryPanel).parent.props.hidden, true);
+  assert.equal(find(tree, (node) => node.type === ResourcePanel).parent.props.hidden, false);
   pathname = "/resources";
   sharedWorkspace.authenticated = false;
   tree = render();
@@ -274,7 +293,14 @@ test("workspace navigation keeps one owner session without server transitions af
   // Lock/logout isolation is exercised against the hook in holdings-workspace.test.cjs.
   privateWorkspaceAvailable = false;
   sharedWorkspace.authenticated = false;
-  for (const url of ["/resources", "/tasks", "/agents", "/inbox", "/settings"]) {
+  for (const url of [
+    "/resources",
+    "/resources/history",
+    "/tasks",
+    "/agents",
+    "/inbox",
+    "/settings",
+  ]) {
     pathname = url;
     tree = render();
     sidebar = find(tree, (node) => node.type === Sidebar).tree;

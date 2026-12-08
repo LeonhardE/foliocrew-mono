@@ -616,6 +616,62 @@
       "updatedAt": "Manually updated: {time}",
       "manualSource": "Manual",
       "cashInfo": "Cash details"
+    },
+    "history": {
+      "openButton": "Edit history",
+      "backToHoldings": "Back to Holdings",
+      "title": "Holdings edit history",
+      "subtitle": "Review encrypted revisions and field-level diffs decrypted only on your device.",
+      "sourceLabel": "Holdings source",
+      "refresh": "Refresh",
+      "retry": "Retry",
+      "checking": "Checking session…",
+      "loading": "Loading edit history…",
+      "loadingMore": "Loading older revisions…",
+      "loadMore": "Load earlier revisions",
+      "decrypting": "Decrypting revisions…",
+      "unlockHelp": "Unlock your private library with your Passkey to view encrypted holdings edit history.",
+      "currentBadge": "Current",
+      "filterLabel": "Filter revisions by edit type",
+      "filters": {
+        "all": "All edits",
+        "manual": "Manual edits",
+        "import": "CSV imports"
+      },
+      "actions": {
+        "initial_import": "Initial CSV import",
+        "initial_manual": "Initial manual entry",
+        "csv_replace": "CSV import (replace)",
+        "csv_merge": "CSV import (merge)",
+        "position_edit": "Position edit",
+        "cash_edit": "Cash update",
+        "mixed_edit": "Positions & cash edit",
+        "no_content_change": "Saved without changes"
+      },
+      "chain": {
+        "mismatch": "Revision link mismatch",
+        "legacy": "Pre-history baseline"
+      },
+      "summaryAdded": "{count} added",
+      "summaryChanged": "{count} changed",
+      "summaryRemoved": "{count} removed",
+      "noChanges": "No position or cash changes detected.",
+      "baselineMissing": "Previous revision could not be decrypted to compute diff.",
+      "undecryptable": "This revision could not be decrypted on this device.",
+      "entryError": "Failed to load this revision.",
+      "showDetails": "Show changes",
+      "hideDetails": "Hide changes",
+      "showAllChanges": "Show all {count} changes",
+      "viewSnapshot": "View snapshot",
+      "hideSnapshot": "Hide snapshot",
+      "empty": "No saved revisions yet for this holdings source.",
+      "emptyFiltered": "No loaded revisions match the selected filter.",
+      "endOfHistory": "Reached the earliest revision.",
+      "errors": {
+        "unlock_required": "Unlock your library to view edit history.",
+        "not_found": "This holdings source could not be found.",
+        "request_failed": "Could not load holdings edit history. Try again."
+      }
     }
   },
   "inbox": {

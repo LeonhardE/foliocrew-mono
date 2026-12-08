@@ -1,8 +1,10 @@
-export type WorkspaceView = "markets" | "resources" | "tasks" | "agents" | "inbox" | "settings";
+export type WorkspaceView =
+  "markets" | "resources" | "resourcesHistory" | "tasks" | "agents" | "inbox" | "settings";
 
 const paths: Record<WorkspaceView, string> = {
   markets: "/market",
   resources: "/resources",
+  resourcesHistory: "/resources/history",
   tasks: "/tasks",
   agents: "/agents",
   inbox: "/inbox",

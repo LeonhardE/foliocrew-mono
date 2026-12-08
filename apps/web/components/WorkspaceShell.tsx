@@ -9,6 +9,7 @@ import { MANUAL_MARKET_PATH, useAuth, type OwnerConfigStatus } from "./AuthProvi
 import {
   SettingsPanel,
   ResourcesPanel,
+  HoldingsHistoryPanel,
   TasksPanel,
   PersistentAgentsPanel,
   CandlestickChart,
@@ -942,7 +943,7 @@ export default function WorkspaceShell() {
         </a>
       )}
       <WorkspaceSidebar
-        activeView={navigationView}
+        activeView={navigationView === "resourcesHistory" ? "resources" : navigationView}
         privateNavigationDisabled={privateNavigationDisabled}
         onNavigate={navigate}
         workspace={encryptedWorkspace}
@@ -972,6 +973,7 @@ export default function WorkspaceShell() {
             <ResourcesPanel
               watchlist={watchlist}
               active={activeView === "resources"}
+              onOpenHistory={() => navigate("resourcesHistory", "handoff")}
               onCreateTask={(binding) => {
                 if (!encryptedWorkspace.authenticated || !encryptedWorkspace.owner) return;
                 setTaskRequest({
@@ -1008,6 +1010,15 @@ export default function WorkspaceShell() {
                 setPickerTab("watchlist");
                 navigate("markets", "handoff");
               }}
+            />
+          )}
+        </div>
+        <div className="workspace-page" hidden={activeView !== "resourcesHistory"}>
+          {!privateNavigationDisabled && visited.current.has("resourcesHistory") && (
+            <HoldingsHistoryPanel
+              workspace={encryptedWorkspace}
+              active={activeView === "resourcesHistory"}
+              onBack={() => navigate("resources", "handoff")}
             />
           )}
         </div>
