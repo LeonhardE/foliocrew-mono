@@ -28,6 +28,7 @@ COLLECTIONS = frozenset(
         "portfolio_authorities",
         "portfolio_heads",
         "portfolio_snapshots",
+        "portfolio_snapshot_notes",
         "portfolio_operations",
         "portfolio_source_states",
         "portfolio_source_mutations",
@@ -39,6 +40,7 @@ MAX_BATCH_DOCUMENTS = 30
 ACCOUNT_COLLECTIONS = tuple(sorted(COLLECTIONS - {"portfolio_erasure_generation"}))
 SOURCE_HISTORY_COLLECTIONS = (
     "portfolio_snapshots",
+    "portfolio_snapshot_notes",
     "portfolio_operations",
     "portfolio_source_mutations",
 )

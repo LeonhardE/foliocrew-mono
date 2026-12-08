@@ -30,6 +30,8 @@ class PortfolioBoundaryTests(unittest.TestCase):
                     "/internal/v2/resources/discovery/read",
                     "/api/v3/holdings/sources/{source_id}/view/query",
                     "/api/v3/holdings/sources/{source_id}/history/query",
+                    "/api/v3/holdings/sources/{source_id}/notes/query",
+                    "/api/v3/holdings/sources/{source_id}/snapshots/{snapshot_id}/note",
                     "/api/v2/holdings/sources/{source_id}",
                     "/api/v2/holdings/sources/{source_id}/latest",
                     "/api/v2/holdings/sources/{source_id}/authority-sync",
