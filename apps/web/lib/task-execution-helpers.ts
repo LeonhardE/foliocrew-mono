@@ -275,3 +275,390 @@ export function detectPendingConsent({
     missingRefs: [...new Set(missingRefs)],
   };
 }
+
+export type ReadinessTone = "positive" | "warning" | "negative";
+export type ReadinessSourceKind = "auto_wake_verified" | "agent_reported" | "owner_confirmed";
+export type ReadinessActionKind =
+  | "none"
+  | "approve_consent"
+  | "upgrade_gemini_byok"
+  | "select_available_model"
+  | "reconnect_agent"
+  | "enable_chatgpt_work"
+  | "configure_claude_routine"
+  | "confirm_muse_setup"
+  | "confirm_pickup"
+  | "resync_server_keys";
+
+export type ExecutorReadinessItem = {
+  assignmentId: string;
+  provider: ProviderId;
+  route: ExecutionRoute;
+  modelId: string | null;
+  connectionId: string;
+  taskVersion: number;
+  executionEpoch: number;
+  ruleVersion: number;
+  assignmentVersion: number;
+  tone: ReadinessTone;
+  source: ReadinessSourceKind | null;
+  actionKind: ReadinessActionKind;
+  stale: boolean;
+  staleReasons: string[];
+  autoWake: boolean;
+  canRevoke: boolean;
+  confirmationKind: "external_schedule" | "conversational_pickup" | null;
+  trialRemaining?: number;
+  trialLimit?: number;
+};
+
+export function computeExecutorReadiness({
+  currentAssignments,
+  scheduled,
+  activeRuleVersion,
+  groupByProvider,
+  workState,
+  geminiTrial,
+  pendingConsentProviders,
+  readinessState,
+  connectionsPending = false,
+}: {
+  currentAssignments: readonly Record<string, any>[];
+  scheduled: boolean;
+  activeRuleVersion?: number | null;
+  groupByProvider: Partial<Record<string, ExecutorGroupView>>;
+  workState?: string | null;
+  geminiTrial?: GeminiTrialQuota | null;
+  pendingConsentProviders?: readonly ProviderId[];
+  readinessState?: { items?: Array<Record<string, any>> } | null;
+  connectionsPending?: boolean;
+}): ExecutorReadinessItem[] {
+  const blockedConsent = new Set<string>(pendingConsentProviders ?? []);
+  const ackByAssignment = new Map<string, Record<string, any>>();
+  for (const entry of readinessState?.items ?? []) {
+    if (entry?.ack?.assignmentId) ackByAssignment.set(entry.ack.assignmentId, entry);
+  }
+  return currentAssignments.map(({ assignment, plan }) => {
+    const provider = assignment.provider as ProviderId;
+    const g = groupByProvider[provider];
+    const route = g
+      ? defaultExecutionRoute(
+          g,
+          geminiTrial,
+          assignment.executionRoute as ExecutionRoute | undefined,
+        )
+      : ((assignment.executionRoute as ExecutionRoute) ?? "mcp");
+    const modelId = route === "api_key" ? (assignment.modelId ?? g?.defaultModelId ?? null) : null;
+    const connectionId = String(assignment.credential?.connectionId ?? "");
+    const liveRuleVersion = activeRuleVersion ?? assignment.ruleVersion;
+    const base = {
+      assignmentId: String(assignment.assignmentId),
+      provider,
+      route,
+      modelId,
+      connectionId,
+      taskVersion: Number(assignment.taskVersion),
+      executionEpoch: Number(assignment.executionEpoch),
+      ruleVersion: Number(liveRuleVersion),
+      assignmentVersion: Number(assignment.assignmentVersion),
+    };
+    const ackEntry = ackByAssignment.get(base.assignmentId);
+    const ack = ackEntry?.ack;
+    const localReasons: string[] = Array.isArray(ackEntry?.staleReasons)
+      ? [...ackEntry.staleReasons]
+      : [];
+    if (ack) {
+      if (ack.confirmedTaskVersion !== base.taskVersion && !localReasons.includes("task_version"))
+        localReasons.push("task_version");
+      if (
+        ack.confirmedExecutionEpoch !== base.executionEpoch &&
+        !localReasons.includes("execution_epoch")
+      )
+        localReasons.push("execution_epoch");
+      if (ack.confirmedRuleVersion !== base.ruleVersion && !localReasons.includes("rule_version"))
+        localReasons.push("rule_version");
+      if (
+        ack.confirmedAssignmentVersion !== base.assignmentVersion &&
+        !localReasons.includes("assignment_version")
+      )
+        localReasons.push("assignment_version");
+      if (ack.confirmedRoute !== route && !localReasons.includes("route"))
+        localReasons.push("route");
+      if (ack.confirmedConnectionId !== connectionId && !localReasons.includes("connection"))
+        localReasons.push("connection");
+    }
+    const stale = Boolean(ackEntry && (ackEntry.stale || localReasons.length > 0));
+    const validAck = Boolean(ackEntry && !stale);
+
+    const make = (
+      patch: Omit<ExecutorReadinessItem, keyof typeof base | "stale" | "staleReasons"> & {
+        stale?: boolean;
+        staleReasons?: string[];
+      },
+    ): ExecutorReadinessItem => ({
+      ...base,
+      stale,
+      staleReasons: localReasons,
+      ...patch,
+    });
+
+    if (blockedConsent.has(provider)) {
+      return make({
+        tone: "negative",
+        source: null,
+        actionKind: "approve_consent",
+        autoWake: false,
+        canRevoke: false,
+        confirmationKind: null,
+      });
+    }
+    if (g && isGeminiTrialBlocked(provider, route, g, geminiTrial)) {
+      return make({
+        tone: "negative",
+        source: null,
+        actionKind: "upgrade_gemini_byok",
+        autoWake: false,
+        canRevoke: false,
+        confirmationKind: null,
+        trialRemaining: effectiveGeminiTrialRemaining(geminiTrial),
+        trialLimit: geminiTrial?.userLimit ?? 5,
+      });
+    }
+    if (route === "api_key" && modelId && g) {
+      const models = g.availableModels?.length
+        ? g.availableModels
+        : (g.apiKey?.availableModels ?? []);
+      const matched = models.find((m) => m.modelId === modelId);
+      if (matched?.status === "paid_tier_required") {
+        return make({
+          tone: "negative",
+          source: null,
+          actionKind: "select_available_model",
+          autoWake: false,
+          canRevoke: false,
+          confirmationKind: null,
+        });
+      }
+    }
+    if (
+      route === "mcp" &&
+      g?.current &&
+      !["active", "expiring"].includes(g.current.credential?.status ?? "")
+    ) {
+      return make({
+        tone: "negative",
+        source: null,
+        actionKind: "reconnect_agent",
+        autoWake: false,
+        canRevoke: false,
+        confirmationKind: null,
+      });
+    }
+
+    if (route === "api_key") {
+      if (!connectionsPending && scheduled && g && !g.tracks.hasServerSealedKeys) {
+        return make({
+          tone: "warning",
+          source: null,
+          actionKind: "resync_server_keys",
+          autoWake: false,
+          canRevoke: false,
+          confirmationKind: null,
+        });
+      }
+      return make({
+        tone: "positive",
+        source: "auto_wake_verified",
+        actionKind: "none",
+        stale: false,
+        staleReasons: [],
+        autoWake: true,
+        canRevoke: false,
+        confirmationKind: null,
+      });
+    }
+
+    if (provider === "gemini" && route === "platform_trial") {
+      const remaining = effectiveGeminiTrialRemaining(geminiTrial);
+      if (!connectionsPending && scheduled && g && !g.tracks.hasServerSealedKeys) {
+        return make({
+          tone: "warning",
+          source: null,
+          actionKind: "resync_server_keys",
+          autoWake: false,
+          canRevoke: false,
+          confirmationKind: null,
+          trialRemaining: remaining,
+          trialLimit: geminiTrial?.userLimit ?? 5,
+        });
+      }
+      return make({
+        tone: "positive",
+        source: "auto_wake_verified",
+        actionKind: "none",
+        stale: false,
+        staleReasons: [],
+        autoWake: true,
+        canRevoke: false,
+        confirmationKind: null,
+        trialRemaining: remaining,
+        trialLimit: geminiTrial?.userLimit ?? 5,
+      });
+    }
+
+    if (provider === "chatgpt" && route === "mcp") {
+      if (workState === "ready") {
+        return make({
+          tone: "positive",
+          source: "auto_wake_verified",
+          actionKind: "none",
+          stale: false,
+          staleReasons: [],
+          autoWake: true,
+          canRevoke: false,
+          confirmationKind: null,
+        });
+      }
+      const kind = "conversational_pickup" as const;
+      if (validAck) {
+        return make({
+          tone: "positive",
+          source: "owner_confirmed",
+          actionKind: "none",
+          autoWake: false,
+          canRevoke: true,
+          confirmationKind: (ack?.confirmationKind as typeof kind) ?? kind,
+        });
+      }
+      return make({
+        tone: "warning",
+        source: null,
+        actionKind: scheduled ? "enable_chatgpt_work" : "confirm_pickup",
+        autoWake: false,
+        canRevoke: false,
+        confirmationKind: kind,
+      });
+    }
+
+    if (provider === "claude" && route === "mcp") {
+      if (g?.routineTrigger?.configured) {
+        return make({
+          tone: "positive",
+          source: "auto_wake_verified",
+          actionKind: "none",
+          stale: false,
+          staleReasons: [],
+          autoWake: true,
+          canRevoke: false,
+          confirmationKind: null,
+        });
+      }
+      const expectedKind = scheduled
+        ? ("external_schedule" as const)
+        : ("conversational_pickup" as const);
+      if (validAck && (!scheduled || ack?.confirmationKind === "external_schedule")) {
+        return make({
+          tone: "positive",
+          source: "owner_confirmed",
+          actionKind: "none",
+          autoWake: false,
+          canRevoke: true,
+          confirmationKind: expectedKind,
+        });
+      }
+      return make({
+        tone: "warning",
+        source: null,
+        actionKind: scheduled ? "configure_claude_routine" : "confirm_pickup",
+        autoWake: false,
+        canRevoke: false,
+        confirmationKind: expectedKind,
+      });
+    }
+
+    if (provider === "muse" && route === "mcp") {
+      if (scheduled && plan?.status === "enabled" && plan?.currentAssignment) {
+        return make({
+          tone: "positive",
+          source: "agent_reported",
+          actionKind: "none",
+          stale: false,
+          staleReasons: [],
+          autoWake: false,
+          canRevoke: false,
+          confirmationKind: null,
+        });
+      }
+      const expectedKind = scheduled
+        ? ("external_schedule" as const)
+        : ("conversational_pickup" as const);
+      if (validAck && (!scheduled || ack?.confirmationKind === "external_schedule")) {
+        return make({
+          tone: "positive",
+          source: "owner_confirmed",
+          actionKind: "none",
+          autoWake: false,
+          canRevoke: true,
+          confirmationKind: expectedKind,
+        });
+      }
+      return make({
+        tone: "warning",
+        source: null,
+        actionKind: scheduled ? "confirm_muse_setup" : "confirm_pickup",
+        autoWake: false,
+        canRevoke: false,
+        confirmationKind: expectedKind,
+      });
+    }
+
+    return make({
+      tone: "warning",
+      source: null,
+      actionKind: "confirm_pickup",
+      autoWake: false,
+      canRevoke: false,
+      confirmationKind: "conversational_pickup",
+    });
+  });
+}
+
+export type ScheduleReadinessSummary = {
+  mode: "manual" | "no_executors" | "all_auto_wake" | "all_ready" | "partial";
+  total: number;
+  readyCount: number;
+  autoWakeCount: number;
+  actionCount: number;
+  blockedCount: number;
+  needSetupCount: number;
+};
+
+export function summarizeScheduleReadiness(
+  items: readonly ExecutorReadinessItem[],
+  scheduled: boolean,
+): ScheduleReadinessSummary {
+  const total = items.length;
+  const readyCount = items.filter((item) => item.tone === "positive").length;
+  const autoWakeCount = items.filter((item) => item.autoWake).length;
+  const actionCount = items.filter((item) => item.tone === "warning").length;
+  const blockedCount = items.filter((item) => item.tone === "negative").length;
+  const needSetupCount = actionCount + blockedCount;
+  const mode = !scheduled
+    ? "manual"
+    : total === 0
+      ? "no_executors"
+      : needSetupCount === 0 && autoWakeCount === total
+        ? "all_auto_wake"
+        : needSetupCount === 0
+          ? "all_ready"
+          : "partial";
+  return {
+    mode,
+    total,
+    readyCount,
+    autoWakeCount,
+    actionCount,
+    blockedCount,
+    needSetupCount,
+  };
+}

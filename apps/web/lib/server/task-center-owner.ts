@@ -1,6 +1,7 @@
 /** Closed Owner transport for the already released, optional Hub task center. */
 import "server-only";
 import { displayNameResponse } from "../display-name-contract";
+import { EXECUTOR_READINESS_PROFILE, isExecutorReadinessState } from "../task-detail-read";
 import { CONTRACT, fields, record, integer, signedObject } from "./owner-transport";
 const ID = "[A-Za-z0-9][A-Za-z0-9_-]{0,127}",
   OP = "[A-Za-z0-9_-]{22,128}";
@@ -151,6 +152,19 @@ export function taskCenterRequest(path: string, body: unknown) {
       new TextEncoder().encode(JSON.stringify(body.command)).byteLength <= 12288
     );
   if (path.startsWith("/api/v3/provider-connections/")) {
+    if (path.endsWith("/activation-contexts/query"))
+      return (
+        fields(body, ["contractVersion", "profile", "providers"]) &&
+        body.profile === "folioview.persistent-activation-context-batch.v1" &&
+        Array.isArray(body.providers) &&
+        body.providers.length >= 1 &&
+        body.providers.length <= 4 &&
+        body.providers.every(
+          (p: unknown) =>
+            typeof p === "string" && PROVIDERS.includes(p as (typeof PROVIDERS)[number]),
+        ) &&
+        new Set(body.providers).size === body.providers.length
+      );
     if (path.endsWith("/claude/routine-trigger"))
       return (
         Object.keys(body).every((key) =>
@@ -273,6 +287,123 @@ export function taskCenterRequest(path: string, body: unknown) {
   }
   if (/\/(commands|manual)$/.test(path))
     return fields(body, ["contractVersion", "command"]) && signedObject(body.command);
+  if (path.endsWith("/readiness"))
+    return (
+      fields(body, [
+        "contractVersion",
+        "profile",
+        "assignmentId",
+        "provider",
+        "confirmedTaskVersion",
+        "confirmedExecutionEpoch",
+        "confirmedRuleVersion",
+        "confirmedAssignmentVersion",
+        "confirmedRoute",
+        "confirmedConnectionId",
+        "confirmationKind",
+      ]) &&
+      body.profile === EXECUTOR_READINESS_PROFILE &&
+      id(body.assignmentId) &&
+      typeof body.provider === "string" &&
+      PROVIDERS.includes(body.provider as (typeof PROVIDERS)[number]) &&
+      integer(body.confirmedTaskVersion, 1) &&
+      integer(body.confirmedExecutionEpoch, 1) &&
+      integer(body.confirmedRuleVersion, 1) &&
+      integer(body.confirmedAssignmentVersion, 1) &&
+      typeof body.confirmedRoute === "string" &&
+      EXECUTION_ROUTES.includes(body.confirmedRoute as (typeof EXECUTION_ROUTES)[number]) &&
+      (body.confirmedRoute !== "platform_trial" || body.provider === "gemini") &&
+      id(body.confirmedConnectionId) &&
+      (body.confirmationKind === "external_schedule" ||
+        body.confirmationKind === "conversational_pickup")
+    );
+  if (path.endsWith("/activate-batch")) {
+    if (
+      !fields(body, ["contractVersion", "profile", "setRules", "removeAssignments", "providers"]) ||
+      body.profile !== "folioview.task-center-batch-activation.v1" ||
+      !Array.isArray(body.removeAssignments) ||
+      body.removeAssignments.length > 32 ||
+      !Array.isArray(body.providers) ||
+      body.providers.length > 4 ||
+      (body.setRules === null && body.removeAssignments.length === 0 && body.providers.length === 0)
+    )
+      return false;
+    const opRe = new RegExp(`^${OP}$`);
+    const validCmd = (v: unknown) =>
+      record(v) &&
+      fields(v, ["operationId", "command"]) &&
+      typeof v.operationId === "string" &&
+      opRe.test(v.operationId) &&
+      signedObject(v.command);
+    if (body.setRules !== null && !validCmd(body.setRules)) return false;
+    for (const r of body.removeAssignments) {
+      if (
+        !record(r) ||
+        !fields(r, ["operationId", "command", "deleteServerSealedKeys"]) ||
+        typeof r.operationId !== "string" ||
+        !opRe.test(r.operationId) ||
+        !signedObject(r.command) ||
+        typeof r.deleteServerSealedKeys !== "boolean"
+      )
+        return false;
+    }
+    const seenProviders = new Set<string>();
+    for (const p of body.providers) {
+      if (
+        !record(p) ||
+        !fields(p, [
+          "provider",
+          "connectionId",
+          "resourceConsent",
+          "publications",
+          "setAssignment",
+          "serverSealedAgentKeys",
+        ]) ||
+        typeof p.provider !== "string" ||
+        !PROVIDERS.includes(p.provider as (typeof PROVIDERS)[number]) ||
+        seenProviders.has(p.provider) ||
+        !id(p.connectionId) ||
+        (p.resourceConsent !== null && !validCmd(p.resourceConsent)) ||
+        (p.setAssignment !== null && !validCmd(p.setAssignment)) ||
+        !Array.isArray(p.publications) ||
+        p.publications.length > 12
+      )
+        return false;
+      seenProviders.add(p.provider);
+      for (const pub of p.publications) {
+        if (
+          !record(pub) ||
+          !fields(pub, ["kind", "operationId", "carrier", "resolveResource"]) ||
+          (pub.kind !== "task" && pub.kind !== "resource") ||
+          typeof pub.operationId !== "string" ||
+          !opRe.test(pub.operationId) ||
+          !record(pub.carrier) ||
+          typeof pub.resolveResource !== "boolean"
+        )
+          return false;
+      }
+      if (p.serverSealedAgentKeys !== null) {
+        if (!record(p.serverSealedAgentKeys)) return false;
+        if (p.serverSealedAgentKeys.action === "delete") {
+          if (!fields(p.serverSealedAgentKeys, ["action"])) return false;
+        } else if (p.serverSealedAgentKeys.action === "upsert") {
+          const allowedSealed =
+            "serverWrappingKey" in p.serverSealedAgentKeys
+              ? ["action", "envelope", "serverWrappingKey"]
+              : ["action", "envelope"];
+          if (
+            !fields(p.serverSealedAgentKeys, allowedSealed) ||
+            !record(p.serverSealedAgentKeys.envelope) ||
+            ("serverWrappingKey" in p.serverSealedAgentKeys &&
+              (typeof p.serverSealedAgentKeys.serverWrappingKey !== "string" ||
+                !/^[A-Za-z0-9_-]{43,44}$/.test(p.serverSealedAgentKeys.serverWrappingKey)))
+          )
+            return false;
+        } else return false;
+      }
+    }
+    return true;
+  }
   if (path.endsWith("/byok-run")) {
     const allowed = [
       "contractVersion",
@@ -342,6 +473,39 @@ export function taskCenterResponse(path: string, value: unknown, operation?: str
           id(value.connectionId))
     );
   if (pathname.endsWith("/gemini/trial-quota")) return trialQuotaResponse(value);
+  if (
+    pathname.startsWith("/api/v3/provider-connections/") &&
+    pathname.endsWith("/activation-contexts/query")
+  )
+    return (
+      fields(value, ["contractVersion", "profile", "items"]) &&
+      value.contractVersion === CONTRACT &&
+      value.profile === "folioview.persistent-activation-context-batch.v1" &&
+      Array.isArray(value.items) &&
+      value.items.length >= 1 &&
+      value.items.length <= 4 &&
+      value.items.every(
+        (item: unknown) =>
+          record(item) &&
+          fields(item, [
+            "provider",
+            "connectionId",
+            "slot",
+            "identityState",
+            "resourceState",
+            "receipts",
+            "publishedResources",
+          ]) &&
+          typeof item.provider === "string" &&
+          PROVIDERS.includes(item.provider as (typeof PROVIDERS)[number]) &&
+          (item.connectionId === null || id(item.connectionId)) &&
+          (item.slot === null || slotResponse(item.slot)) &&
+          (item.identityState === null || record(item.identityState)) &&
+          (item.resourceState === null || record(item.resourceState)) &&
+          Array.isArray(item.receipts) &&
+          Array.isArray(item.publishedResources),
+      )
+    );
   if (pathname.startsWith("/api/v3/provider-connections/")) {
     if (pathname.endsWith("/claude/routine-trigger"))
       return routineTriggerResponse(value) || routineTriggerDeleteResponse(value);
@@ -643,6 +807,64 @@ export function taskCenterResponse(path: string, value: unknown, operation?: str
       typeof value.fingerprint === "string" &&
       /^[a-f0-9]{64}$/.test(value.fingerprint) &&
       integer(value.receivedAt, 0)
+    );
+  }
+  if (/\/readiness(?:\/[^/]+)?$/.test(pathname)) {
+    const parts = pathname.split("/");
+    return isExecutorReadinessState(value, parts[6], parts[4]);
+  }
+  if (pathname.endsWith("/activate-batch")) {
+    const parts = pathname.split("/");
+    const vaultFromPath = parts[4];
+    const taskFromPath = parts[6];
+    if (
+      !fields(value, [
+        "contractVersion",
+        "profile",
+        "rulesReceipt",
+        "removedAssignmentReceipts",
+        "providerReceipts",
+        "detail",
+      ]) ||
+      value.contractVersion !== CONTRACT ||
+      value.profile !== "folioview.task-center-batch-activation.v1" ||
+      (value.rulesReceipt !== null && !record(value.rulesReceipt)) ||
+      !Array.isArray(value.removedAssignmentReceipts) ||
+      !Array.isArray(value.providerReceipts) ||
+      value.providerReceipts.length > 4 ||
+      !record(value.detail)
+    )
+      return false;
+    const d = value.detail;
+    if (
+      !fields(d, ["contractVersion", "profile", "state", "manual", "readiness"]) ||
+      d.contractVersion !== CONTRACT ||
+      d.profile !== "folioview.owner-task-detail.v1" ||
+      !record(d.state) ||
+      d.state.taskId !== taskFromPath ||
+      !record(d.manual) ||
+      !Array.isArray(d.manual.items) ||
+      !isExecutorReadinessState(d.readiness, taskFromPath, vaultFromPath)
+    )
+      return false;
+    return value.providerReceipts.every(
+      (entry: unknown) =>
+        record(entry) &&
+        fields(entry, [
+          "provider",
+          "connectionId",
+          "consentReceipt",
+          "publicationReceipts",
+          "assignmentReceipt",
+          "serverSealedKeysStatus",
+        ]) &&
+        typeof entry.provider === "string" &&
+        PROVIDERS.includes(entry.provider as (typeof PROVIDERS)[number]) &&
+        id(entry.connectionId) &&
+        (entry.consentReceipt === null || record(entry.consentReceipt)) &&
+        Array.isArray(entry.publicationReceipts) &&
+        (entry.assignmentReceipt === null || record(entry.assignmentReceipt)) &&
+        ["unchanged", "upserted", "deleted"].includes(String(entry.serverSealedKeysStatus)),
     );
   }
   if (/\/local-report-imports\/[^/]+$/.test(pathname)) {

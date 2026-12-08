@@ -1868,7 +1868,94 @@
     },
     "workSetup": "Set up background reports",
     "workSchedule": "Foliocrew sends this schedule to ChatGPT Work.",
-    "workRunHint": "Foliocrew will notify ChatGPT Work for this run. The report appears in this task’s Results."
+    "workRunHint": "Foliocrew will notify ChatGPT Work for this run. The report appears in this task’s Results.",
+    "readiness": {
+      "checklistTitle": "Next steps checklist",
+      "checklistSubtitle": "{ready} of {total} executors ready · {pending} need setup or action",
+      "allReadyBanner": "All {count}/{count} executors ready",
+      "viewDetails": "Details",
+      "hideDetails": "Collapse",
+      "readySource": {
+        "auto_wake_verified": "Auto-wake",
+        "agent_reported": "Schedule reported",
+        "owner_confirmed": "Confirmed ready"
+      },
+      "pill": {
+        "positive": "Ready",
+        "warning": "Action needed",
+        "negative": "Blocked"
+      },
+      "scheduleSummary": {
+        "allAutoWake": "Foliocrew will automatically wake all {total} executors on this schedule.",
+        "allReady": "All {total}/{total} executors are ready (combining server auto-wake and confirmed host schedules).",
+        "partial": "{autoWake} auto-wake ready · {pending} need setup or confirmation below."
+      },
+      "ifSkippedLabel": "If skipped: {text}",
+      "staleWarning": "Task schedule or executor settings changed since your last confirmation — please re-confirm.",
+      "verifyAndMarkReady": "I completed this — verify & mark ready",
+      "verifying": "Verifying…",
+      "unmarkReady": "Unmark",
+      "chatgptWorkStillMissing": "ChatGPT Work subscription is still not active yet. Subscribe in chatgpt.com for auto-wake, or confirm manual chat pickup only.",
+      "confirmManualPickupOnly": "Use manual chat pickup only",
+      "chatgptWorkVerifiedNotice": "ChatGPT Work background wake verified and marked ready.",
+      "markedReadyNotice": "{provider} marked ready for this version.",
+      "unmarkedNotice": "{provider} readiness confirmation removed.",
+      "inlineRoutineLabel": "Paste Claude Routine curl trigger URL & bearer command from claude.ai/code/routines",
+      "inlineRoutinePlaceholder": "curl -X POST https://api.anthropic.com/... -H 'Authorization: Bearer ...'",
+      "inlineRoutineSave": "Save trigger",
+      "inlineRoutineSavedNotice": "Claude Routine auto-wake trigger saved.",
+      "openClaudeRoutines": "Open Claude Routines",
+      "museConciseScheduledPrompt": "Schedule a recurring daily/weekly task in Muse for Foliocrew task {task} ({schedule}). Tell me once saved.",
+      "museConciseLabel": "Quick setup instruction for Muse",
+      "museLegacyToggle": "Show advanced legacy instruction (/mcp/v3)",
+      "resyncKeysAction": "Sync server execution keys",
+      "actions": {
+        "approve_consent": {
+          "todo": "Approve private holdings access and sync encrypted inputs to {provider}.",
+          "skipped": "{provider} is blocked by execution fences and cannot read holdings or deliver reports."
+        },
+        "upgrade_gemini_byok": {
+          "todo": "Monthly free Gemini trial quota ({remaining}/{limit}) is exhausted. Bind a personal Gemini API key in Agents.",
+          "skipped": "Gemini scheduled and manual runs are blocked immediately until an API key is configured."
+        },
+        "select_available_model": {
+          "todo": "Selected {provider} model requires a paid API tier. Switch to an available model in task Settings.",
+          "skipped": "Runs with {provider} will fail until a supported model is chosen."
+        },
+        "reconnect_agent": {
+          "todo": "{provider} connection credential has expired or been revoked. Reconnect in Agents.",
+          "skipped": "{provider} cannot run or submit reports until reconnected."
+        },
+        "resync_server_keys": {
+          "todo": "Synchronize server-sealed execution keys for unattended scheduled {provider} runs.",
+          "skipped": "Closed-tab scheduled {provider} runs cannot decrypt authorized task inputs."
+        },
+        "enable_chatgpt_work": {
+          "todo": "Set up ChatGPT Work background subscription in chatgpt.com so Foliocrew can wake it automatically.",
+          "skipped": "ChatGPT will not wake automatically at the scheduled time; you must manually trigger it in chat."
+        },
+        "configure_claude_routine": {
+          "todo": "Either paste a Claude Routine curl trigger below for automatic wake, or configure a recurring schedule inside claude.ai.",
+          "skipped": "Without a Routine trigger or claude.ai schedule, Claude will not run automatically at the scheduled time."
+        },
+        "confirm_muse_setup": {
+          "todo": "Create a native recurring cron in muse.ai using the quick instruction below.",
+          "skipped": "Muse has no inbound wake endpoint and will not run at all at the scheduled time without a native cron."
+        },
+        "confirm_pickup": {
+          "todo": "After clicking Request a run (or at due time), send the short pickup phrase below inside {provider}.",
+          "skipped": "{provider} stays in waiting until timeout unless you trigger it in chat."
+        }
+      },
+      "readySummary": {
+        "api_key": "Server API key auto-wake ready ({model}).",
+        "platform_trial": "Platform trial auto-wake ready ({remaining}/{limit} left this month).",
+        "chatgpt_work": "ChatGPT Work background wake verified.",
+        "claude_routine": "Claude Routine background wake configured.",
+        "agent_reported": "Agent reported active recurring schedule.",
+        "owner_confirmed": "Confirmed ready for current schedule & route."
+      }
+    }
   },
   "taskResults": {
     "title": "Results",

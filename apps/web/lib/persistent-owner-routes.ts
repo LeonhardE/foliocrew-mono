@@ -85,6 +85,20 @@ const byokProbePath = new RegExp(
 export const BYOK_RUN_PROXY_MS = 75_000;
 export const BYOK_RUN_CLIENT_MS = BYOK_RUN_PROXY_MS + 5_000;
 export const BYOK_PROBE_PROXY_MS = 25_000;
+export const BATCH_ACTIVATION_PROXY_MS = 25_000;
+export const BATCH_ACTIVATION_CLIENT_MS = BATCH_ACTIVATION_PROXY_MS + 5_000;
+const batchActivationPath = new RegExp(`^/api/v3/task-center/${ID}/tasks/${ID}/activate-batch$`);
+const activationContextsQueryPath = new RegExp(
+  `^/api/v3/provider-connections/${ID}/activation-contexts/query$`,
+);
+export function isBatchActivationWrite(path: string, method: string) {
+  return method === "POST" && batchActivationPath.test(path);
+}
+export function isBatchActivationResponse(path: string, method: string) {
+  return (
+    method === "POST" && (batchActivationPath.test(path) || activationContextsQueryPath.test(path))
+  );
+}
 export function isByokRunWrite(path: string, method: string) {
   return method === "POST" && byokRunPath.test(path);
 }
@@ -196,13 +210,24 @@ export function taskCenterRoute(path: string, method: string) {
     method === "GET" &&
     (path === "/api/v3/task-center/capabilities" ||
       new RegExp(
-        `^/api/v3/task-center/${ID}/(?:trash|orchestrated-tasks|tasks/${ID}(?:/operations/${OP}|/manual(?:/${OP})?|/(?:byok-results|local-report-imports)/${ID})?)$`,
+        `^/api/v3/task-center/${ID}/(?:trash|orchestrated-tasks|tasks/${ID}(?:/operations/${OP}|/manual(?:/${OP})?|/(?:byok-results|local-report-imports)/${ID}|/readiness)?)$`,
       ).test(path))
   )
     return { kind: "read" as const, max: 0, responseStatus: 200 as const };
+  if (
+    method === "DELETE" &&
+    new RegExp(`^/api/v3/task-center/${ID}/tasks/${ID}/readiness/${ID}$`).test(path)
+  )
+    return { kind: "center" as const, max: 0, bodyless: true, responseStatus: 200 as const };
   if (method !== "POST") return null;
+  if (activationContextsQueryPath.test(path))
+    return { kind: "center" as const, max: 4096, responseStatus: 200 as const };
   if (new RegExp(`^/api/v3/task-center/${ID}/tasks/${ID}/detail/query$`).test(path))
     return { kind: "task-detail" as const, max: 512, responseStatus: 200 as const };
+  if (batchActivationPath.test(path))
+    return { kind: "center" as const, max: 1572864, operation: true, responseStatus: 201 as const };
+  if (new RegExp(`^/api/v3/task-center/${ID}/tasks/${ID}/readiness$`).test(path))
+    return { kind: "center" as const, max: 4096, responseStatus: 200 as const };
   if (new RegExp(`^/api/v3/task-center/${ID}/tasks/${ID}/(?:commands|manual)$`).test(path))
     return { kind: "center" as const, max: 24576, operation: true, responseStatus: 201 as const };
   if (new RegExp(`^/api/v3/task-center/${ID}/tasks/${ID}/byok-run$`).test(path))

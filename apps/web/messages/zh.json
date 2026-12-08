@@ -1868,7 +1868,94 @@
     },
     "workSetup": "设置后台报告",
     "workSchedule": "Foliocrew 会按此时间通知 ChatGPT Work。",
-    "workRunHint": "Foliocrew 会通知 ChatGPT Work 执行本次任务，报告将出现在原任务的「结果」中。"
+    "workRunHint": "Foliocrew 会通知 ChatGPT Work 执行本次任务，报告将出现在原任务的「结果」中。",
+    "readiness": {
+      "checklistTitle": "下一步待办清单",
+      "checklistSubtitle": "{ready} / {total} 个执行者已就绪 · {pending} 个需完成设置或确认",
+      "allReadyBanner": "全部 {count}/{count} 个执行者已就绪",
+      "viewDetails": "展开详情",
+      "hideDetails": "收起",
+      "readySource": {
+        "auto_wake_verified": "自动唤醒",
+        "agent_reported": "已报排程",
+        "owner_confirmed": "已确认就绪"
+      },
+      "pill": {
+        "positive": "已就绪",
+        "warning": "待完成",
+        "negative": "受阻"
+      },
+      "scheduleSummary": {
+        "allAutoWake": "到点后 Foliocrew 将自动唤醒全部 {total} 个执行者。",
+        "allReady": "全部 {total}/{total} 个执行者已就绪（含服务端自动唤醒与已确认的外部排程）。",
+        "partial": "{autoWake} 个支持自动唤醒 · {pending} 个仍需完成下方待办或确认。"
+      },
+      "ifSkippedLabel": "若不完成：{text}",
+      "staleWarning": "任务排程或执行者设置自上次确认后已变更，请重新验证确认。",
+      "verifyAndMarkReady": "我已完成，验证并标记就绪",
+      "verifying": "正在验证…",
+      "unmarkReady": "撤销确认",
+      "chatgptWorkStillMissing": "检测到 ChatGPT Work 后台订阅仍未激活。请先在 chatgpt.com 完成订阅以开启自动唤醒，或仅按「对话手动领单」确认就绪。",
+      "confirmManualPickupOnly": "仅按对话手动领单确认",
+      "chatgptWorkVerifiedNotice": "已验证 ChatGPT Work 后台唤醒就绪并标记绿色。",
+      "markedReadyNotice": "{provider} 已在当前版本标记为就绪。",
+      "unmarkedNotice": "已撤销 {provider} 的就绪确认。",
+      "inlineRoutineLabel": "粘贴来自 claude.ai/code/routines 的 Routine curl 命令或触发地址",
+      "inlineRoutinePlaceholder": "curl -X POST https://api.anthropic.com/... -H 'Authorization: Bearer ...'",
+      "inlineRoutineSave": "保存触发器",
+      "inlineRoutineSavedNotice": "Claude Routine 后台自动唤醒触发器已保存。",
+      "openClaudeRoutines": "打开 Claude Routines",
+      "museConciseScheduledPrompt": "在 Muse 中为 Foliocrew 任务 {task} 建立定期任务（{schedule}），保存后回复确认即可。",
+      "museConciseLabel": "Muse 快速设置指令",
+      "museLegacyToggle": "查看高级 / 兼容旧版指令（/mcp/v3）",
+      "resyncKeysAction": "同步服务端执行密钥",
+      "actions": {
+        "approve_consent": {
+          "todo": "批准私有持仓访问权限，并将加密输入同步给 {provider}。",
+          "skipped": "{provider} 将被安全围栏拦截，无法读取持仓或提交报告。"
+        },
+        "upgrade_gemini_byok": {
+          "todo": "本月免费 Gemini 试用额度（{remaining}/{limit}）已用完，请前往 Agent 管理绑定个人 API Key。",
+          "skipped": "在绑定个人 API Key 前，Gemini 的定时与手动运行都会被立即拦截。"
+        },
+        "select_available_model": {
+          "todo": "当前所选 {provider} 模型需要付费等级，请在任务设置中切换为可用模型。",
+          "skipped": "未切换模型前，{provider} 运行会失败。"
+        },
+        "reconnect_agent": {
+          "todo": "{provider} 连接凭证已过期或被吊销，请前往 Agent 管理重新授权。",
+          "skipped": "重新连接前，{provider} 无法执行或提交报告。"
+        },
+        "resync_server_keys": {
+          "todo": "同步服务器端托管的执行密钥，以便 {provider} 在闭窗定时时无人值守解密输入。",
+          "skipped": "闭窗定时到点时，{provider} 无法解密已授权的任务输入。"
+        },
+        "enable_chatgpt_work": {
+          "todo": "在 chatgpt.com 完成 ChatGPT Work 后台任务订阅，以支持定时到点自动唤醒。",
+          "skipped": "每天定时到点时 ChatGPT 不会自动醒来执行，需要你手动在对话里发口令领单。"
+        },
+        "configure_claude_routine": {
+          "todo": "在下方粘贴 Claude Routine curl 开启自动唤醒，或在 claude.ai 设置定时运行口令。",
+          "skipped": "未配置 Routine 或 claude.ai 定时时，Claude 不会在定时到点自动执行。"
+        },
+        "confirm_muse_setup": {
+          "todo": "复制下方指令到 muse.ai 创建原生定时任务（cron）。",
+          "skipped": "Muse 不支持平台入站唤醒，若未在 Muse 侧设原生 cron，到点后完全不会执行。"
+        },
+        "confirm_pickup": {
+          "todo": "点击「请求运行」或到期后，在 {provider} 对话发送下方短口令即可开始执行。",
+          "skipped": "不在对话中发送口令领单，请求将停留在等待状态直至超时。"
+        }
+      },
+      "readySummary": {
+        "api_key": "服务端个人 API Key 自动唤醒已就绪（{model}）。",
+        "platform_trial": "平台免费试用自动唤醒已就绪（本月剩余 {remaining}/{limit} 次）。",
+        "chatgpt_work": "ChatGPT Work 后台自动唤醒已验证。",
+        "claude_routine": "Claude Routine 后台自动唤醒已配置。",
+        "agent_reported": "Agent 已回报启用定时执行计划。",
+        "owner_confirmed": "已按当前排程与通道确认就绪。"
+      }
+    }
   },
   "taskResults": {
     "title": "结果",

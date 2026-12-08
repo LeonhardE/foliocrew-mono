@@ -34,6 +34,7 @@ export type SelectedTaskDetail = {
   metadata: TaskMetadata;
   scope: string;
   vaultVersion: number;
+  createdAt: number;
   signal: AbortSignal;
   read: () => Promise<TaskDetailRead>;
   cancel: () => void;
@@ -241,6 +242,12 @@ export function useTasks(
     selectedDetail.current?.cancel();
     selectedDetail.current = null;
   }, []);
+  const invalidateSelectedDetail = useCallback(
+    (taskId?: string) => {
+      if (!taskId || selectedDetail.current?.metadata.taskId === taskId) clearSelectedDetail();
+    },
+    [clearSelectedDetail],
+  );
   const overview = useRef<TaskOverviewRead | null>(null);
   overview.current ??= new TaskOverviewRead(() => setState((s) => ({ ...s })));
   overview.current.configure({
@@ -1008,6 +1015,7 @@ export function useTasks(
           metadata: listedHead,
           scope,
           vaultVersion,
+          createdAt: Date.now(),
           signal: controller.signal,
           current,
           cancel: () => {
@@ -2328,6 +2336,7 @@ export function useTasks(
       }
     },
     invalidateTask,
+    invalidateSelectedDetail,
     taskNames: Object.fromEntries(
       output.items.flatMap((item) => {
         const name = names.current.get(nameKey(item));

@@ -13,6 +13,7 @@ import { providerGroups } from "@/lib/provider-groups";
 import type { ExecutionRoute, ProviderId } from "@/lib/connection-summary";
 import {
   buildChatGptFreePacket,
+  computeExecutorReadiness,
   defaultExecutionRoute,
   detectPendingConsent,
   effectiveGeminiTrialRemaining,
@@ -23,7 +24,10 @@ import {
   resolveAvailableRoutes,
   resolveDefaultModelId,
   resolveWakeCapability,
+  summarizeScheduleReadiness,
   type ExecutorGroupView,
+  type ExecutorReadinessItem,
+  type ReadinessTone,
 } from "@/lib/task-execution-helpers";
 import { useWorkSubscription } from "./useWorkSubscription";
 import { ReportDialog } from "./ReportDialog";
@@ -200,7 +204,15 @@ export function TaskCenterView({
     [importingFreeReport, setImportingFreeReport] = useState(false),
     [localImportTitle, setLocalImportTitle] = useState(""),
     [localImportMarkdown, setLocalImportMarkdown] = useState(""),
-    [localImportSaved, setLocalImportSaved] = useState(false);
+    [localImportSaved, setLocalImportSaved] = useState(false),
+    [checklistForceOpenTask, setChecklistForceOpenTask] = useState<string | null>(null),
+    [checklistBusyProvider, setChecklistBusyProvider] = useState<string | null>(null),
+    [checklistNotice, setChecklistNotice] = useState(""),
+    [chatgptWorkFallbackPrompt, setChatgptWorkFallbackPrompt] =
+      useState<ExecutorReadinessItem | null>(null),
+    [inlineRoutineCurl, setInlineRoutineCurl] = useState(""),
+    [inlineRoutineError, setInlineRoutineError] = useState(""),
+    [savingRoutineInline, setSavingRoutineInline] = useState(false);
   const finishing = useRef(false),
     creatingNew = useRef(false),
     openedRecord = useRef<TaskCenterModel["selectedRecord"]>(undefined),
@@ -222,6 +234,9 @@ export function TaskCenterView({
     workspace.vault?.vaultId,
     chatgpt?.credential?.connectionId,
     (path, signal) => center.api(path, { signal }),
+    persistent?.workEvents,
+    persistent?.revision ?? 0,
+    Boolean(persistent && !persistent.loaded && !persistent.loadError),
   );
   const allGroups = persistent
     ? providerGroups(
@@ -288,16 +303,6 @@ export function TaskCenterView({
     providers,
     resolvedTaskRoutesMap,
   );
-  const autoWakeCount = currentAssignments.filter(({ assignment }) => {
-    const g = groupByProvider[assignment.provider];
-    const r = g
-      ? defaultExecutionRoute(g, persistent?.geminiTrial, assignment.executionRoute)
-      : (assignment.executionRoute ?? "mcp");
-    return (
-      resolveWakeCapability(assignment.provider, r, g, work.state, persistent?.geminiTrial) ===
-      "auto_wake"
-    );
-  }).length;
   const expectation = form?.deliveryExpectation;
   const savedRules = record?.rules?.definition;
   const savedSchedule = taskSchedule(savedRules, expectation);
@@ -364,6 +369,9 @@ export function TaskCenterView({
         ? current
         : null,
     );
+    setChecklistNotice("");
+    setChatgptWorkFallbackPrompt(null);
+    setInlineRoutineError("");
   }, [center.scope, task]);
   useEffect(() => {
     onEditingChange?.(mode === "edit");
@@ -389,6 +397,24 @@ export function TaskCenterView({
   const runConnectionsPending = Boolean(
     persistent && persistent.loaded === false && !persistent.loadError,
   );
+  const readinessItems = computeExecutorReadiness({
+    currentAssignments,
+    scheduled: Boolean(savedSchedule),
+    activeRuleVersion: savedRules?.ruleVersion ?? null,
+    groupByProvider,
+    workState: work.state,
+    geminiTrial: persistent?.geminiTrial,
+    pendingConsentProviders: pendingConsent.needed ? pendingConsent.providers : [],
+    readinessState: center.readiness,
+    connectionsPending: runConnectionsPending,
+  });
+  const scheduleSummary = summarizeScheduleReadiness(readinessItems, Boolean(savedSchedule));
+  const toneClass = (tone: ReadinessTone) =>
+    tone === "positive"
+      ? styles.tonePositive
+      : tone === "warning"
+        ? styles.toneWarning
+        : styles.toneNegative;
   const available = ["muse", "chatgpt", "claude", "gemini"].flatMap((provider) => {
     const rows =
       persistent?.views.filter(
@@ -421,6 +447,13 @@ export function TaskCenterView({
       setPacketCopyNotice(null);
       setImportingFreeReport(false);
       setLocalImportSaved(false);
+      setChecklistForceOpenTask(null);
+      setChecklistBusyProvider(null);
+      setChecklistNotice("");
+      setChatgptWorkFallbackPrompt(null);
+      setInlineRoutineCurl("");
+      setInlineRoutineError("");
+      setSavingRoutineInline(false);
       setLocalError("");
       setLocalBusy(false);
       setActivation(null);
@@ -549,6 +582,119 @@ export function TaskCenterView({
             previous = await center.api(
               `/api/v2/persistent-content/${selected.vaultId}/tasks/${selected.taskId}/authority`,
             );
+          }
+        }
+        for (const provider of providers) {
+          const group = groupByProvider[provider];
+          const desiredRoute = resolvedTaskRoute(provider);
+          if (isGeminiTrialBlocked(provider, desiredRoute, group, persistent?.geminiTrial))
+            throw Error("gemini_trial_exhausted");
+          if (
+            scheduled &&
+            (desiredRoute === "api_key" || desiredRoute === "platform_trial") &&
+            !scheduledRiskConfirmed
+          )
+            throw Error("byok_risk_unconfirmed");
+          const view = available.find((v) => v.connection.provider === provider);
+          if (!view || !persistent) throw Error("connection_unavailable");
+        }
+        if (persistent && !isOrchestratedOnly) {
+          const needsRulesWrite =
+            !d ||
+            d.taskVersion !== selected.taskVersion ||
+            d.executionEpoch !== selected.executionEpoch ||
+            !matchesSchedule(d);
+          const removeAssignmentsBatch: Array<{
+            assignmentId: string;
+            deleteServerSealedKeys: boolean;
+          }> = [];
+          for (const row of state.assignments) {
+            const reviewedVersion = removals.current.get(row.assignment.assignmentId);
+            if (row.assignment.status === "active" && reviewedVersion !== undefined) {
+              if (row.assignment.assignmentVersion !== reviewedVersion)
+                throw Error("version_conflict");
+              const removedGroup = groupByProvider[row.assignment.provider];
+              removeAssignmentsBatch.push({
+                assignmentId: row.assignment.assignmentId,
+                deleteServerSealedKeys: Boolean(
+                  removedGroup?.tracks.hasServerSealedKeys &&
+                  !providers.includes(row.assignment.provider),
+                ),
+              });
+            }
+          }
+          const providerInputs = providers.map((provider) => {
+            const group = groupByProvider[provider];
+            const desiredRoute = resolvedTaskRoute(provider);
+            const desiredModel = resolvedTaskModel(provider, desiredRoute);
+            const view = available.find((v) => v.connection.provider === provider)!;
+            const reviewed = state.assignments.find(
+              (row: J) => row.assignment.provider === provider,
+            )?.assignment;
+            const multiTrack =
+              Boolean(group && resolveAvailableRoutes(group, persistent.geminiTrial).length > 1) ||
+              desiredRoute !== "mcp" ||
+              reviewed?.executionRoute !== undefined;
+            const includeModel =
+              (desiredRoute === "api_key" && desiredModel !== null) ||
+              (reviewed?.modelId !== undefined && desiredModel !== reviewed.modelId);
+            const needsSealed =
+              scheduled && (desiredRoute === "api_key" || desiredRoute === "platform_trial");
+            const serverSealedAgentKeysAction: "upsert" | "delete" | null = needsSealed
+              ? group?.tracks.hasServerSealedKeys
+                ? null
+                : "upsert"
+              : group?.tracks.hasServerSealedKeys
+                ? "delete"
+                : null;
+            return {
+              provider: provider as ProviderId,
+              connection: view.connection,
+              slot: persistent.providerStates?.[provider]?.slot ?? null,
+              executionRoute: desiredRoute,
+              modelId: desiredModel,
+              multiTrack,
+              includeModel,
+              allowReassign: false,
+              serverSealedAgentKeysAction,
+            };
+          });
+          if (needsRulesWrite || removeAssignmentsBatch.length > 0 || providerInputs.length > 0) {
+            setActivation("prepare");
+            const batchOutcome = await persistent.activateTaskBatch({
+              selected,
+              packet: model.selectedPacket ?? undefined,
+              catalogueOptions: model.catalogue,
+              state,
+              previousLegacyAuthority: previous,
+              updateRules: needsRulesWrite,
+              setRules: needsRulesWrite ? desired : null,
+              removeAssignments: removeAssignmentsBatch,
+              providers: providerInputs,
+            });
+            assertScope();
+            if (!batchOutcome) throw Error("task_activation_unconfirmed");
+            if ("error" in batchOutcome && batchOutcome.error) {
+              throw Error(batchOutcome.error);
+            }
+            if (batchOutcome.fallback === null && "response" in batchOutcome) {
+              await (center as any).hydrateBatchDetail(
+                selected.taskId,
+                batchOutcome.response.detail,
+              );
+              assertScope();
+              const sealedChanged =
+                batchOutcome.response.providerReceipts?.some(
+                  (entry: J) => entry.serverSealedKeysStatus !== "unchanged",
+                ) || removeAssignmentsBatch.some((entry) => entry.deleteServerSealedKeys);
+              if (sealedChanged) void persistent.reload();
+              setChecklistForceOpenTask(null);
+              if (live.current.scope === snapshot) {
+                setMode("browse");
+                setTab("overview");
+              }
+              return;
+            }
           }
         }
         if (
@@ -1098,6 +1244,118 @@ export function TaskCenterView({
       setLocalError(e instanceof Error ? e.message : "request_failed");
     } finally {
       setApprovingConsent(false);
+    }
+  };
+  const submitChecklistAck = async (
+    item: ExecutorReadinessItem,
+    confirmationKind: "external_schedule" | "conversational_pickup",
+  ) => {
+    if (!selected) return;
+    await center.ackReadiness(selected.taskId, {
+      assignmentId: item.assignmentId,
+      provider: item.provider,
+      confirmedTaskVersion: item.taskVersion,
+      confirmedExecutionEpoch: item.executionEpoch,
+      confirmedRuleVersion: savedRules?.ruleVersion ?? item.ruleVersion,
+      confirmedAssignmentVersion: item.assignmentVersion,
+      confirmedRoute: item.route,
+      confirmedConnectionId: item.connectionId,
+      confirmationKind,
+    });
+    setChecklistNotice(t("readiness.markedReadyNotice", { provider: providerName(item.provider) }));
+  };
+  const verifyChecklistItem = async (item: ExecutorReadinessItem) => {
+    if (!selected || checklistBusyProvider) return;
+    setChecklistBusyProvider(item.provider);
+    setLocalError("");
+    setChecklistNotice("");
+    setChatgptWorkFallbackPrompt(null);
+    try {
+      if (item.actionKind === "approve_consent") {
+        await approvePendingConsent([item.provider]);
+        return;
+      }
+      if (
+        item.actionKind === "upgrade_gemini_byok" ||
+        item.actionKind === "select_available_model" ||
+        item.actionKind === "reconnect_agent"
+      ) {
+        if (item.actionKind === "select_available_model") {
+          onNavigate?.("agents");
+          return;
+        }
+        await persistent?.reload?.();
+        return;
+      }
+      if (item.actionKind === "resync_server_keys") {
+        const g = groupByProvider[item.provider];
+        await persistent?.uploadServerSealedKeys?.(item.provider, undefined, !g?.tracks.mcp);
+        void persistent?.reload?.();
+        return;
+      }
+      if (item.actionKind === "enable_chatgpt_work") {
+        const liveWorkState = await work.verifyLive();
+        if (liveWorkState === "ready") {
+          setChecklistNotice(t("readiness.chatgptWorkVerifiedNotice"));
+          return;
+        }
+        setChatgptWorkFallbackPrompt(item);
+        return;
+      }
+      if (item.confirmationKind) {
+        await submitChecklistAck(item, item.confirmationKind);
+      }
+    } catch (e) {
+      setLocalError(e instanceof Error ? e.message : "request_failed");
+    } finally {
+      setChecklistBusyProvider(null);
+    }
+  };
+  const unmarkChecklistItem = async (item: ExecutorReadinessItem) => {
+    if (!selected || checklistBusyProvider) return;
+    setChecklistBusyProvider(item.provider);
+    setLocalError("");
+    setChecklistNotice("");
+    try {
+      await center.revokeReadiness(selected.taskId, item.assignmentId);
+      setChecklistNotice(t("readiness.unmarkedNotice", { provider: providerName(item.provider) }));
+    } catch (e) {
+      setLocalError(e instanceof Error ? e.message : "request_failed");
+    } finally {
+      setChecklistBusyProvider(null);
+    }
+  };
+  const confirmChatgptManualPickup = async (item: ExecutorReadinessItem) => {
+    if (checklistBusyProvider) return;
+    setChecklistBusyProvider(item.provider);
+    setLocalError("");
+    try {
+      await submitChecklistAck(item, "conversational_pickup");
+      setChatgptWorkFallbackPrompt(null);
+    } catch (e) {
+      setLocalError(e instanceof Error ? e.message : "request_failed");
+    } finally {
+      setChecklistBusyProvider(null);
+    }
+  };
+  const submitInlineRoutine = async () => {
+    const trimmed = inlineRoutineCurl.trim();
+    if (!trimmed || !persistent?.saveClaudeRoutineTrigger || savingRoutineInline) return;
+    setSavingRoutineInline(true);
+    setInlineRoutineError("");
+    setChecklistNotice("");
+    try {
+      await persistent.saveClaudeRoutineTrigger({ curlCommand: trimmed });
+      setInlineRoutineCurl("");
+      setChecklistNotice(t("readiness.inlineRoutineSavedNotice"));
+    } catch (e) {
+      setInlineRoutineError(
+        t.has(`errors.${e instanceof Error ? e.message : "request_failed"}`)
+          ? t(`errors.${e instanceof Error ? e.message : "request_failed"}`)
+          : t("errors.request_failed"),
+      );
+    } finally {
+      setSavingRoutineInline(false);
     }
   };
   const hasChatGptPaidOrMcp = Boolean(
@@ -2243,6 +2501,281 @@ export function TaskCenterView({
                         {t("consentApprovedNotice")}
                       </p>
                     )}
+                    {checklistNotice && (
+                      <p className={styles.notice} role="status">
+                        {checklistNotice}
+                      </p>
+                    )}
+                    {readinessItems.length > 0 &&
+                      center.executors.status === "ready" &&
+                      !model.dirty &&
+                      writable &&
+                      selected.status === "active" &&
+                      (scheduleSummary.needSetupCount === 0 && checklistForceOpenTask !== task ? (
+                        <section
+                          className={styles.readinessBanner}
+                          aria-label={t("readiness.checklistTitle")}
+                        >
+                          <strong>
+                            {t("readiness.allReadyBanner", { count: readinessItems.length })}
+                          </strong>
+                          <button
+                            type="button"
+                            className={styles.textButton}
+                            onClick={() => setChecklistForceOpenTask(task ?? null)}
+                          >
+                            {t("readiness.viewDetails")}
+                          </button>
+                        </section>
+                      ) : (
+                        <section
+                          id="next-steps-checklist"
+                          className={styles.readinessCard}
+                          aria-label={t("readiness.checklistTitle")}
+                        >
+                          <div className={styles.readinessHeader}>
+                            <div>
+                              <h3>{t("readiness.checklistTitle")}</h3>
+                              <small className={styles.hint}>
+                                {t("readiness.checklistSubtitle", {
+                                  ready: scheduleSummary.readyCount,
+                                  total: scheduleSummary.total,
+                                  pending: scheduleSummary.needSetupCount,
+                                })}
+                              </small>
+                            </div>
+                            {scheduleSummary.needSetupCount === 0 && (
+                              <button
+                                type="button"
+                                className={styles.textButton}
+                                onClick={() => setChecklistForceOpenTask(null)}
+                              >
+                                {t("readiness.hideDetails")}
+                              </button>
+                            )}
+                          </div>
+                          <div className={styles.readinessList}>
+                            {[...readinessItems]
+                              .sort((a, b) => {
+                                const rank = { negative: 0, warning: 1, positive: 2 };
+                                return rank[a.tone] - rank[b.tone];
+                              })
+                              .map((item) => {
+                                const label = providerName(item.provider);
+                                const isBusyItem =
+                                  busy ||
+                                  checklistBusyProvider === item.provider ||
+                                  (item.provider === "chatgpt" && work.state === "checking");
+                                const routeTag = item.modelId
+                                  ? `${item.modelId}`
+                                  : item.route === "platform_trial"
+                                    ? "Trial"
+                                    : "MCP";
+                                return (
+                                  <div className={styles.readinessItem} key={item.assignmentId}>
+                                    <div className={styles.readinessItemHeader}>
+                                      <span
+                                        className={`${styles.executorBadge} ${toneClass(item.tone)}`}
+                                      >
+                                        <span
+                                          className={styles.executorBadgeDot}
+                                          aria-hidden="true"
+                                        />
+                                        {label} · {routeTag} · {t(`readiness.pill.${item.tone}`)}
+                                      </span>
+                                      {item.source && (
+                                        <small className={styles.hint}>
+                                          {t(`readiness.readySource.${item.source}`)}
+                                        </small>
+                                      )}
+                                    </div>
+                                    {item.stale && (
+                                      <p className={styles.readinessStale}>
+                                        {t("readiness.staleWarning")}
+                                      </p>
+                                    )}
+                                    {item.tone === "positive" ? (
+                                      <div className={styles.readinessItemActions}>
+                                        <small className={styles.hint}>
+                                          {item.source === "agent_reported"
+                                            ? t("readiness.readySummary.agent_reported")
+                                            : item.source === "owner_confirmed"
+                                              ? t("readiness.readySummary.owner_confirmed")
+                                              : item.provider === "gemini" &&
+                                                  item.route === "platform_trial"
+                                                ? t("readiness.readySummary.platform_trial", {
+                                                    remaining: item.trialRemaining ?? 0,
+                                                    limit: item.trialLimit ?? 5,
+                                                  })
+                                                : item.route === "api_key"
+                                                  ? t("readiness.readySummary.api_key", {
+                                                      model: item.modelId ?? "API",
+                                                    })
+                                                  : item.provider === "chatgpt"
+                                                    ? t("readiness.readySummary.chatgpt_work")
+                                                    : t("readiness.readySummary.claude_routine")}
+                                        </small>
+                                        {item.canRevoke && (
+                                          <button
+                                            type="button"
+                                            className={styles.textButton}
+                                            disabled={isBusyItem}
+                                            onClick={() => void unmarkChecklistItem(item)}
+                                          >
+                                            {t("readiness.unmarkReady")}
+                                          </button>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <>
+                                        <p style={{ margin: 0 }}>
+                                          {t(`readiness.actions.${item.actionKind}.todo`, {
+                                            provider: label,
+                                            remaining: item.trialRemaining ?? 0,
+                                            limit: item.trialLimit ?? 5,
+                                          })}
+                                        </p>
+                                        <p className={styles.readinessSkipped}>
+                                          {t("readiness.ifSkippedLabel", {
+                                            text: t(
+                                              `readiness.actions.${item.actionKind}.skipped`,
+                                              {
+                                                provider: label,
+                                              },
+                                            ),
+                                          })}
+                                        </p>
+                                        {item.actionKind === "configure_claude_routine" && (
+                                          <div className={styles.inlineRoutineForm}>
+                                            <label>
+                                              <small className={styles.hint}>
+                                                {t("readiness.inlineRoutineLabel")}
+                                              </small>
+                                              <div className={styles.inlineRoutineRow}>
+                                                <input
+                                                  type="text"
+                                                  value={inlineRoutineCurl}
+                                                  placeholder={t(
+                                                    "readiness.inlineRoutinePlaceholder",
+                                                  )}
+                                                  onChange={(e) =>
+                                                    setInlineRoutineCurl(e.target.value)
+                                                  }
+                                                />
+                                                <button
+                                                  type="button"
+                                                  disabled={
+                                                    savingRoutineInline || !inlineRoutineCurl.trim()
+                                                  }
+                                                  onClick={() => void submitInlineRoutine()}
+                                                >
+                                                  {t("readiness.inlineRoutineSave")}
+                                                </button>
+                                              </div>
+                                            </label>
+                                            {inlineRoutineError && (
+                                              <small role="alert">{inlineRoutineError}</small>
+                                            )}
+                                            <PickupPhraseCard
+                                              provider={label}
+                                              phrase={localizedPickupPhrase(locale)}
+                                            />
+                                          </div>
+                                        )}
+                                        {item.actionKind === "confirm_muse_setup" &&
+                                          task &&
+                                          savedSchedule && (
+                                            <>
+                                              <MusePrompt
+                                                key={`${task}-concise-${locale}`}
+                                                label={t("readiness.museConciseLabel")}
+                                                text={t("readiness.museConciseScheduledPrompt", {
+                                                  task,
+                                                  schedule: formatSchedule(savedSchedule),
+                                                })}
+                                              />
+                                              <details className={styles.legacyMuseDetails}>
+                                                <summary>{t("readiness.museLegacyToggle")}</summary>
+                                                <MusePrompt
+                                                  key={`${task}-legacy-${locale}`}
+                                                  label={t("scheduleInstruction")}
+                                                  text={t("museSchedulePrompt", {
+                                                    task,
+                                                    schedule: formatSchedule(savedSchedule),
+                                                  })}
+                                                />
+                                              </details>
+                                            </>
+                                          )}
+                                        {item.actionKind === "confirm_pickup" && (
+                                          <PickupPhraseCard
+                                            provider={label}
+                                            phrase={localizedPickupPhrase(locale)}
+                                          />
+                                        )}
+                                        {chatgptWorkFallbackPrompt?.assignmentId ===
+                                          item.assignmentId && (
+                                          <div className={styles.notice} role="status">
+                                            <span>{t("readiness.chatgptWorkStillMissing")}</span>
+                                            <button
+                                              type="button"
+                                              disabled={isBusyItem}
+                                              onClick={() => onNavigate?.("agents")}
+                                            >
+                                              {t("workSetup")}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={isBusyItem}
+                                              onClick={() => void confirmChatgptManualPickup(item)}
+                                            >
+                                              {t("readiness.confirmManualPickupOnly")}
+                                            </button>
+                                          </div>
+                                        )}
+                                        <div className={styles.readinessItemActions}>
+                                          {(item.actionKind === "enable_chatgpt_work" ||
+                                            item.actionKind === "upgrade_gemini_byok" ||
+                                            item.actionKind === "reconnect_agent") && (
+                                            <button
+                                              type="button"
+                                              onClick={() => onNavigate?.("agents")}
+                                            >
+                                              {t("goToAgents")}
+                                            </button>
+                                          )}
+                                          {item.actionKind === "configure_claude_routine" && (
+                                            <a
+                                              href="https://claude.ai/code/routines"
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                            >
+                                              {t("readiness.openClaudeRoutines")}
+                                            </a>
+                                          )}
+                                          <button
+                                            type="button"
+                                            className={styles.primary}
+                                            disabled={isBusyItem || approvingConsent}
+                                            onClick={() => void verifyChecklistItem(item)}
+                                          >
+                                            {checklistBusyProvider === item.provider
+                                              ? t("readiness.verifying")
+                                              : item.actionKind === "approve_consent"
+                                                ? t("approveConsentAction")
+                                                : item.actionKind === "resync_server_keys"
+                                                  ? t("readiness.resyncKeysAction")
+                                                  : t("readiness.verifyAndMarkReady")}
+                                          </button>
+                                        </div>
+                                      </>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                          </div>
+                        </section>
+                      ))}
                     {byokRunNotice && (
                       <p className={styles.notice} role="status">
                         {t(byokRunNotice.done ? "byokComplete" : "byokRunning", {
@@ -2272,6 +2805,35 @@ export function TaskCenterView({
                             onRetry={center.retryExecutors}
                             retryLabel={t("retry")}
                           />
+                        ) : readinessItems.length > 0 ? (
+                          <div className={styles.executorBadges}>
+                            {readinessItems.map((item) => {
+                              const label = providerName(item.provider);
+                              const suffix = item.modelId
+                                ? `${item.modelId}`
+                                : item.route === "platform_trial"
+                                  ? "Trial"
+                                  : "MCP";
+                              return (
+                                <button
+                                  key={item.assignmentId}
+                                  type="button"
+                                  className={`${styles.executorBadge} ${toneClass(item.tone)}`}
+                                  onClick={() => {
+                                    setChecklistForceOpenTask(task ?? null);
+                                    if (typeof document !== "undefined") {
+                                      document
+                                        .getElementById("next-steps-checklist")
+                                        ?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                                    }
+                                  }}
+                                >
+                                  <span className={styles.executorBadgeDot} aria-hidden="true" />
+                                  {label} · {suffix} · {t(`readiness.pill.${item.tone}`)}
+                                </button>
+                              );
+                            })}
+                          </div>
                         ) : (
                           center.executors.providers.map(providerName).join("、") || t("noExecutor")
                         )}
@@ -2279,13 +2841,25 @@ export function TaskCenterView({
                       <dt>{t("runMode")}</dt>
                       <dd>
                         {formatSchedule(savedSchedule)}
-                        {savedSchedule && (
+                        {savedSchedule && scheduleSummary.total > 0 && (
                           <small className={styles.hint}>
-                            {autoWakeCount > 0 || (directRun.length > 0 && work.state === "ready")
-                              ? t("workSchedule")
-                              : hasReportedPlan
-                                ? t("agentReportedPlan")
-                                : t("planUnconfirmed")}
+                            {scheduleSummary.mode === "all_auto_wake"
+                              ? t("readiness.scheduleSummary.allAutoWake", {
+                                  total: scheduleSummary.total,
+                                })
+                              : scheduleSummary.mode === "all_ready"
+                                ? t("readiness.scheduleSummary.allReady", {
+                                    total: scheduleSummary.total,
+                                  })
+                                : t("readiness.scheduleSummary.partial", {
+                                    autoWake: scheduleSummary.autoWakeCount,
+                                    pending: scheduleSummary.needSetupCount,
+                                  })}
+                          </small>
+                        )}
+                        {savedSchedule && scheduleSummary.total === 0 && (
+                          <small className={styles.hint}>
+                            {hasReportedPlan ? t("agentReportedPlan") : t("planUnconfirmed")}
                           </small>
                         )}
                         {savedSchedule && nextPreview && (

@@ -17,8 +17,11 @@ import {
   trialQuotaResponse,
 } from "./task-center-owner";
 import {
+  BATCH_ACTIVATION_PROXY_MS,
   BYOK_PROBE_PROXY_MS,
   BYOK_RUN_PROXY_MS,
+  isBatchActivationResponse,
+  isBatchActivationWrite,
   isByokModelProbe,
   isByokRunWrite,
   isManualPreflightRead,
@@ -116,6 +119,7 @@ function displayResponse(path: string, body: unknown) {
 }
 function detailResponse(path: string, body: unknown, request: unknown, uid: string) {
   const [, , , , vault, , task] = path.split("/");
+  const withReadiness = record(request) && request.includeReadiness === true;
   try {
     if (taskControlsRequest(request)) {
       const view = parseTaskControls(
@@ -123,6 +127,7 @@ function detailResponse(path: string, body: unknown, request: unknown, uid: stri
         vault,
         task,
         createHash("sha256").update(uid).digest("hex"),
+        { includeReadiness: withReadiness },
       );
       const base = `/api/v3/task-center/${vault}/tasks/${task}`;
       return (
@@ -656,11 +661,13 @@ export function createHubProxy(options: Options = {}) {
           ? TASK_OVERVIEW_PROXY_MS
           : isByokRunWrite(path, request.method)
             ? BYOK_RUN_PROXY_MS
-            : isByokModelProbe(path, request.method)
-              ? BYOK_PROBE_PROXY_MS
-              : isManualPreflightRead(path, request.method)
-                ? 20_000
-                : 12_000);
+            : isBatchActivationWrite(path, request.method)
+              ? BATCH_ACTIVATION_PROXY_MS
+              : isByokModelProbe(path, request.method)
+                ? BYOK_PROBE_PROXY_MS
+                : isManualPreflightRead(path, request.method)
+                  ? 20_000
+                  : 12_000);
       const setBudget = (ms: number) => {
         clearTimeout(timer);
         const remaining = ms - (proxyClock() - started);
@@ -708,60 +715,64 @@ export function createHubProxy(options: Options = {}) {
         fail("authorization_unavailable");
       }
       return timeProxyResponse(
-        await forwardResponse(response, signal, (body) =>
-          pathname === RESOURCE_DISPLAY_PATH
-            ? (() => {
-                try {
-                  const display = readResourceDisplay(body);
-                  return (
-                    display.mode === "separate" ||
-                    display.scope.ownerSubject === createHash("sha256").update(uid).digest("hex")
-                  );
-                } catch {
-                  return false;
-                }
-              })()
-            : rule.kind === "task-overview" || rule.kind === "task-detail"
-              ? taskDisplayResponse(pathname, body, displayRequest, uid)
-              : /^\/api\/v3\/provider-connections\/[^/]+\/display$/.test(pathname)
-                ? displayResponse(pathname, body)
-                : /^\/api\/v3\/provider-connections\/[^/]+\/summary$/.test(pathname)
-                  ? summaryResponse(pathname, body)
-                  : taskCenterRoute(pathname, request.method)
-                    ? taskCenterResponse(
-                        pathname,
-                        body,
-                        headers.get("idempotency-key") ?? undefined,
-                      ) &&
-                      (!pathname.startsWith("/api/v3/provider-connections/") ||
-                        !record(body) ||
-                        !("credentialReceipt" in body) ||
-                        body.credentialReceipt === null ||
-                        credentialReceipt(
-                          body.credentialReceipt,
-                          headers.get("idempotency-key") ?? pathname.split("/operations/")[1],
-                        ))
-                    : rule.cancel
-                      ? cancellationResponse(
-                          "task",
+        await forwardResponse(
+          response,
+          signal,
+          (body) =>
+            pathname === RESOURCE_DISPLAY_PATH
+              ? (() => {
+                  try {
+                    const display = readResourceDisplay(body);
+                    return (
+                      display.mode === "separate" ||
+                      display.scope.ownerSubject === createHash("sha256").update(uid).digest("hex")
+                    );
+                  } catch {
+                    return false;
+                  }
+                })()
+              : rule.kind === "task-overview" || rule.kind === "task-detail"
+                ? taskDisplayResponse(pathname, body, displayRequest, uid)
+                : /^\/api\/v3\/provider-connections\/[^/]+\/display$/.test(pathname)
+                  ? displayResponse(pathname, body)
+                  : /^\/api\/v3\/provider-connections\/[^/]+\/summary$/.test(pathname)
+                    ? summaryResponse(pathname, body)
+                    : taskCenterRoute(pathname, request.method)
+                      ? taskCenterResponse(
+                          pathname,
                           body,
-                          rule.cancel.slot,
-                          rule.cancel.id ?? headers.get("idempotency-key") ?? undefined,
-                        )
-                      : persistentOwnerRoute(path.split("?", 1)[0], request.method)
-                        ? persistentResponse(
-                            path,
-                            request.method,
+                          headers.get("idempotency-key") ?? undefined,
+                        ) &&
+                        (!pathname.startsWith("/api/v3/provider-connections/") ||
+                          !record(body) ||
+                          !("credentialReceipt" in body) ||
+                          body.credentialReceipt === null ||
+                          credentialReceipt(
+                            body.credentialReceipt,
+                            headers.get("idempotency-key") ?? pathname.split("/operations/")[1],
+                          ))
+                      : rule.cancel
+                        ? cancellationResponse(
+                            "task",
                             body,
-                            headers.get("idempotency-key") ?? undefined,
+                            rule.cancel.slot,
+                            rule.cancel.id ?? headers.get("idempotency-key") ?? undefined,
                           )
-                        : hubResponse(
-                            path,
-                            request.method,
-                            body,
-                            headers.get("idempotency-key") ?? undefined,
-                            taskIds,
-                          ),
+                        : persistentOwnerRoute(path.split("?", 1)[0], request.method)
+                          ? persistentResponse(
+                              path,
+                              request.method,
+                              body,
+                              headers.get("idempotency-key") ?? undefined,
+                            )
+                          : hubResponse(
+                              path,
+                              request.method,
+                              body,
+                              headers.get("idempotency-key") ?? undefined,
+                              taskIds,
+                            ),
+          isBatchActivationResponse(pathname, request.method) ? 1_572_864 : 1_048_576,
         ),
         started,
       );

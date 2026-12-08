@@ -46,6 +46,8 @@ import {
   credentialStatus,
   DEFAULT_CREDENTIAL_SECONDS,
   CREDENTIAL_NOTICE_SECONDS,
+  TASK_CENTER_BATCH_ACTIVATION_PROFILE,
+  validateBatchActivationRequest,
 } from "../../../packages/encrypted-workspace/dist/core.mjs";
 import { VaultError, type Json, type Vault, type RegistryBundle } from "./encrypted-types";
 import { decodeTransportHistory } from "./reference-history";
@@ -384,8 +386,16 @@ export class PersistentOwner {
   }
   async taskCenterControl(args: Json) {
     exact(args, ["state", "action", "value"]);
-    const state = await this.taskCenterState(args.state),
-      d = state.rules?.definition ?? null;
+    const state = await this.taskCenterState(args.state);
+    return this._taskCenterControlWithState(state, args.action, args.value);
+  }
+  private async _taskCenterControlWithState(
+    state: Json,
+    action: string,
+    value: unknown,
+    cachedRegistry?: Registry,
+  ) {
+    const d = state.rules?.definition ?? null;
     if (
       ![
         "set_rules",
@@ -395,15 +405,15 @@ export class PersistentOwner {
         "restore",
         "purge",
         "manual_intent",
-      ].includes(args.action)
+      ].includes(action)
     )
       fail();
-    const registry = await this.registry(),
+    const registry = cachedRegistry ?? (await this.registry()),
       now = this.ctx.now();
     const cert = registry.cert(this.ctx.deviceSigningKeyId, "device_sig", null, now);
     if (
       !cert.capabilities.includes("control_write") ||
-      (["set_assignment", "manual_intent"].includes(args.action) &&
+      (["set_assignment", "manual_intent"].includes(action) &&
         !cert.capabilities.includes("task_grant"))
     )
       fail();
@@ -417,7 +427,7 @@ export class PersistentOwner {
       taskVersion: state.taskVersion,
       executionEpoch: state.executionEpoch,
       artifactType: "task_center_control",
-      action: args.action,
+      action,
       rootKeyId: this.ctx.vault.rootKeyId,
       deviceSigningKeyId: this.ctx.deviceSigningKeyId,
       registrySequence: registry.sequence,
@@ -432,8 +442,8 @@ export class PersistentOwner {
       assignment: null,
       intent: null,
     };
-    if (args.action === "set_rules") {
-      const v = args.value;
+    if (action === "set_rules") {
+      const v = value as Json;
       if (v !== null) {
         exact(v, ["frequency", "days", "localTime", "timeZone"]);
         if (
@@ -462,8 +472,9 @@ export class PersistentOwner {
           dstFold: "first",
         };
       }
-    } else if (args.action === "set_assignment") {
-      if (!args.value || typeof args.value !== "object" || Array.isArray(args.value)) fail();
+    } else if (action === "set_assignment") {
+      const val = value as Json;
+      if (!val || typeof val !== "object" || Array.isArray(val)) fail();
       const allowedKeys = [
         "slot",
         "identityState",
@@ -472,14 +483,12 @@ export class PersistentOwner {
         "modelId",
       ];
       if (
-        !["slot", "identityState", "authorityFingerprint"].every((k) =>
-          Object.hasOwn(args.value, k),
-        ) ||
-        Object.keys(args.value).some((k) => !allowedKeys.includes(k))
+        !["slot", "identityState", "authorityFingerprint"].every((k) => Object.hasOwn(val, k)) ||
+        Object.keys(val).some((k) => !allowedKeys.includes(k))
       )
         fail();
-      const slot = args.value.slot,
-        identity = args.value.identityState.identity;
+      const slot = val.slot,
+        identity = val.identityState.identity;
       if (
         !identity ||
         slot.ownerSubject !== this.ctx.ownerSubject ||
@@ -491,19 +500,19 @@ export class PersistentOwner {
         slot.currentCredential.clientId !== identity.clientId ||
         identity.ownerSubject !== this.ctx.ownerSubject ||
         identity.vaultId !== this.ctx.vault.vaultId ||
-        args.value.identityState.connectionRevoked
+        val.identityState.connectionRevoked
       )
         fail();
-      await registry.binding(args.value.identityState.binding, identity, identity, now);
-      validate("Digest", args.value.authorityFingerprint);
-      const route = args.value.executionRoute;
+      await registry.binding(val.identityState.binding, identity, identity, now);
+      validate("Digest", val.authorityFingerprint);
+      const route = val.executionRoute;
       if (
         route !== undefined &&
         route !== null &&
         !EXECUTION_ROUTES.includes(route as (typeof EXECUTION_ROUTES)[number])
       )
         fail();
-      const modelId = args.value.modelId;
+      const modelId = val.modelId;
       if (
         modelId !== undefined &&
         modelId !== null &&
@@ -527,27 +536,27 @@ export class PersistentOwner {
         slotGeneration: slot.slotGeneration,
         credential: copy(slot.currentCredential),
         agentId: identity.agentId,
-        authorityFingerprint: args.value.authorityFingerprint,
+        authorityFingerprint: val.authorityFingerprint,
         ...(route !== undefined ? { executionRoute: route } : {}),
         ...(modelId !== undefined ? { modelId } : {}),
       };
-    } else if (args.action === "remove_assignment") {
+    } else if (action === "remove_assignment") {
       const a = state.assignments.find(
-        (r: Json) => r.assignment.assignmentId === args.value,
+        (r: Json) => r.assignment.assignmentId === value,
       )?.assignment;
       if (!a) fail();
       payload.assignmentId = a.assignmentId;
       payload.expectedAssignmentVersion = a.assignmentVersion;
-    } else if (args.action === "manual_intent") {
+    } else if (action === "manual_intent") {
       if (
         !d ||
         d.status !== "active" ||
-        !Array.isArray(args.value) ||
-        !args.value.length ||
-        args.value.length > 32
+        !Array.isArray(value) ||
+        !value.length ||
+        value.length > 32
       )
         fail();
-      const normalized = args.value.map((entry: unknown) => {
+      const normalized = value.map((entry: unknown) => {
         if (typeof entry === "string") return { assignmentId: entry };
         if (!entry || typeof entry !== "object" || Array.isArray(entry)) fail();
         const obj = entry as Json;
@@ -603,7 +612,7 @@ export class PersistentOwner {
           };
         });
       payload.intent = { expiresAt: now + 600, assignments: refs };
-    } else if (args.value !== null) fail();
+    } else if (value !== null) fail();
     const command = await sign(
       payload,
       this.ctx.deviceSigningKey,
@@ -614,7 +623,7 @@ export class PersistentOwner {
       kind: "task_center",
       taskId: state.taskId,
       operationId,
-      action: args.action,
+      action,
       definition: d,
       body: { contractVersion: CONTRACT, command },
     };
@@ -1629,11 +1638,19 @@ export class PersistentOwner {
       args.resourceState,
       args.receipts,
     );
-    if (!Array.isArray(args.resources) || args.resources.length < 1 || args.resources.length > 10)
+    return this._approveWithPolicy(identity, registry, consent, args.resources);
+  }
+  private async _approveWithPolicy(
+    identity: Json,
+    registry: Registry,
+    consent: Json | null,
+    resources: Json[],
+  ) {
+    if (!Array.isArray(resources) || resources.length < 1 || resources.length > 10)
       fail("invalid_data");
     const proposals = [],
       sources = [];
-    for (const source of args.resources) {
+    for (const source of resources) {
       exact(source, ["ref", "sourceEpoch", "revision", "state"]);
       validate("ResourceRef", source.ref);
       integer(source.sourceEpoch, 1);
@@ -1845,6 +1862,21 @@ export class PersistentOwner {
       args.resourceState,
       args.receipts,
     );
+    return this._resourceWithPolicy(identity, registry, consent, args);
+  }
+  private async _resourceWithPolicy(
+    identity: Json,
+    registry: Registry,
+    consent: Json | null,
+    args: {
+      ref: Json;
+      sourceEpoch: number;
+      revision: number;
+      objectId: string;
+      ownerEnvelopeFingerprint: string;
+      content: Json;
+    },
+  ) {
     const permission = consent?.permissions.find(
       (p: Json) =>
         p.status === "active" && same(p.ref, args.ref) && p.sourceEpoch === args.sourceEpoch,
@@ -1898,11 +1930,25 @@ export class PersistentOwner {
     allowReassign: boolean;
   }) {
     const { identity, registry, consent } = await this.policy(
-        args.identityState,
-        args.resourceState,
-        args.receipts,
-      ),
-      meta = args.metadata;
+      args.identityState,
+      args.resourceState,
+      args.receipts,
+    );
+    return this._taskWithPolicy(identity, registry, consent, args);
+  }
+  private async _taskWithPolicy(
+    identity: Json,
+    registry: Registry,
+    consent: Json | null,
+    args: {
+      authority: Json;
+      metadata: Json;
+      content: Json;
+      resultPolicy: "none" | "owner_inbox";
+      allowReassign: boolean;
+    },
+  ) {
+    const meta = args.metadata;
     validate("TaskMetadata", meta);
     if (meta.status !== "active") fail("task_unavailable");
     if (!["none", "owner_inbox"].includes(args.resultPolicy)) fail();
@@ -1983,6 +2029,262 @@ export class PersistentOwner {
       args.content,
       operationId,
     );
+  }
+  async batchTaskActivation(args: {
+    state: Json;
+    updateRules: boolean;
+    setRules: Json | null;
+    removeAssignments: Array<{ assignmentId: string; deleteServerSealedKeys: boolean }>;
+    providers: Array<{
+      provider: string;
+      connectionId: string;
+      clientId: string;
+      identityState: Json;
+      resourceState: Json;
+      receipts: Json[];
+      slot: Json;
+      authority: Json;
+      resourcesToApprove: Json[];
+      resourceSources: Array<{
+        ref: Json;
+        sourceEpoch: number;
+        revision: number;
+        objectId: string;
+        ownerEnvelopeFingerprint: string;
+        content: Json;
+      }>;
+      taskMetadata: Json;
+      taskContent: Json;
+      resultPolicy: "none" | "owner_inbox";
+      allowReassign: boolean;
+      executionRoute?: string;
+      modelId?: string | null;
+      multiTrack?: boolean;
+      includeModel?: boolean;
+      serverSealedAgentKeysAction: "upsert" | "delete" | null;
+      agentKeysPayload?: Json | null;
+    }>;
+  }) {
+    let projectedState = await this.taskCenterState(args.state);
+    const registry = await this.registry();
+    let setRules: { operationId: string; command: Json } | null = null;
+    if (args.updateRules) {
+      const rulesPacket = await this._taskCenterControlWithState(
+        projectedState,
+        "set_rules",
+        args.setRules,
+        registry,
+      );
+      setRules = { operationId: rulesPacket.operationId, command: rulesPacket.body.command };
+      const rulePayload = parsed(bytes(rulesPacket.body.command.payload), true);
+      const oldDef = projectedState.rules?.definition ?? null;
+      projectedState = {
+        ...projectedState,
+        rules: {
+          definition: {
+            ownerSubject: this.ctx.ownerSubject,
+            vaultId: this.ctx.vault.vaultId,
+            taskId: projectedState.taskId,
+            taskVersion: projectedState.taskVersion,
+            executionEpoch: projectedState.executionEpoch,
+            definitionVersion: (oldDef?.definitionVersion ?? 0) + 1,
+            ruleVersion: (oldDef?.ruleVersion ?? 0) + 1,
+            lifecycleEpoch: oldDef?.lifecycleEpoch ?? 1,
+            status: oldDef?.status ?? "active",
+            schedule: rulePayload.schedule,
+          },
+          control: rulesPacket.body.command,
+          lifecycleControls: projectedState.rules?.lifecycleControls ?? [],
+        },
+      };
+    }
+    const removeAssignments: Array<{
+      operationId: string;
+      command: Json;
+      deleteServerSealedKeys: boolean;
+    }> = [];
+    for (const removal of args.removeAssignments) {
+      const rmPacket = await this._taskCenterControlWithState(
+        projectedState,
+        "remove_assignment",
+        removal.assignmentId,
+        registry,
+      );
+      removeAssignments.push({
+        operationId: rmPacket.operationId,
+        command: rmPacket.body.command,
+        deleteServerSealedKeys: removal.deleteServerSealedKeys,
+      });
+      projectedState = {
+        ...projectedState,
+        assignments: projectedState.assignments.map((row: Json) =>
+          row.assignment.assignmentId === removal.assignmentId
+            ? {
+                ...row,
+                assignment: {
+                  ...row.assignment,
+                  assignmentVersion: row.assignment.assignmentVersion + 1,
+                  status: "removed",
+                },
+                control: rmPacket.body.command,
+              }
+            : row,
+        ),
+      };
+    }
+    const providerEntries: Json[] = [];
+    for (const entry of args.providers) {
+      if (!ALL_PROVIDERS.includes(entry.provider as (typeof ALL_PROVIDERS)[number])) fail();
+      if (!projectedState.rules?.definition) fail();
+      if (
+        !entry.slot?.currentCredential ||
+        entry.slot.provider !== entry.provider ||
+        entry.slot.currentCredential.connectionId !== entry.connectionId ||
+        entry.slot.currentCredential.clientId !== entry.clientId
+      )
+        fail("connection_unavailable");
+      const actorOwner = new PersistentOwner({
+        ...this.ctx,
+        actor: { connectionId: entry.connectionId, clientId: entry.clientId },
+      });
+      const {
+        identity,
+        registry: actorRegistry,
+        consent,
+      } = await actorOwner.policy(entry.identityState, entry.resourceState, entry.receipts);
+      let activeConsent = consent;
+      let resourceConsent: { operationId: string; command: Json } | null = null;
+      if (entry.resourcesToApprove.length > 0) {
+        const consentPacket: Json = await actorOwner._approveWithPolicy(
+          identity,
+          actorRegistry,
+          activeConsent,
+          entry.resourcesToApprove,
+        );
+        if (consentPacket.kind === "consent") {
+          resourceConsent = {
+            operationId: consentPacket.operationId,
+            command: consentPacket.body.command,
+          };
+          activeConsent = consentPacket.expected;
+        }
+      }
+      const publications: Json[] = [];
+      for (const src of entry.resourceSources) {
+        const pub = await actorOwner._resourceWithPolicy(
+          identity,
+          actorRegistry,
+          activeConsent,
+          src,
+        );
+        publications.push({
+          kind: "resource",
+          operationId: pub.operationId,
+          carrier: pub.body.envelope,
+          resolveResource: true,
+        });
+      }
+      const taskPub: Json = await actorOwner._taskWithPolicy(
+        identity,
+        actorRegistry,
+        activeConsent,
+        {
+          authority: entry.authority,
+          metadata: entry.taskMetadata,
+          content: entry.taskContent,
+          resultPolicy: entry.resultPolicy,
+          allowReassign: entry.allowReassign,
+        },
+      );
+      let authorityFingerprint: string;
+      if (taskPub.kind === "no_change") {
+        authorityFingerprint = taskPub.authority.fingerprint;
+      } else {
+        publications.push({
+          kind: "task",
+          operationId: taskPub.operationId,
+          carrier: taskPub.body.envelope,
+          resolveResource: false,
+        });
+        authorityFingerprint = taskPub.fingerprint;
+      }
+      const existingRow = projectedState.assignments.find(
+        (r: Json) => r.assignment.provider === entry.provider,
+      )?.assignment;
+      const desiredRoute = entry.executionRoute ?? "mcp";
+      const currentRoute = existingRow?.executionRoute ?? "mcp";
+      const desiredModel = entry.executionRoute === "api_key" ? (entry.modelId ?? null) : null;
+      const currentModel = existingRow?.modelId ?? null;
+      const def = projectedState.rules.definition;
+      const unchangedAssignment = Boolean(
+        existingRow &&
+        existingRow.status === "active" &&
+        existingRow.credential.connectionId === entry.connectionId &&
+        ["taskVersion", "executionEpoch", "ruleVersion", "lifecycleEpoch"].every(
+          (k) => existingRow[k] === def[k],
+        ) &&
+        existingRow.authorityFingerprint === authorityFingerprint &&
+        Object.keys(entry.slot.currentCredential).every(
+          (k) => existingRow.credential[k] === entry.slot.currentCredential[k],
+        ) &&
+        !(entry.multiTrack && currentRoute !== desiredRoute) &&
+        !(entry.includeModel && currentModel !== desiredModel),
+      );
+      let setAssignment: { operationId: string; command: Json } | null = null;
+      if (!unchangedAssignment) {
+        const assignPacket = await this._taskCenterControlWithState(
+          projectedState,
+          "set_assignment",
+          {
+            slot: entry.slot,
+            identityState: entry.identityState,
+            authorityFingerprint,
+            ...(entry.multiTrack ? { executionRoute: desiredRoute } : {}),
+            ...(entry.includeModel ? { modelId: entry.modelId } : {}),
+          },
+          registry,
+        );
+        setAssignment = {
+          operationId: assignPacket.operationId,
+          command: assignPacket.body.command,
+        };
+      }
+      let serverSealedAgentKeys: Json | null = null;
+      if (entry.serverSealedAgentKeysAction === "delete") {
+        serverSealedAgentKeys = { action: "delete" };
+      } else if (entry.serverSealedAgentKeysAction === "upsert") {
+        if (!entry.agentKeysPayload) fail("agent_keys_unavailable");
+        const sealed = await this.buildServerSealedAgentKeys({
+          provider: entry.provider,
+          slot: entry.slot,
+          agentKeysPayload: entry.agentKeysPayload,
+        });
+        serverSealedAgentKeys = {
+          action: "upsert",
+          envelope: sealed.envelope,
+          serverWrappingKey: sealed.serverWrappingKey,
+        };
+      }
+      providerEntries.push({
+        provider: entry.provider,
+        connectionId: entry.connectionId,
+        resourceConsent,
+        publications,
+        setAssignment,
+        serverSealedAgentKeys,
+      });
+    }
+    const body = {
+      contractVersion: CONTRACT,
+      profile: TASK_CENTER_BATCH_ACTIVATION_PROFILE,
+      setRules,
+      removeAssignments,
+      providers: providerEntries,
+    };
+    return {
+      operationId: randomId("batch_"),
+      body: validateBatchActivationRequest(body),
+    };
   }
   async publicationReceipt(packet: Json, receipt: Json) {
     const hasEnvelope = Object.hasOwn(receipt, "envelope");
