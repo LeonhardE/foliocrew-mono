@@ -191,7 +191,8 @@ resource "google_project_iam_custom_role" "portfolio_database_metadata" {
 
 # No entity/content or DB create/delete permission is added to plan/apply.
 # Exact Portfolio field metadata/update supports the implemented opaque-field
-# exemptions. No TTL is configured and no index creation/deletion is granted.
+# exemptions and declared composite index creation. No TTL is configured and no
+# index/database deletion permission is granted.
 resource "google_project_iam_custom_role" "portfolio_database_configuration" {
   count   = local.portfolio_service_enabled ? 1 : 0
   project = var.project_id
@@ -200,6 +201,7 @@ resource "google_project_iam_custom_role" "portfolio_database_configuration" {
   permissions = [
     "datastore.databases.getMetadata",
     "datastore.databases.update",
+    "datastore.indexes.create",
     "datastore.indexes.get",
     "datastore.indexes.update",
     # The provider polls the resulting database operation after PATCH.

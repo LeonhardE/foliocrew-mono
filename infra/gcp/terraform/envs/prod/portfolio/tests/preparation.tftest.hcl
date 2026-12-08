@@ -546,3 +546,20 @@ run "legacy_image_alias_cannot_override_selected_image" {
   }
   expect_failures = [var.bootstrap_image]
 }
+
+run "snapshot_history_composite_index_is_declared" {
+  command = plan
+
+  assert {
+    condition = (
+      toset(keys(output.composite_indexes)) == toset(["snapshots_by_source_revision"]) &&
+      local.composite_indexes.snapshots_by_source_revision.collection_group == "portfolio_snapshots" &&
+      [for f in local.composite_indexes.snapshots_by_source_revision.fields : "${f.field_path}:${f.order}"] == [
+        "ownerSubject:ASCENDING",
+        "sourceId:ASCENDING",
+        "revision:DESCENDING",
+      ]
+    )
+    error_message = "Portfolio must declare the bounded descending snapshot history composite index on portfolio_snapshots."
+  }
+}
