@@ -1,30 +1,35 @@
 #fc-sample {
   color-scheme: dark;
-  --paper: #182027;
-  --lift: #202b33;
-  --ink: #f3f4ec;
-  --sub: #b2bdc3;
-  --line: #40505a;
-  --move: #ffac8d;
-  --move-wash: #322b2a;
-  --play-accent: #9addcb;
-  --gpt: #e6e7e9;
-  --muse: #78b8ff;
-  --gutter: clamp(16px, 3.1vw, 34px);
+  --paper: #0b111b;
+  --lift: #121b2b;
+  --ink: #f1f5f9;
+  --sub: #9fb0c7;
+  --line: #233044;
+  --move: #fda4af;
+  --move-wash: #221621;
+  --play-accent: #5eead4;
+  --gpt: #34d399;
+  --claude: #fb923c;
+  --gemini: #a78bfa;
+  --muse: #38bdf8;
+  --gutter: clamp(16px, 3vw, 32px);
+  --mono:
+    "JetBrains Mono", "SF Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas,
+    monospace;
   position: fixed;
   inset: 0;
   margin: auto;
   padding: 0;
-  width: min(810px, calc(100% - 32px));
+  width: min(860px, calc(100% - 32px));
   max-width: none;
   height: fit-content;
   max-height: calc(100dvh - 32px);
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: 22px;
+  border-radius: 18px;
   background: var(--paper);
   color: var(--ink);
-  box-shadow: 0 30px 100px #0008;
+  box-shadow: 0 32px 100px rgba(0, 0, 0, 0.72);
   font-family: inherit;
   font-style: normal;
   text-align: start;
@@ -32,16 +37,18 @@
 @media (prefers-color-scheme: light) {
   #fc-sample {
     color-scheme: light;
-    --paper: #fafaf6;
-    --lift: #f0f2ed;
-    --ink: #1a2829;
-    --sub: #556360;
-    --line: #c5cfca;
-    --move: #ad4a28;
-    --move-wash: #f6eee7;
-    --play-accent: #226854;
-    --gpt: #252628;
-    --muse: #0058c7;
+    --paper: #ffffff;
+    --lift: #f4f7fa;
+    --ink: #0f172a;
+    --sub: #475569;
+    --line: #cbd5e1;
+    --move: #be123c;
+    --move-wash: #fff1f2;
+    --play-accent: #0f766e;
+    --gpt: #059669;
+    --claude: #c2410c;
+    --gemini: #6d28d9;
+    --muse: #0284c7;
   }
 }
 #fc-sample:not([open]),
@@ -49,8 +56,8 @@
   display: none !important;
 }
 #fc-sample::backdrop {
-  background: #07100fba;
-  backdrop-filter: blur(8px);
+  background: rgba(4, 8, 15, 0.76);
+  backdrop-filter: blur(10px);
 }
 #fc-sample *,
 #fc-sample *::before,
@@ -100,14 +107,17 @@
   flex-wrap: wrap;
   gap: 9px;
   color: var(--sub);
-  font-size: 13px;
+  font-family: var(--mono);
+  font-size: 12px;
   line-height: 1.35;
 }
 #fc-sample .sample-crumb b {
+  font-family:
+    "Instrument Sans", "PingFang SC", "PingFang TC", "Microsoft YaHei", system-ui, sans-serif;
   color: var(--ink);
   font-size: 19px;
   font-weight: 680;
-  letter-spacing: -0.065em;
+  letter-spacing: -0.06em;
 }
 #fc-sample .sample-appbar button,
 #fc-sample .sample-footer button {
@@ -115,16 +125,18 @@
   align-items: center;
   justify-content: center;
   gap: 4px;
-  padding: 6px 12px;
+  padding: 6px 13px;
   min-height: 34px;
   color: var(--ink);
   border: 1px solid var(--line);
-  border-radius: 30px;
+  border-radius: 8px;
   background: transparent;
+  font-size: 13px;
   cursor: pointer;
 }
 #fc-sample .sample-appbar button:hover,
 #fc-sample .sample-footer button:hover {
+  border-color: var(--play-accent);
   background: var(--lift);
 }
 #fc-sample .sample-appbar [data-sample-close] {
@@ -162,22 +174,23 @@
   padding: 0 var(--gutter);
 }
 #fc-sample .sample-task-head {
-  min-height: 74px;
+  min-height: 68px;
   display: flex;
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
   gap: 5px 16px;
-  padding: 17px 0 14px;
+  padding: 15px 0 12px;
 }
 #fc-sample .sample-task-head h2 {
-  font-size: clamp(22px, 3vw, 29px);
+  font-size: clamp(22px, 3vw, 28px);
   font-weight: 610;
   line-height: 1.16;
-  letter-spacing: -0.042em;
+  letter-spacing: -0.04em;
 }
 #fc-sample [data-sample-context] {
-  font-size: 12px;
+  font-family: var(--mono);
+  font-size: 11.5px;
   color: var(--sub);
   font-variant-numeric: tabular-nums;
 }
@@ -195,7 +208,8 @@
 #fc-sample .sample-track li {
   min-width: 0;
   flex: 1;
-  font-size: 11px;
+  font-family: var(--mono);
+  font-size: 10.5px;
   line-height: 1.4;
   color: var(--sub);
 }
@@ -212,25 +226,27 @@
 }
 #fc-sample .sample-track [data-progress="current"] i {
   background-color: var(--play-accent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--play-accent) 60%, transparent);
 }
 #fc-sample .sample-track [data-progress="done"] i {
   background-color: color-mix(in srgb, var(--play-accent) 55%, var(--line));
 }
 #fc-sample .sample-stage {
-  min-height: 266px;
+  min-height: 278px;
   display: grid;
   align-content: center;
-  padding: 18px 0 14px;
+  padding: 16px 0 14px;
 }
 #fc-sample .sample-movement {
   display: grid;
   grid-template-columns: minmax(150px, 0.7fr) minmax(0, 1.55fr);
   align-items: center;
-  gap: clamp(22px, 4vw, 48px);
-  padding: 26px clamp(16px, 3.1vw, 34px);
+  gap: clamp(20px, 3.8vw, 44px);
+  padding: 24px clamp(16px, 3vw, 32px);
   color: var(--ink);
   background: var(--move-wash);
-  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--move) 25%, var(--line));
+  border-radius: 12px;
 }
 #fc-sample .sample-reading-move h3 {
   font-family: inherit;
@@ -242,15 +258,15 @@
   display: block;
   margin-top: 4px;
   color: var(--move);
-  font-size: clamp(42px, 5.4vw, 67px);
+  font-size: clamp(38px, 5vw, 62px);
   line-height: 1.06;
-  letter-spacing: -0.068em;
+  letter-spacing: -0.06em;
   font-weight: 560;
 }
 #fc-sample .sample-observations {
   display: grid;
   gap: 2px;
-  margin-top: 12px;
+  margin-top: 10px;
   color: var(--sub);
   font-size: 12px;
   line-height: 1.5;
@@ -266,7 +282,7 @@
 #fc-sample .sample-chart svg {
   display: block;
   width: 100%;
-  height: clamp(85px, 14vw, 125px);
+  height: clamp(84px, 13vw, 120px);
   overflow: visible;
 }
 #fc-sample .sample-guide {
@@ -304,7 +320,8 @@
 }
 #fc-sample .sample-snapshots span {
   color: var(--sub);
-  font-size: 12px;
+  font-family: var(--mono);
+  font-size: 11px;
   line-height: 1.3;
 }
 #fc-sample .sample-snapshots span:last-child {
@@ -317,7 +334,7 @@
   display: flex;
   align-items: baseline;
   gap: 0.42em;
-  font-size: clamp(22px, 4vw, 38px);
+  font-size: clamp(22px, 4vw, 36px);
   line-height: 1.24;
   letter-spacing: -0.045em;
 }
@@ -328,7 +345,7 @@
   font-weight: 560;
 }
 #fc-sample .sample-prompt > span {
-  font-family: system-ui, sans-serif;
+  font-family: var(--mono);
   font-size: 0.85em;
   color: var(--play-accent);
 }
@@ -336,8 +353,6 @@
   color: var(--sub);
   font-size: 13px;
   line-height: 1.5;
-}
-#fc-sample .sample-assignment {
   margin-top: 16px;
 }
 #fc-sample .sample-results-title {
@@ -347,31 +362,38 @@
   gap: 8px;
 }
 #fc-sample .sample-results-title h3 {
-  font-size: clamp(20px, 2.7vw, 26px);
+  font-size: clamp(18px, 2.4vw, 24px);
   line-height: 1.22;
   font-weight: 580;
-  letter-spacing: -0.035em;
+  letter-spacing: -0.03em;
 }
 #fc-sample [data-sample-count] {
   flex: none;
-  font-size: 12px;
-  color: var(--sub);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--play-accent);
 }
 #fc-sample .sample-lanes {
   display: grid;
-  margin-top: 13px;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
-  gap: 10px;
+  margin-top: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
 }
 #fc-sample .sample-lane {
   --accent: var(--gpt);
   position: relative;
   min-width: 0;
-  border: 1px solid var(--line);
-  border-radius: 13px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  border-radius: 12px;
   overflow: hidden;
-  padding: 12px 15px;
+  padding: 11px 13px;
   background: var(--lift);
+}
+#fc-sample .sample-lane[data-agent="claude"] {
+  --accent: var(--claude);
+}
+#fc-sample .sample-lane[data-agent="gemini"] {
+  --accent: var(--gemini);
 }
 #fc-sample .sample-lane[data-agent="muse"] {
   --accent: var(--muse);
@@ -380,45 +402,60 @@
   display: flex;
   align-items: center;
   gap: 7px;
+  flex-wrap: wrap;
 }
 #fc-sample .sample-lane h4 {
-  font-size: 16px;
+  font-size: 14.5px;
   line-height: 1.3;
   font-weight: 650;
   letter-spacing: -0.02em;
 }
+#fc-sample .sample-route-tag {
+  margin-inline-start: auto;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+}
 #fc-sample .sample-author-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--accent);
+  box-shadow: 0 0 8px var(--accent);
 }
 #fc-sample .sample-lane article {
   color: var(--ink);
-  font-size: 14px;
-  line-height: 1.43;
+  font-size: 13px;
+  line-height: 1.44;
 }
 #fc-sample .sample-lane article p,
 #fc-sample .sample-reading {
-  margin-top: 9px;
+  margin-top: 8px;
 }
 #fc-sample .sample-lane article b {
+  font-family: var(--mono);
   color: var(--accent);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 680;
-  margin-inline-end: 3px;
+  margin-inline-end: 4px;
 }
 #fc-sample .sample-reading {
   display: flex;
   align-items: center;
   gap: 9px;
   color: var(--sub);
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.5;
 }
 #fc-sample .sample-reading i {
   display: block;
-  width: 27px;
+  width: 28px;
   height: 4px;
   border-radius: 4px;
   background:
@@ -429,7 +466,7 @@
   padding: 20px;
   border-inline-start: 3px solid var(--muse);
   color: var(--ink);
-  font-size: 17px;
+  font-size: 16px;
   line-height: 1.5;
 }
 #fc-sample [data-sample-access] {
@@ -438,23 +475,29 @@
 }
 #fc-sample [data-sample-access] summary {
   width: fit-content;
+  font-family: var(--mono);
   color: var(--sub);
-  font-size: 13px;
+  font-size: 12px;
   cursor: pointer;
+}
+#fc-sample [data-sample-access] summary:hover {
+  color: var(--ink);
 }
 #fc-sample .sample-access-panel {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 16px;
   padding: 12px 0 3px;
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.45;
 }
 #fc-sample .sample-access-panel h3,
 #fc-sample .sample-options legend {
+  font-family: var(--mono);
   color: var(--sub);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
+  letter-spacing: 0.04em;
 }
 #fc-sample .sample-access-panel p {
   display: grid;
@@ -464,7 +507,7 @@
   color: var(--sub);
 }
 #fc-sample .sample-options label {
-  min-height: 26px;
+  min-height: 25px;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -482,7 +525,7 @@
   min-width: 0;
   padding: 0;
   border: 0;
-  margin-top: 5px;
+  margin-top: 6px;
 }
 #fc-sample .sample-options legend {
   padding: 0;
@@ -492,7 +535,8 @@
   flex-wrap: wrap;
   border-top: 1px solid var(--line);
   color: var(--sub);
-  font-size: 12px;
+  font-family: var(--mono);
+  font-size: 11.5px;
   line-height: 1.4;
 }
 #fc-sample .sample-footer [data-sample-pause] {
@@ -515,11 +559,17 @@
   #fc-sample .sample-prompt,
   #fc-sample .sample-lane,
   #fc-sample .sample-lane article {
-    animation: fc-arrive 0.3s ease-out both;
+    animation: fc-arrive 0.28s ease-out both;
   }
   #fc-sample .sample-prompt + .sample-prompt,
-  #fc-sample .sample-lane + .sample-lane {
-    animation-delay: 0.12s;
+  #fc-sample .sample-lane:nth-child(2) {
+    animation-delay: 0.08s;
+  }
+  #fc-sample .sample-lane:nth-child(3) {
+    animation-delay: 0.14s;
+  }
+  #fc-sample .sample-lane:nth-child(4) {
+    animation-delay: 0.2s;
   }
   #fc-sample .sample-reading i {
     animation: fc-read 1.45s ease-in-out infinite;
@@ -537,10 +587,12 @@
   }
   @keyframes fc-arrive {
     from {
-      transform: translateY(7px);
+      opacity: 0;
+      transform: translateY(6px);
     }
     to {
-      transform: translateY(0);
+      opacity: 1;
+      transform: none;
     }
   }
   @keyframes fc-read {
@@ -560,21 +612,21 @@
     }
   }
 }
-@media (max-width: 570px) {
+@media (max-width: 620px) {
   #fc-sample {
     width: calc(100% - 16px);
     max-height: calc(100dvh - 16px);
-    border-radius: 16px;
+    border-radius: 14px;
   }
   #fc-sample .sample-frame {
     max-height: calc(100dvh - 18px);
   }
   #fc-sample .sample-task-head {
-    min-height: 66px;
+    min-height: 60px;
   }
   #fc-sample .sample-stage {
     min-height: 222px;
-    padding-top: 14px;
+    padding-top: 12px;
   }
   #fc-sample .sample-movement {
     grid-template-columns: 1fr;
@@ -605,7 +657,7 @@
     gap: 7px;
   }
   #fc-sample .sample-lane {
-    padding: 10px 12px;
+    padding: 9px 11px;
   }
   #fc-sample .sample-lane article p {
     margin-top: 5px;
@@ -633,9 +685,9 @@
   }
   #fc-sample .sample-crumb {
     gap: 5px;
-    font-size: 12px;
+    font-size: 11px;
   }
   #fc-sample .sample-track li {
-    font-size: 10px;
+    font-size: 9.5px;
   }
 }
