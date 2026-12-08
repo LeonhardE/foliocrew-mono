@@ -558,8 +558,10 @@ run "snapshot_history_composite_index_is_declared" {
         "ownerSubject:ASCENDING",
         "sourceId:ASCENDING",
         "revision:DESCENDING",
-      ]
+      ] &&
+      output.index_exemptions.portfolio_snapshot_notes_noteCarrierJson.field == "noteCarrierJson" &&
+      output.index_exemptions.portfolio_snapshot_notes_resourceRef.collection == "portfolio_snapshot_notes"
     )
-    error_message = "Portfolio must declare the bounded descending snapshot history composite index on portfolio_snapshots."
+    error_message = "Portfolio must declare the bounded descending snapshot history composite index on portfolio_snapshots and note index exemptions."
   }
 }

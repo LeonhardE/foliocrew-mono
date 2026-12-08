@@ -179,8 +179,8 @@ run "reject_alternate_authority_endpoint" {
 run "opaque_content_and_public_proofs_are_unindexed_without_ttl" {
   command = plan
   assert {
-    condition     = length(google_firestore_field.opaque) == 11 && alltrue([for field in google_firestore_field.opaque : field.database == "portfolio" && length(field.index_config) == 1 && length(field.index_config[0].indexes) == 0 && length(field.ttl_config) == 0]) && contains(local.unindexed_fields.portfolio_snapshots, "carrierJson") && contains(local.unindexed_fields.portfolio_authorities, "registryHistory")
-    error_message = "Only the eleven implemented opaque fields are exempted; no TTL or other database is configured."
+    condition     = length(google_firestore_field.opaque) == 13 && alltrue([for field in google_firestore_field.opaque : field.database == "portfolio" && length(field.index_config) == 1 && length(field.index_config[0].indexes) == 0 && length(field.ttl_config) == 0]) && contains(local.unindexed_fields.portfolio_snapshots, "carrierJson") && contains(local.unindexed_fields.portfolio_snapshot_notes, "noteCarrierJson") && contains(local.unindexed_fields.portfolio_authorities, "registryHistory")
+    error_message = "Only the thirteen implemented opaque fields are exempted; no TTL or other database is configured."
   }
 }
 

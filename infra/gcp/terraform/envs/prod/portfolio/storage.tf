@@ -4,6 +4,7 @@ locals {
   unindexed_fields = {
     portfolio_authorities      = ["rootJwk", "registryHistory", "resourceRef", "writerKeyIds", "recipientKeyIds"]
     portfolio_snapshots        = ["carrierJson", "keyProofs", "receipt"]
+    portfolio_snapshot_notes   = ["noteCarrierJson", "resourceRef"]
     portfolio_operations       = ["receipt"]
     portfolio_source_states    = ["resourceRef"]
     portfolio_source_mutations = ["resourceRef"]
