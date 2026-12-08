@@ -1757,3 +1757,163 @@ test("activateTaskBatch batches activation-contexts/query and activate-batch whi
   const legacy = await h.c.activateTaskBatch(input);
   assert.equal(legacy.fallback, "unsupported");
 });
+
+test("activateTaskBatch overlaps cold operation reads with activation-contexts/query and caches task authorities across warm retries", async () => {
+  const events = [];
+  let releaseContext;
+  const contextGate = new Promise((resolve) => {
+    releaseContext = resolve;
+  });
+  let released = false;
+  const h = harness(async (_service, path, options = {}) => {
+    events.push(`${options.method ?? "GET"} ${path}`);
+    if (path.includes("/operations/")) {
+      return { envelope: { mockEnvelope: path } };
+    }
+    if (path.endsWith("/activation-contexts/query")) {
+      if (!released) {
+        released = true;
+        await contextGate;
+      }
+      return {
+        contractVersion: "folioview.agent-workspace.v2.0",
+        profile: "folioview.persistent-activation-context-batch.v1",
+        items: ["muse", "chatgpt"].map((p) => ({
+          provider: p,
+          connectionId: `conn_${p}`,
+          slot: { currentCredential: { connectionId: `conn_${p}`, clientId: `cli_${p}` } },
+          identityState: {
+            identity: {
+              vaultId: "vault_A",
+              rootKeyId: "rk_1",
+              connectionId: `conn_${p}`,
+              bindingFingerprint: "b".repeat(64),
+            },
+          },
+          resourceState: { consent: { permissions: [] } },
+          receipts: [],
+          publishedResources: [],
+        })),
+      };
+    }
+    if (path.endsWith("/activate-batch")) {
+      return {
+        contractVersion: "folioview.agent-workspace.v2.0",
+        profile: "folioview.task-center-batch-activation.v1",
+        rulesReceipt: {},
+        removedAssignmentReceipts: [],
+        providerReceipts: [],
+        detail: { state: { taskId: "task_A" }, manual: { items: [] }, readiness: { items: [] } },
+      };
+    }
+    throw new Error("unexpected_call:" + path);
+  });
+
+  h.w.prepareTaskCenterBatchActivation = async (args) => {
+    const authPubs = Object.fromEntries(
+      args.providers.map((p) => [p.connectionId, p.authority?.envelope ?? null]),
+    );
+    return {
+      operationId: "batch_op_00000000000000000002",
+      body: {
+        authPubs,
+        providers: args.providers.map((p) => ({
+          connectionId: p.connectionId,
+          publications: [
+            {
+              kind: "task",
+              operationId: `pub_next_${p.provider}`,
+              carrier: { nextCarrierFor: p.provider },
+            },
+          ],
+        })),
+      },
+    };
+  };
+
+  const makeState = (suffix) => ({
+    taskId: "task_A",
+    rules: { definition: { taskVersion: 1, executionEpoch: 1 } },
+    assignments: ["muse", "chatgpt"].map((p) => ({
+      assignment: {
+        assignmentId: `assign_${p}`,
+        provider: p,
+        credential: { connectionId: `conn_${p}` },
+      },
+      authority: { publicationId: `pub_${suffix}_${p}` },
+    })),
+  });
+  const providers = ["muse", "chatgpt"].map((p) => ({
+    provider: p,
+    connection: {
+      connectionId: `conn_${p}`,
+      clientId: `cli_${p}`,
+      vaultId: "vault_A",
+      provider: p,
+      status: "active",
+      accountState: "connected",
+      linkedAt: 1000,
+    },
+    slot: null,
+    executionRoute: "mcp",
+    modelId: null,
+    multiTrack: false,
+    includeModel: false,
+    allowReassign: false,
+    serverSealedAgentKeysAction: null,
+  }));
+  const selected = {
+    contractVersion: "folioview.agent-workspace.v2.0",
+    vaultId: "vault_A",
+    taskId: "task_A",
+    taskVersion: 1,
+    executionEpoch: 1,
+    status: "active",
+    resourceBindings: [],
+    objectRevision: 1,
+    deliveryRevision: 1,
+    envelopeFingerprint: "a".repeat(64),
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+  };
+
+  // Cold run starts GET /operations/... before activation-contexts/query resolves.
+  const firstRun = h.c.activateTaskBatch({
+    selected,
+    packet: { metadata: selected },
+    catalogueOptions: [],
+    state: makeState("cold"),
+    updateRules: true,
+    setRules: null,
+    removeAssignments: [],
+    providers,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(
+    events.filter((entry) =>
+      entry.startsWith("GET /api/v2/persistent-content/vault_A/connections/"),
+    ).length,
+    2,
+  );
+  releaseContext();
+  const coldRes = await firstRun;
+  assert.equal(coldRes.fallback, null);
+
+  // Warm edit targeting publicationIds just published by activate-batch issues 0 GET /operations/... calls.
+  events.length = 0;
+  const warmRes = await h.c.activateTaskBatch({
+    selected,
+    packet: { metadata: selected },
+    catalogueOptions: [],
+    state: makeState("next"),
+    updateRules: true,
+    setRules: null,
+    removeAssignments: [],
+    providers,
+  });
+  assert.equal(warmRes.fallback, null);
+  assert.deepEqual(events, [
+    "POST /api/v3/provider-connections/vault_A/activation-contexts/query",
+    "POST /api/v3/task-center/vault_A/tasks/task_A/activate-batch",
+  ]);
+});
