@@ -334,7 +334,8 @@ run "portfolio_service_stage_keeps_normal_execution_narrow_and_clients_denied" {
       toset(google_project_iam_custom_role.portfolio_service_read[0].permissions) == toset(["run.services.get"]) &&
       toset(google_project_iam_custom_role.portfolio_service_configuration[0].permissions) == toset(["run.services.get", "run.services.update"]) &&
       toset(google_project_iam_custom_role.portfolio_database_metadata[0].permissions) == toset(["datastore.databases.getMetadata", "datastore.indexes.get"]) &&
-      toset(google_project_iam_custom_role.portfolio_database_configuration[0].permissions) == toset(["datastore.databases.getMetadata", "datastore.databases.update", "datastore.indexes.get", "datastore.indexes.update", "datastore.operations.get"]) &&
+      toset(google_project_iam_custom_role.portfolio_database_configuration[0].permissions) == toset(["datastore.databases.getMetadata", "datastore.databases.update", "datastore.indexes.create", "datastore.indexes.get", "datastore.indexes.update", "datastore.operations.get"]) &&
+      !contains(google_project_iam_custom_role.portfolio_database_configuration[0].permissions, "datastore.indexes.delete") &&
       !contains(google_project_iam_custom_role.portfolio_database_configuration[0].permissions, "datastore.databases.create") &&
       !contains(google_project_iam_custom_role.portfolio_database_configuration[0].permissions, "datastore.databases.delete") &&
       !contains(google_project_iam_custom_role.portfolio_database_configuration[0].permissions, "datastore.entities.get") &&

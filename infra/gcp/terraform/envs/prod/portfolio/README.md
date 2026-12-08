@@ -106,12 +106,15 @@ verification or internal workload-plus-delegation checks. Web receives no databa
 KMS, Secret, content key or token-creator permission.
 
 `storage.tf` exempts eleven implemented opaque string/map/array fields from
-single-field indexing. This includes snapshot `carrierJson` and `keyProofs`, public
-authority history/keys, receipts and source reference maps. Stores use exact IDs;
-no composite index or TTL is added. State/history/receipts are not deleted by a
-retention timer. Infrastructure metadata roles add only field read/update as
-appropriate, under the existing exact Portfolio database condition. They still
-lack entity access and database/index create/delete privileges.
+single-field indexing (including snapshot `carrierJson` and `keyProofs`, public
+authority history/keys, receipts and source reference maps) and declares one
+composite index on `portfolio_snapshots` (`ownerSubject` ascending, `sourceId`
+ascending, `revision` descending) for bounded owner snapshot history pagination.
+No TTL is added; state/history/receipts are not deleted by a retention timer.
+Infrastructure metadata roles add only field metadata/update and index creation
+(`datastore.indexes.create`) under the existing exact Portfolio database
+condition. They still lack entity access, index deletion, and database
+create/delete privileges.
 
 Only the runtime receives the single `firebaseauth.users.get` permission needed
 for the application's existing revoked-token checks. No user listing, management,

@@ -51,10 +51,9 @@ module "database" {
   database_id = local.database_id
   location_id = local.region
 
-  # Preserve the already-created named database and its existing storage shape.
-  # Schema/index/TTL changes remain a separate Portfolio change.
+  # Preserve the already-created named database and add only explicit declared composite indexes.
   ttl_fields        = {}
-  composite_indexes = {}
+  composite_indexes = local.composite_indexes
 }
 
 module "portfolio" {
