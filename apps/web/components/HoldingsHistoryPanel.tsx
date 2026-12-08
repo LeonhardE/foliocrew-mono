@@ -10,6 +10,7 @@ import {
   asFacts,
   formatFixedAmount,
   formatHoldingsTime,
+  holdingsChanges,
   type HoldingChange,
   type SavedHoldings,
 } from "@/lib/holdings-facts";
@@ -153,6 +154,7 @@ export default function HoldingsHistoryPanel({
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [showAllChanges, setShowAllChanges] = useState<Record<string, boolean>>({});
   const [showSnapshot, setShowSnapshot] = useState<Record<string, boolean>>({});
+  const [restoreFeedback, setRestoreFeedback] = useState("");
 
   const sources = workspace.sources ?? [];
   const selectedSource =
@@ -172,6 +174,18 @@ export default function HoldingsHistoryPanel({
 
   const filteredEntries = history.entries.filter((entry) => matchesFilter(entry, filter));
   const busyWorkspace = Boolean(workspace.busy);
+  const canRestore = Boolean(
+    workspace.phase === "unlocked" &&
+    !workspace.needsDeviceApproval &&
+    workspace.canWriteState &&
+    !workspace.busy &&
+    !workspace.hasPending &&
+    !workspace.preview &&
+    !workspace.sourceMutation &&
+    !workspace.sourceCreationId &&
+    workspace.sourceMetadata?.state === "active" &&
+    workspace.content,
+  );
   const historyErrorKey = `history.errors.${history.error}`;
   const historyErrorMessage = history.error
     ? t.has(historyErrorKey)
@@ -327,6 +341,18 @@ export default function HoldingsHistoryPanel({
             />
           )}
 
+          {workspace.preview && (
+            <p className={styles.subtitle} role="status">
+              {t("history.restoreBlockedByPreview")}
+            </p>
+          )}
+
+          {restoreFeedback && (
+            <p className={styles.warning} role="status">
+              {restoreFeedback}
+            </p>
+          )}
+
           {history.loading && history.entries.length === 0 ? (
             <LoadingIndicator busy label={t("history.loading")} />
           ) : !history.loading && !historyErrorMessage && history.entries.length === 0 ? (
@@ -446,6 +472,46 @@ export default function HoldingsHistoryPanel({
                                 {t(
                                   isSnapshotOpen ? "history.hideSnapshot" : "history.viewSnapshot",
                                 )}
+                              </button>
+                            )}
+                            {!isCurrent && entry.snapshot && (
+                              <button
+                                type="button"
+                                className={styles.inlineButton}
+                                disabled={!canRestore}
+                                onClick={() => {
+                                  if (!workspace.content || !entry.snapshot) return;
+                                  setRestoreFeedback("");
+                                  const targetSnapshot = entry.snapshot;
+                                  const ok = workspace.stageRestoreEdit(
+                                    targetSnapshot,
+                                    workspace.content.data.snapshotId,
+                                    workspace.editScope,
+                                  );
+                                  if (ok) {
+                                    onBack();
+                                  } else {
+                                    let noChanges = false;
+                                    try {
+                                      noChanges =
+                                        holdingsChanges(
+                                          asFacts(workspace.content),
+                                          asFacts(targetSnapshot),
+                                        ).length === 0;
+                                    } catch {
+                                      noChanges = false;
+                                    }
+                                    setRestoreFeedback(
+                                      t(
+                                        noChanges
+                                          ? "history.restoreNoChanges"
+                                          : "history.restoreFailed",
+                                      ),
+                                    );
+                                  }
+                                }}
+                              >
+                                {t("history.restoreButton")}
                               </button>
                             )}
                           </div>

@@ -505,6 +505,29 @@ export function editCash(args: {
   account.balances = nextBalances;
   return finalizeEditedSnapshot(value, args);
 }
+export function restoreHoldings(args: {
+  current: SavedHoldings;
+  base: SnapshotReference;
+  target: SavedHoldings;
+  snapshotId: string;
+  at: string;
+}): HoldingsFacts {
+  if (args.current.data.snapshotId !== args.base.snapshotId) fail("version_conflict");
+  const currentFacts = asFacts(args.current);
+  const restored = asFacts(structuredClone(args.target));
+  restored.data = {
+    ...restored.data,
+    snapshotId: args.snapshotId,
+    editKind: "edit",
+    previousSnapshot: reference(args.base),
+    importSnapshot:
+      restored.data.importSnapshot ??
+      (factsContent(args.current) ? currentFacts.data.importSnapshot : reference(args.base)),
+  };
+  restored.fetchedAt = args.at;
+  restored.freshness = "unknown";
+  return state(restored);
+}
 export function importHoldings(args: {
   incoming: HoldingsFacts;
   current: SavedHoldings | null;

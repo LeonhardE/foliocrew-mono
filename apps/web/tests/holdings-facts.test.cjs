@@ -431,3 +431,53 @@ test("editCash updates signed balances, preserves unknown currencies, and report
     }),
   );
 });
+
+test("restoreHoldings restores a historical snapshot as edit revision N+1 linking to current head", () => {
+  const rev1 = create();
+  valid(rev1, 1);
+  const rev2 = facts.editHoldings({
+    content: rev1,
+    base,
+    snapshotId: "snapshot_B",
+    at: later,
+    edit: edit({
+      assetId: rev1.data.accounts[0].positions[0].assetId,
+      quantity: "10",
+      unitCost: "15.5",
+    }),
+  });
+  valid(rev2, 2);
+
+  const rev3 = facts.restoreHoldings({
+    current: rev2,
+    base: { ...base, snapshotId: "snapshot_B", sourceRevision: 2 },
+    target: rev1,
+    snapshotId: "snapshot_C",
+    at: "2026-11-14T08:00:00Z",
+  });
+  valid(rev3, 3);
+  assert.equal(rev3.data.snapshotId, "snapshot_C");
+  assert.equal(rev3.data.editKind, "edit");
+  assert.deepEqual(copy(rev3.data.previousSnapshot), {
+    snapshotId: "snapshot_B",
+    sourceRevision: 2,
+  });
+  assert.equal(rev3.data.accounts[0].positions[0].quantity, "2.5");
+  assert.equal(rev3.data.accounts[0].positions[0].unitCost.amount, "10.25");
+
+  const reverseDiffs = facts.holdingsChanges(rev2, rev3);
+  assert.equal(reverseDiffs.length, 1);
+  assert.equal(reverseDiffs[0].kind, "changed");
+  assert.equal(reverseDiffs[0].before.quantity, "10");
+  assert.equal(reverseDiffs[0].after.quantity, "2.5");
+
+  rejects("version_conflict", () =>
+    facts.restoreHoldings({
+      current: rev2,
+      base: { ...base, snapshotId: "stale_head", sourceRevision: 1 },
+      target: rev1,
+      snapshotId: "snapshot_BAD",
+      at: "2026-11-14T08:00:00Z",
+    }),
+  );
+});

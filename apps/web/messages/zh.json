@@ -667,6 +667,10 @@
       "empty": "该持仓来源暂无保存的版本记录。",
       "emptyFiltered": "当前筛选条件下没有匹配的记录。",
       "endOfHistory": "已显示至最早的版本记录。",
+      "restoreButton": "恢复到此版本",
+      "restoreNoChanges": "该版本与当前持仓一致，无需恢复。",
+      "restoreFailed": "无法生成恢复预览，请刷新持仓后重试。",
+      "restoreBlockedByPreview": "请先在持仓页面保存或放弃当前未提交的修改，再恢复历史版本。",
       "errors": {
         "unlock_required": "请先解锁资料库后再查看编辑记录。",
         "not_found": "未找到该持仓来源。",
