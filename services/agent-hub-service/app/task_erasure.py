@@ -299,6 +299,7 @@ def _finish(unit, owner, vault, task, row, *, review):
     for ident in row["assignmentIds"]:
         unit.delete(assignment_path(owner, vault, task, ident))
         unit.delete(document_path("hub_center_plans", owner, vault, task, ident))
+        unit.delete(document_path("hub_center_readiness", owner, vault, task, ident))
     ids = unit.get(document_path("hub_oauth_owners", owner)) or {}
     for ident in ids.get("connectionIds", ()):
         unit.delete(document_path("hub_persistent_plans", owner, vault, ident, task))

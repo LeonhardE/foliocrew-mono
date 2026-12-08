@@ -285,17 +285,24 @@ class CatalogueSources:
         )
         self.clock, self.wall_clock = clock, wall_clock
 
-    def discover(self, uid, sources, *, deadline=None):
+    def discover(self, uid, sources, *, deadline=None, required_kinds=None):
         timings = CatalogueTimings()
+        kinds = None if required_kinds is None else frozenset(required_kinds)
         try:
-            return self._discover(uid, sources, deadline=deadline, timings=timings)
+            return self._discover(
+                uid, sources, deadline=deadline, timings=timings, required_kinds=kinds
+            )
         finally:
             try:
                 timings.emit()
             except Exception:
                 pass  # Observability must never replace the original outcome.
 
-    def _discover(self, uid, sources, *, deadline, timings):
+    def _discover(self, uid, sources, *, deadline, timings, required_kinds=None):
+        need_user = True if required_kinds is None else bool(required_kinds & set(_USER_KINDS))
+        need_portfolio = True if required_kinds is None else ("holdings" in required_kinds)
+        if not need_user and not need_portfolio:
+            return {"user": {}, "portfolio": []}
         deadline = min(
             self.clock() + TOTAL_SECONDS,
             deadline if deadline is not None else self.clock() + TOTAL_SECONDS,
@@ -560,15 +567,20 @@ class CatalogueSources:
                 return [result[canonical_json(source["ref"])] for source in sources]
 
             try:
-                with ThreadPoolExecutor(
-                    max_workers=2, thread_name_prefix="hub-catalogue"
-                ) as workers:
-                    user_future = workers.submit(user)
-                    holdings = workers.submit(portfolio)
-                    result = {
-                        "user": user_future.result(),
-                        "portfolio": holdings.result(),
-                    }
+                if need_user and need_portfolio:
+                    with ThreadPoolExecutor(
+                        max_workers=2, thread_name_prefix="hub-catalogue"
+                    ) as workers:
+                        user_future = workers.submit(user)
+                        holdings = workers.submit(portfolio)
+                        result = {
+                            "user": user_future.result(),
+                            "portfolio": holdings.result(),
+                        }
+                elif need_user:
+                    result = {"user": user(), "portfolio": []}
+                else:
+                    result = {"user": {}, "portfolio": portfolio()}
             finally:
                 credentials.clear()
                 failures.clear()
@@ -707,6 +719,8 @@ def _response(result, now):
         {"kind": "holdings", "sourceService": "portfolio", "status": status, "items": holdings}
     ]
     for kind in _USER_KINDS:
+        if kind not in result["user"]:
+            continue
         row = result["user"][kind]
         groups.append(
             {
@@ -830,14 +844,31 @@ class CatalogueService:
                 hints.remember(owner, paths)
         return result
 
-    def read(self, uid):
-        return self._read(uid)[0]
+    def read(self, uid, *, required_kinds=None):
+        return self._read(uid, required_kinds=required_kinds)[0]
 
-    def read_for_task_write(self, uid, verified_scope):
+    def read_for_task_write(
+        self, uid, verified_scope, *, required_kinds=None, skip_after_scope_read=False
+    ):
         """Reuse task preflight authority and return the fresh, checked final proof."""
-        return self._read(uid, initial_scope=verified_scope)
+        return self._read(
+            uid,
+            initial_scope=verified_scope,
+            required_kinds=required_kinds,
+            skip_after_scope_read=skip_after_scope_read,
+        )
 
-    def _read(self, uid, *, initial_scope=None):
+    def _read(
+        self,
+        uid,
+        *,
+        initial_scope=None,
+        required_kinds=None,
+        skip_after_scope_read=False,
+    ):
+        kinds = None if required_kinds is None else frozenset(required_kinds)
+        if kinds is not None and not kinds and initial_scope is not None and skip_after_scope_read:
+            return _response({"user": {}, "portfolio": []}, self.vaults.now()), initial_scope
         clock = self.sources.clock
         started = clock()
         deadline = started + TOTAL_SECONDS
@@ -859,9 +890,10 @@ class CatalogueService:
             remaining(deadline - FINALIZE_SECONDS, clock)
             stage_name = "discover"
             stage = clock()
-            result = self.sources.discover(
-                uid, before["sources"], deadline=deadline - FINALIZE_SECONDS
-            )
+            discover_kwargs = {"deadline": deadline - FINALIZE_SECONDS}
+            if kinds is not None:
+                discover_kwargs["required_kinds"] = kinds
+            result = self.sources.discover(uid, before["sources"], **discover_kwargs)
             timing["discover"] = clock() - stage
             stage_name = None
             remaining(deadline, clock)
@@ -872,6 +904,9 @@ class CatalogueService:
             final_scope = None
             if initial_scope is None:
                 after = self.context(uid, registry_cache=registry_cache, deadline=deadline)
+            elif skip_after_scope_read:
+                final_scope = initial_scope
+                after = before
             else:
                 final_scope = self.user_vaults.read(
                     uid, initial_scope.authority["vaultId"], deadline=deadline

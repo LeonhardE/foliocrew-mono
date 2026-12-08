@@ -140,6 +140,15 @@ async def work_events(vault: str, request: Request, user: Owner, service: Servic
     return await run_in_threadpool(_invoke, lambda: service.work_subscription(user.uid, vault))
 
 
+@router.post("/{vault}/activation-contexts/query")
+async def activation_contexts_batch(vault: str, request: Request, user: Owner, service: Service):
+    _invoke(lambda: control_transport(request))
+    value = await body(request, {"contractVersion", "profile", "providers"}, max_bytes=4096)
+    return await run_in_threadpool(
+        _invoke, lambda: service.activation_contexts_batch(user.uid, vault, value)
+    )
+
+
 @router.get("/{vault}/{provider}")
 def state(vault: str, provider: str, request: Request, user: Owner, service: Service):
     _invoke(lambda: control_transport(request))

@@ -11,6 +11,11 @@ from folioview_shared.encrypted.agent_credentials import (
     AGENT_CREDENTIAL_PROFILE,
     approve_credential,
 )
+from folioview_shared.encrypted.batch_activation import (
+    PERSISTENT_ACTIVATION_CONTEXT_BATCH_PROFILE,
+    validate_activation_context_batch_request,
+    validate_activation_context_batch_response,
+)
 from folioview_shared.encrypted.budgets import check_read_response
 from folioview_shared.encrypted.constants import CONTRACT_VERSION
 from folioview_shared.encrypted.crypto import _signed_parts, signing_input_fingerprint
@@ -54,6 +59,7 @@ from .persistent_agents import (
     stored_identity,
 )
 from .preparations import source_versions
+from .resource_consents import ResourceConsentService
 from .store import (
     StoreUnavailable,
     document_path,
@@ -221,6 +227,146 @@ class _ReadSnapshot:
         return getattr(self.unit, name)
 
 
+def upsert_server_sealed_keys(
+    store,
+    *,
+    now,
+    user_vaults,
+    uid,
+    vault,
+    provider,
+    envelope,
+    server_wrapping_key: str | None = None,
+    user_scope=None,
+):
+    """Store or replace on-demand serverSealedAgentKeys on an active provider slot."""
+    from folioview_shared.encrypted.jsonutil import b64url_decode
+
+    owner = owner_key(uid)
+    identifier(vault)
+    slot_id = provider_slot_id(owner, provider)
+    wrapping_bytes = None
+    if server_wrapping_key is not None:
+        wrapping_bytes = b64url_decode(server_wrapping_key, exact_bytes=32)
+    scope = user_scope if user_scope is not None else user_vaults.read(uid, vault)
+
+    def write(unit):
+        from .byok_credentials import ByokCipher
+
+        ts = now()
+        if scope is None:
+            require_legacy_archive_reader(unit, owner)
+            _current(unit, owner, ts, vault)
+        else:
+            scope.require_current(unit, ts)
+        row = stored_slot(unit, owner, vault, provider)
+        current = None if row is None else row["slot"]["currentCredential"]
+        if current is None:
+            raise ContractError("not_found")
+        validated = validate_server_sealed_agent_keys(
+            envelope,
+            owner_subject=owner,
+            vault_id=vault,
+            provider=provider,
+            slot_id=slot_id,
+            credential_fingerprint=current["credentialFingerprint"],
+        )
+        sk_path = sealed_keys_path(owner, vault, provider)
+        existing = unit.get(sk_path)
+        token_env = (
+            existing.get("tokenSealedAgentKeys")
+            if existing
+            and existing.get("credentialFingerprint") == current["credentialFingerprint"]
+            and existing.get("connectionId") == current["connectionId"]
+            else None
+        )
+        kms_wrapped = None
+        if wrapping_bytes is not None:
+            cipher = ByokCipher()
+            kms_wrapped = cipher.seal_secret(
+                wrapping_bytes,
+                aad_bytes=cipher.server_wrapping_aad(
+                    owner_subject=owner,
+                    vault_id=vault,
+                    provider=provider,
+                    slot_id=slot_id,
+                    credential_fingerprint=current["credentialFingerprint"],
+                ),
+            )
+        elif (
+            existing
+            and existing.get("credentialFingerprint") == current["credentialFingerprint"]
+            and existing.get("connectionId") == current["connectionId"]
+        ):
+            kms_wrapped = existing.get("kmsWrappedServerKey")
+        doc = {
+            "ownerSubject": owner,
+            "vaultId": vault,
+            "provider": provider,
+            "slotId": slot_id,
+            "connectionId": current["connectionId"],
+            "credentialFingerprint": current["credentialFingerprint"],
+            "tokenSealedAgentKeys": token_env,
+            "serverSealedAgentKeys": validated,
+            **({"kmsWrappedServerKey": kms_wrapped} if kms_wrapped is not None else {}),
+        }
+        unit.put(sk_path, doc)
+        return {
+            "contractVersion": CONTRACT_VERSION,
+            "provider": provider,
+            "slotId": slot_id,
+            "hasTokenSealedKeys": token_env is not None,
+            "hasServerSealedKeys": True,
+        }
+
+    return store.transact(write)
+
+
+def remove_server_sealed_keys(
+    store,
+    *,
+    now,
+    user_vaults,
+    uid,
+    vault,
+    provider,
+    user_scope=None,
+):
+    """Remove serverSealedAgentKeys cleanly without disturbing tokenSealedAgentKeys."""
+    owner = owner_key(uid)
+    identifier(vault)
+    slot_id = provider_slot_id(owner, provider)
+    scope = user_scope if user_scope is not None else user_vaults.read(uid, vault)
+
+    def write(unit):
+        ts = now()
+        if scope is None:
+            require_legacy_archive_reader(unit, owner)
+            _current(unit, owner, ts, vault)
+        else:
+            scope.require_current(unit, ts)
+        sk_path = sealed_keys_path(owner, vault, provider)
+        existing = unit.get(sk_path)
+        token_env = None if existing is None else existing.get("tokenSealedAgentKeys")
+        if existing is not None:
+            if token_env is None:
+                unit.delete(sk_path)
+            else:
+                unit.put(
+                    sk_path,
+                    {**existing, "serverSealedAgentKeys": None, "kmsWrappedServerKey": None},
+                )
+        return {
+            "contractVersion": CONTRACT_VERSION,
+            "provider": provider,
+            "slotId": slot_id,
+            "hasTokenSealedKeys": token_env is not None,
+            "hasServerSealedKeys": False,
+        }
+
+    return store.transact(write)
+
+
 class ProviderConnectionService(AgentCredentialService):
     def inventory(self, unit, owner, vault, provider, current, *, batch=False, transition=None):
         index = unit.get(document_path("hub_oauth_owners", owner))
@@ -353,6 +499,125 @@ class ProviderConnectionService(AgentCredentialService):
                 "connectionId": cid,
                 "state": "ready" if ready else "needs_subscription",
             }
+
+        return self.store.transact(read)
+
+    def activation_contexts_batch(self, uid, vault, request_payload):
+        """Return batched slot + activation-context state for 1..4 providers in one transaction."""
+        identifier(vault)
+        checked = validate_activation_context_batch_request(request_payload)
+        providers = checked["providers"]
+        owner = owner_key(uid)
+        user_scope = self.user_vaults.read(uid, vault)
+        transition = (
+            None if user_scope is None else user_scope.writer_fence["transitionFingerprint"]
+        )
+
+        def read(unit):
+            now = self.now()
+            initial_paths = [
+                private_resource_writer_fence_path(owner),
+                document_path("hub_oauth_owners", owner),
+                *(slot_path(owner, provider) for provider in providers),
+            ]
+            if user_scope is None:
+                initial_paths.append(document_path("hub_vaults", owner))
+            unit = _ReadSnapshot(unit, initial_paths)
+            if user_scope is None:
+                if (
+                    owner == self.user_vaults.owner
+                    and unit.get(private_resource_writer_fence_path(owner)) is not None
+                ):
+                    raise ContractError("source_unavailable")
+                require_legacy_archive_reader(unit, owner)
+                _current(unit, owner, now, vault)
+            else:
+                user_scope.require_current(unit, now)
+            native = NativeConnectionOwnerService(self.store, clock=self.clock)
+            index = native._owner(unit, uid)
+            owner_ids = set(index["connectionIds"])
+            slots = {}
+            active_connections = {}
+            for provider in providers:
+                slot_row = stored_slot(unit, owner, vault, provider)
+                slots[provider] = slot_row
+                current = None if slot_row is None else slot_row["slot"].get("currentCredential")
+                if current is not None and current["connectionId"] in owner_ids:
+                    active_connections[provider] = current["connectionId"]
+            if active_connections:
+                conn_paths = [
+                    document_path("hub_oauth_connections", owner, cid)
+                    for cid in active_connections.values()
+                ]
+                id_paths = [identity_path(owner, vault, cid) for cid in active_connections.values()]
+                unit = _ReadSnapshot(unit, [*conn_paths, *id_paths])
+            consent_reader = ResourceConsentService(
+                self.store,
+                clock=self.clock,
+                user_vaults=self.user_vaults,
+            )
+            items = []
+            for provider in providers:
+                slot_row = slots[provider]
+                slot = None if slot_row is None else slot_row["slot"]
+                cid = active_connections.get(provider)
+                conn = (
+                    None
+                    if cid is None
+                    else unit.get(document_path("hub_oauth_connections", owner, cid))
+                )
+                if (
+                    slot is None
+                    or cid is None
+                    or conn is None
+                    or conn.get("ownerSubject") != owner
+                    or conn.get("vaultId") != vault
+                    or conn.get("provider") != provider
+                    or (
+                        transition is not None and conn.get(USER_AUTHORITY_TRANSITION) != transition
+                    )
+                ):
+                    items.append(
+                        {
+                            "provider": provider,
+                            "connectionId": None,
+                            "slot": slot if cid is None else None,
+                            "identityState": None,
+                            "resourceState": None,
+                            "receipts": [],
+                            "publishedResources": [],
+                        }
+                    )
+                    continue
+                if stored_identity(unit, owner, vault, cid) is None:
+                    items.append(
+                        {
+                            "provider": provider,
+                            "connectionId": None,
+                            "slot": slot,
+                            "identityState": None,
+                            "resourceState": None,
+                            "receipts": [],
+                            "publishedResources": [],
+                        }
+                    )
+                    continue
+                payload = consent_reader._activation_context_for_conn(unit, owner, vault, cid, conn)
+                items.append(
+                    {
+                        "provider": provider,
+                        "connectionId": cid,
+                        "slot": slot,
+                        **payload,
+                    }
+                )
+            return validate_activation_context_batch_response(
+                {
+                    "contractVersion": CONTRACT_VERSION,
+                    "profile": PERSISTENT_ACTIVATION_CONTEXT_BATCH_PROFILE,
+                    "items": items,
+                }
+            )
 
         return self.store.transact(read)
 
@@ -1500,124 +1765,39 @@ class ProviderConnectionService(AgentCredentialService):
         return self.store.transact(write)
 
     def set_server_sealed_keys(
-        self, uid, vault, provider, envelope, *, server_wrapping_key: str | None = None
+        self,
+        uid,
+        vault,
+        provider,
+        envelope,
+        *,
+        server_wrapping_key: str | None = None,
+        user_scope=None,
     ):
         """Store or replace on-demand serverSealedAgentKeys on an active provider slot."""
-        from folioview_shared.encrypted.jsonutil import b64url_decode
+        return upsert_server_sealed_keys(
+            self.store,
+            now=self.now,
+            user_vaults=self.user_vaults,
+            uid=uid,
+            vault=vault,
+            provider=provider,
+            envelope=envelope,
+            server_wrapping_key=server_wrapping_key,
+            user_scope=user_scope,
+        )
 
-        owner = owner_key(uid)
-        identifier(vault)
-        slot_id = provider_slot_id(owner, provider)
-        wrapping_bytes = None
-        if server_wrapping_key is not None:
-            wrapping_bytes = b64url_decode(server_wrapping_key, exact_bytes=32)
-        user_scope = self.user_vaults.read(uid, vault)
-
-        def write(unit):
-            from .byok_credentials import ByokCipher
-
-            now = self.now()
-            if user_scope is None:
-                require_legacy_archive_reader(unit, owner)
-                _current(unit, owner, now, vault)
-            else:
-                user_scope.require_current(unit, now)
-            row = stored_slot(unit, owner, vault, provider)
-            current = None if row is None else row["slot"]["currentCredential"]
-            if current is None:
-                raise ContractError("not_found")
-            validated = validate_server_sealed_agent_keys(
-                envelope,
-                owner_subject=owner,
-                vault_id=vault,
-                provider=provider,
-                slot_id=slot_id,
-                credential_fingerprint=current["credentialFingerprint"],
-            )
-            sk_path = sealed_keys_path(owner, vault, provider)
-            existing = unit.get(sk_path)
-            token_env = (
-                existing.get("tokenSealedAgentKeys")
-                if existing
-                and existing.get("credentialFingerprint") == current["credentialFingerprint"]
-                and existing.get("connectionId") == current["connectionId"]
-                else None
-            )
-            kms_wrapped = None
-            if wrapping_bytes is not None:
-                cipher = ByokCipher()
-                kms_wrapped = cipher.seal_secret(
-                    wrapping_bytes,
-                    aad_bytes=cipher.server_wrapping_aad(
-                        owner_subject=owner,
-                        vault_id=vault,
-                        provider=provider,
-                        slot_id=slot_id,
-                        credential_fingerprint=current["credentialFingerprint"],
-                    ),
-                )
-            elif (
-                existing
-                and existing.get("credentialFingerprint") == current["credentialFingerprint"]
-                and existing.get("connectionId") == current["connectionId"]
-            ):
-                kms_wrapped = existing.get("kmsWrappedServerKey")
-            doc = {
-                "ownerSubject": owner,
-                "vaultId": vault,
-                "provider": provider,
-                "slotId": slot_id,
-                "connectionId": current["connectionId"],
-                "credentialFingerprint": current["credentialFingerprint"],
-                "tokenSealedAgentKeys": token_env,
-                "serverSealedAgentKeys": validated,
-                **({"kmsWrappedServerKey": kms_wrapped} if kms_wrapped is not None else {}),
-            }
-            unit.put(sk_path, doc)
-            return {
-                "contractVersion": CONTRACT_VERSION,
-                "provider": provider,
-                "slotId": slot_id,
-                "hasTokenSealedKeys": token_env is not None,
-                "hasServerSealedKeys": True,
-            }
-
-        return self.store.transact(write)
-
-    def delete_server_sealed_keys(self, uid, vault, provider):
+    def delete_server_sealed_keys(self, uid, vault, provider, *, user_scope=None):
         """Remove serverSealedAgentKeys cleanly without disturbing tokenSealedAgentKeys."""
-        owner = owner_key(uid)
-        identifier(vault)
-        slot_id = provider_slot_id(owner, provider)
-        user_scope = self.user_vaults.read(uid, vault)
-
-        def write(unit):
-            now = self.now()
-            if user_scope is None:
-                require_legacy_archive_reader(unit, owner)
-                _current(unit, owner, now, vault)
-            else:
-                user_scope.require_current(unit, now)
-            sk_path = sealed_keys_path(owner, vault, provider)
-            existing = unit.get(sk_path)
-            token_env = None if existing is None else existing.get("tokenSealedAgentKeys")
-            if existing is not None:
-                if token_env is None:
-                    unit.delete(sk_path)
-                else:
-                    unit.put(
-                        sk_path,
-                        {**existing, "serverSealedAgentKeys": None, "kmsWrappedServerKey": None},
-                    )
-            return {
-                "contractVersion": CONTRACT_VERSION,
-                "provider": provider,
-                "slotId": slot_id,
-                "hasTokenSealedKeys": token_env is not None,
-                "hasServerSealedKeys": False,
-            }
-
-        return self.store.transact(write)
+        return remove_server_sealed_keys(
+            self.store,
+            now=self.now,
+            user_vaults=self.user_vaults,
+            uid=uid,
+            vault=vault,
+            provider=provider,
+            user_scope=user_scope,
+        )
 
     def set_route_preference(self, uid, vault, provider, preferred_route):
         """Persist explicit default executionRoute preference (mcp vs api_key vs platform_trial)."""

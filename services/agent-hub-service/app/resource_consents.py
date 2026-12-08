@@ -22,7 +22,7 @@ from .persistent_agents import (
     snapshot,
     stored_identity,
 )
-from .preparations import source_versions
+from .preparations import source_versions_for_write
 from .store import StoreUnavailable, document_path
 from .vaults import identifier
 
@@ -160,107 +160,113 @@ class ResourceConsentService(PersistentAgentService):
 
         return self.store.transact(read)
 
+    def _activation_context_for_conn(self, unit, owner, vault_id, connection, conn):
+        from .fences import _state, fence_path
+        from .persistent_publications import publication_path, source_path, stored_publication
+
+        identity_row = stored_identity(unit, owner, vault_id, connection)
+        if identity_row is None:
+            raise ContractError("not_found")
+        identity = identity_row["identity"]
+        if identity["clientId"] != conn["clientId"]:
+            raise StoreUnavailable
+        identity_state = {
+            "contractVersion": CONTRACT_VERSION,
+            "profile": PERSISTENT_AGENT_PROFILE,
+            "identity": identity,
+            "binding": identity_row["binding"],
+            "revocation": identity_row["revocation"],
+            "connectionRevoked": conn["status"] == "revoked",
+        }
+        consent_row = stored_consent(unit, owner, vault_id, connection)
+        operations = [] if consent_row is None else consent_row["operations"]
+        resource_state = {
+            "contractVersion": CONTRACT_VERSION,
+            "profile": RESOURCE_CONSENT_PROFILE,
+            "consent": None if consent_row is None else consent_row["consent"],
+            "operations": operations,
+            "parentRevoked": conn["status"] == "revoked" or identity["status"] == "revoked",
+        }
+        receipts = []
+        if operations:
+            op_rows = unit.get_many([operation_path(owner, vault_id, op) for op in operations])
+            for op in operations:
+                saved = op_rows.get(operation_path(owner, vault_id, op))
+                if saved is None or saved.get("connectionId") != connection:
+                    raise StoreUnavailable
+                receipt = self._receipt(saved, owner, vault_id, connection, op)
+                receipts.append(
+                    {
+                        **receipt,
+                        "command": saved["command"],
+                        "sourceStates": saved["sourceStates"],
+                    }
+                )
+        published_resources = []
+        active_perms = [
+            perm
+            for perm in (consent_row["consent"]["permissions"] if consent_row else [])
+            if perm["status"] == "active"
+        ]
+        if active_perms:
+            head_paths = [
+                source_path(owner, vault_id, connection, perm["ref"]) for perm in active_perms
+            ]
+            fence_paths = [fence_path(owner, perm["ref"]) for perm in active_perms]
+            head_rows = unit.get_many(list(dict.fromkeys([*head_paths, *fence_paths])))
+            candidates = []
+            for perm, head_path in zip(active_perms, head_paths, strict=True):
+                head = head_rows.get(head_path)
+                if head is None or _state(unit, owner, perm["ref"])["state"] == "deleted":
+                    continue
+                pub_id = head.get("publicationId")
+                fp = head.get("fingerprint")
+                if type(pub_id) is not str or type(fp) is not str:
+                    raise StoreUnavailable
+                candidates.append((perm, pub_id, fp))
+            if candidates:
+                pub_paths = list(
+                    dict.fromkeys(
+                        publication_path(owner, vault_id, pub_id) for _, pub_id, _ in candidates
+                    )
+                )
+                unit.get_many(pub_paths)
+                for perm, pub_id, fp in candidates:
+                    saved_pub = stored_publication(unit, owner, vault_id, pub_id)
+                    if saved_pub is None or saved_pub["fingerprint"] != fp:
+                        raise StoreUnavailable
+                    ctx = saved_pub["context"]
+                    if (
+                        ctx.get("connectionId") == connection
+                        and ctx.get("bindingFingerprint") == identity["bindingFingerprint"]
+                        and ctx.get("permissionId") == perm["permissionId"]
+                        and ctx.get("permissionEpoch") == perm["permissionEpoch"]
+                        and ctx.get("sourceEpoch") == perm["sourceEpoch"]
+                        and ctx.get("ref") == perm["ref"]
+                    ):
+                        published_resources.append(saved_pub["receipt"])
+        return {
+            "identityState": identity_state,
+            "resourceState": resource_state,
+            "receipts": receipts,
+            "publishedResources": published_resources,
+        }
+
     def activation_context(self, uid, vault_id, connection):
         identifier(vault_id)
         identifier(connection)
         user_scope = self.user_vaults.read(uid, vault_id)
 
         def read(unit):
-            from .fences import _state, fence_path
-            from .persistent_publications import publication_path, source_path, stored_publication
-
             owner, _, _, conn = self._context(
                 unit, uid, vault_id, connection, user_scope=user_scope
             )
-            identity_row = stored_identity(unit, owner, vault_id, connection)
-            if identity_row is None:
-                raise ContractError("not_found")
-            identity = identity_row["identity"]
-            if identity["clientId"] != conn["clientId"]:
-                raise StoreUnavailable
-            identity_state = {
-                "contractVersion": CONTRACT_VERSION,
-                "profile": PERSISTENT_AGENT_PROFILE,
-                "identity": identity,
-                "binding": identity_row["binding"],
-                "revocation": identity_row["revocation"],
-                "connectionRevoked": conn["status"] == "revoked",
-            }
-            consent_row = stored_consent(unit, owner, vault_id, connection)
-            operations = [] if consent_row is None else consent_row["operations"]
-            resource_state = {
-                "contractVersion": CONTRACT_VERSION,
-                "profile": RESOURCE_CONSENT_PROFILE,
-                "consent": None if consent_row is None else consent_row["consent"],
-                "operations": operations,
-                "parentRevoked": conn["status"] == "revoked" or identity["status"] == "revoked",
-            }
-            receipts = []
-            if operations:
-                op_rows = unit.get_many([operation_path(owner, vault_id, op) for op in operations])
-                for op in operations:
-                    saved = op_rows.get(operation_path(owner, vault_id, op))
-                    if saved is None or saved.get("connectionId") != connection:
-                        raise StoreUnavailable
-                    receipt = self._receipt(saved, owner, vault_id, connection, op)
-                    receipts.append(
-                        {
-                            **receipt,
-                            "command": saved["command"],
-                            "sourceStates": saved["sourceStates"],
-                        }
-                    )
-            published_resources = []
-            active_perms = [
-                perm
-                for perm in (consent_row["consent"]["permissions"] if consent_row else [])
-                if perm["status"] == "active"
-            ]
-            if active_perms:
-                head_paths = [
-                    source_path(owner, vault_id, connection, perm["ref"]) for perm in active_perms
-                ]
-                fence_paths = [fence_path(owner, perm["ref"]) for perm in active_perms]
-                head_rows = unit.get_many(list(dict.fromkeys([*head_paths, *fence_paths])))
-                candidates = []
-                for perm, head_path in zip(active_perms, head_paths, strict=True):
-                    head = head_rows.get(head_path)
-                    if head is None or _state(unit, owner, perm["ref"])["state"] == "deleted":
-                        continue
-                    pub_id = head.get("publicationId")
-                    fp = head.get("fingerprint")
-                    if type(pub_id) is not str or type(fp) is not str:
-                        raise StoreUnavailable
-                    candidates.append((perm, pub_id, fp))
-                if candidates:
-                    pub_paths = list(
-                        dict.fromkeys(
-                            publication_path(owner, vault_id, pub_id) for _, pub_id, _ in candidates
-                        )
-                    )
-                    unit.get_many(pub_paths)
-                    for perm, pub_id, fp in candidates:
-                        saved_pub = stored_publication(unit, owner, vault_id, pub_id)
-                        if saved_pub is None or saved_pub["fingerprint"] != fp:
-                            raise StoreUnavailable
-                        ctx = saved_pub["context"]
-                        if (
-                            ctx.get("connectionId") == connection
-                            and ctx.get("bindingFingerprint") == identity["bindingFingerprint"]
-                            and ctx.get("permissionId") == perm["permissionId"]
-                            and ctx.get("permissionEpoch") == perm["permissionEpoch"]
-                            and ctx.get("sourceEpoch") == perm["sourceEpoch"]
-                            and ctx.get("ref") == perm["ref"]
-                        ):
-                            published_resources.append(saved_pub["receipt"])
+            payload = self._activation_context_for_conn(unit, owner, vault_id, connection, conn)
             return snapshot(
                 {
                     "contractVersion": CONTRACT_VERSION,
                     "profile": ACTIVATION_CONTEXT_PROFILE,
-                    "identityState": identity_state,
-                    "resourceState": resource_state,
-                    "receipts": receipts,
-                    "publishedResources": published_resources,
+                    **payload,
                 }
             )
 
@@ -341,7 +347,18 @@ class ResourceConsentService(PersistentAgentService):
 
         return self.store.transact(read)
 
-    def command(self, uid, vault_id, connection, signed, operation, *, revoke=False):
+    def command(
+        self,
+        uid,
+        vault_id,
+        connection,
+        signed,
+        operation,
+        *,
+        revoke=False,
+        user_scope=None,
+        prefetched_sources=None,
+    ):
         for value in (vault_id, connection):
             identifier(value)
         validate_schema("OperationIdentifier", operation)
@@ -370,49 +387,85 @@ class ResourceConsentService(PersistentAgentService):
                 raise ContractError("idempotency_conflict")
             return self._receipt(saved, owner, vault_id, connection, operation)
 
-        if owner == self.user_vaults.owner:
+        if user_scope is not None and prefetched_sources is not None:
+            current_scope = user_scope
+            before = None
+            sources = []
+            if not revoke:
+                for selected in payload["resources"]:
+                    source = prefetched_sources.get(canonical_json(selected["ref"]))
+                    if source is None:
+                        raise ContractError("source_unavailable")
+                    sources.append(
+                        {
+                            "ownerSubject": payload["ownerSubject"],
+                            "vaultId": vault_id,
+                            "ref": source["ref"],
+                            "sourceEpoch": source["sourceEpoch"],
+                            "currentRevision": source["revision"],
+                            "state": "active",
+                        }
+                    )
+        else:
+            if owner == self.user_vaults.owner and user_scope is None:
 
-            def receipt(unit):
-                self._receipt_owner(unit, uid, vault_id, connection)
-                return saved_result(unit)
+                def receipt(unit):
+                    self._receipt_owner(unit, uid, vault_id, connection)
+                    return saved_result(unit)
 
-            prior = self.store.transact(receipt)
-            if prior is not None:
-                return prior
-        initial_scope = self.user_vaults.read(uid, vault_id)
-
-        def existing(unit):
-            owner, vault, registry, conn = self._context(
-                unit, uid, vault_id, connection, user_scope=initial_scope
+                prior = self.store.transact(receipt)
+                if prior is not None:
+                    return prior
+            initial_scope = (
+                user_scope if user_scope is not None else self.user_vaults.read(uid, vault_id)
             )
-            result = saved_result(unit)
-            if result is not None:
-                return result, None
-            self._identity(unit, owner, vault_id, connection, conn, active=not revoke)
-            return None, (vault["version"], registry.checkpoint_digest, conn["clientId"])
 
-        result, before = self.store.transact(existing)
-        if result is not None:
-            return result
-        sources = []
-        if not revoke:
-            observed = source_versions(self.catalogue, uid)
-            for selected in payload["resources"]:
-                source = observed.get(canonical_json(selected["ref"]))
-                if source is None:
-                    raise ContractError("source_unavailable")
-                sources.append(
-                    {
-                        "ownerSubject": payload["ownerSubject"],
-                        "vaultId": vault_id,
-                        "ref": source["ref"],
-                        "sourceEpoch": source["sourceEpoch"],
-                        "currentRevision": source["revision"],
-                        "state": "active",
-                    }
+            def existing(unit):
+                owner, vault, registry, conn = self._context(
+                    unit, uid, vault_id, connection, user_scope=initial_scope
                 )
+                result = saved_result(unit)
+                if result is not None:
+                    return result, None
+                self._identity(unit, owner, vault_id, connection, conn, active=not revoke)
+                return None, (vault["version"], registry.checkpoint_digest, conn["clientId"])
 
-        current_scope = self.user_vaults.read(uid, vault_id) if initial_scope is not None else None
+            result, before = self.store.transact(existing)
+            if result is not None:
+                return result
+            sources = []
+            if not revoke:
+                required_kinds = frozenset(
+                    selected["ref"]["kind"] for selected in payload["resources"]
+                )
+                observed, verified_scope, used_task_write = source_versions_for_write(
+                    self.catalogue,
+                    uid,
+                    verified_scope=initial_scope,
+                    required_kinds=required_kinds,
+                )
+                for selected in payload["resources"]:
+                    source = observed.get(canonical_json(selected["ref"]))
+                    if source is None:
+                        raise ContractError("source_unavailable")
+                    sources.append(
+                        {
+                            "ownerSubject": payload["ownerSubject"],
+                            "vaultId": vault_id,
+                            "ref": source["ref"],
+                            "sourceEpoch": source["sourceEpoch"],
+                            "currentRevision": source["revision"],
+                            "state": "active",
+                        }
+                    )
+                if initial_scope is None:
+                    current_scope = None
+                elif used_task_write:
+                    current_scope = verified_scope
+                else:
+                    current_scope = self.user_vaults.read(uid, vault_id)
+            else:
+                current_scope = initial_scope
 
         def write(unit):
             owner, vault, registry, conn = self._context(
@@ -421,7 +474,10 @@ class ResourceConsentService(PersistentAgentService):
             result = saved_result(unit)
             if result is not None:
                 return result
-            if (vault["version"], registry.checkpoint_digest, conn["clientId"]) != before:
+            if (
+                before is not None
+                and (vault["version"], registry.checkpoint_digest, conn["clientId"]) != before
+            ):
                 raise ContractError("version_conflict")
             identity = self._identity(unit, owner, vault_id, connection, conn, active=not revoke)
             current = stored_consent(unit, owner, vault_id, connection)

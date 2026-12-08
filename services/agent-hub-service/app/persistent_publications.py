@@ -22,7 +22,7 @@ from folioview_shared.identity import owner_key
 
 from .fences import _state
 from .persistent_agents import snapshot
-from .preparations import KINDS, source_versions
+from .preparations import KINDS, source_versions_for_write
 from .resource_consents import ResourceConsentService, stored_consent
 from .store import StoreUnavailable, document_path
 from .tasks import _head, _index
@@ -255,7 +255,18 @@ class PersistentPublicationService(ResourceConsentService):
 
         return self.store.transact(read)
 
-    def publish(self, uid, vault, connection, carrier, operation, *, resolve_resource=False):
+    def publish(
+        self,
+        uid,
+        vault,
+        connection,
+        carrier,
+        operation,
+        *,
+        resolve_resource=False,
+        user_scope=None,
+        prefetched_sources=None,
+    ):
         for value in (vault, connection):
             identifier(value)
         validate_schema("OperationIdentifier", operation)
@@ -288,29 +299,90 @@ class PersistentPublicationService(ResourceConsentService):
             self._check_retry_carrier(saved["carrierJson"], carrier)
             return saved["receipt"]
 
-        if owner == self.user_vaults.owner:
+        if prefetched_sources is not None and user_scope is not None:
+            sources = prefetched_sources
+            current_scope = user_scope
+            fence = None
+        else:
+            required_kinds = None
+            fence = None
+            initial_scope = user_scope
+            if owner == self.user_vaults.owner and initial_scope is None:
 
-            def receipt(unit):
-                self._receipt_owner(unit, uid, vault, connection)
-                return saved_result(unit)
+                def receipt_and_scope_hints(unit):
+                    self._receipt_owner(unit, uid, vault, connection)
+                    prior = saved_result(unit)
+                    if prior is not None:
+                        return prior, None, None
+                    hints = None
+                    if context["objectType"] == "task":
+                        meta = self.task(unit, owner, vault, context["taskId"])
+                        hints = frozenset(b["ref"]["kind"] for b in meta["resourceBindings"])
+                    else:
+                        hints = frozenset({context["ref"]["kind"]})
+                    conn_row = unit.get(document_path("hub_oauth_connections", owner, connection))
+                    client_id = None if conn_row is None else conn_row.get("clientId")
+                    return None, hints, client_id
 
-            prior = self.store.transact(receipt)
-            if prior is not None:
-                return prior
-        initial_scope = self.user_vaults.read(uid, vault)
+                prior, required_kinds, preflight_client_id = self.store.transact(
+                    receipt_and_scope_hints
+                )
+                if prior is not None:
+                    return prior
+                initial_scope = self.user_vaults.read(uid, vault)
+                if initial_scope is not None and preflight_client_id is not None:
+                    fence = (
+                        initial_scope.authority["vaultVersion"],
+                        initial_scope.cursor.registry.checkpoint_digest,
+                        preflight_client_id,
+                    )
+            else:
+                if initial_scope is None:
+                    initial_scope = self.user_vaults.read(uid, vault)
 
-        def duplicate(unit):
-            _, row, registry, conn = self._context(
-                unit, uid, vault, connection, user_scope=initial_scope
-            )
-            result = saved_result(unit)
-            return result, (row["version"], registry.checkpoint_digest, conn["clientId"])
+                def duplicate(unit):
+                    _, row, registry, conn = self._context(
+                        unit, uid, vault, connection, user_scope=initial_scope
+                    )
+                    result = saved_result(unit)
+                    kinds = None
+                    if result is None:
+                        if context["objectType"] == "task":
+                            meta = self.task(unit, owner, vault, context["taskId"])
+                            kinds = frozenset(b["ref"]["kind"] for b in meta["resourceBindings"])
+                        else:
+                            kinds = frozenset({context["ref"]["kind"]})
+                    return (
+                        result,
+                        (row["version"], registry.checkpoint_digest, conn["clientId"]),
+                        kinds,
+                    )
 
-        prior, fence = self.store.transact(duplicate)
-        if prior is not None:
-            return prior
-        sources = source_versions(self.catalogue, uid)
-        current_scope = self.user_vaults.read(uid, vault) if initial_scope is not None else None
+                prior, fence, required_kinds = self.store.transact(duplicate)
+                if prior is not None:
+                    return prior
+            if prefetched_sources is not None:
+                sources = prefetched_sources
+                current_scope = initial_scope
+            elif required_kinds is not None and not required_kinds:
+                sources = {}
+                current_scope = initial_scope
+            else:
+                sources, verified_scope, used_task_write = source_versions_for_write(
+                    self.catalogue,
+                    uid,
+                    verified_scope=initial_scope,
+                    required_kinds=required_kinds,
+                    skip_after_scope_read=(
+                        required_kinds is not None and "holdings" not in required_kinds
+                    ),
+                )
+                if initial_scope is None:
+                    current_scope = None
+                elif used_task_write:
+                    current_scope = verified_scope
+                else:
+                    current_scope = self.user_vaults.read(uid, vault)
 
         def write(unit):
             owner, row, registry, conn = self._context(
@@ -322,7 +394,10 @@ class PersistentPublicationService(ResourceConsentService):
             if conn["status"] != "active":
                 raise ContractError("key_authorization_required")
             identity = self._identity(unit, owner, vault, connection, conn, active=True)
-            if (row["version"], registry.checkpoint_digest, conn["clientId"]) != fence:
+            if (
+                fence is not None
+                and (row["version"], registry.checkpoint_digest, conn["clientId"]) != fence
+            ):
                 raise ContractError("version_conflict")
             kind = context["objectType"]
             if kind == "task":

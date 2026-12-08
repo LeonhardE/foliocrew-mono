@@ -89,6 +89,7 @@ COLLECTIONS = frozenset(
         "hub_center_triggers",
         "hub_center_plans",
         "hub_center_plan_operations",
+        "hub_center_readiness",
         "hub_center_result_indexes",
         "hub_center_result_pages",
         "hub_agent_orchestrated_tasks",

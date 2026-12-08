@@ -102,6 +102,7 @@ def recover_paths(rows, claims, initial):
             for a in row.get("assignmentIds", ()):
                 add("hub_center_assignments", v, t, a)
                 add("hub_center_plans", v, t, a)
+                add("hub_center_readiness", v, t, a)
         elif coll == "hub_persistent_runs":
             # The manifest is public protocol metadata, separate from encrypted content.
             manifest = snap.reference.get(field_paths=["manifestJson"]).to_dict() or {}
