@@ -19,6 +19,7 @@ import {
   factsContent,
   holdingsChanges,
   importHoldings,
+  restoreHoldings,
   type CashEdit,
   type HoldingsFacts,
   type HoldingsPreview,
@@ -2439,6 +2440,19 @@ export function useHoldingsWorkspace(
       stageManualEdit(
         ({ current, base, snapshotId, at }) =>
           editCash({ content: current, base, snapshotId, at, edit, newAccount }),
+        expectedSnapshotId,
+        expectedScope,
+      ),
+    [stageManualEdit],
+  );
+
+  const stageRestoreEdit = useCallback(
+    (target: SavedHoldings, expectedSnapshotId: string, expectedScope: string) =>
+      stageManualEdit(
+        ({ current, base, snapshotId, at }) => {
+          if (!current || !base) throw new WorkspaceError("version_conflict");
+          return restoreHoldings({ current, base, target, snapshotId, at });
+        },
         expectedSnapshotId,
         expectedScope,
       ),
@@ -6214,6 +6228,7 @@ export function useHoldingsWorkspace(
     editScope: editingScope(visible, vaultGeneration.current),
     stagePositionEdit,
     stageCashEdit,
+    stageRestoreEdit,
     setImportPlan,
     selectAccounts,
     save,

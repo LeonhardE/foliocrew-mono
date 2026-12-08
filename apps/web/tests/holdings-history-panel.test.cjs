@@ -461,3 +461,162 @@ test("ResourcesPanel renders Edit history entry button beside position and cash 
 
   ui.close();
 });
+
+test("HoldingsHistoryPanel offers Restore this version only on older ready entries and handles no-changes/preview guards", () => {
+  const source1 = {
+    sourceEpoch: 1,
+    resourceRef: {
+      kind: "holdings",
+      sourceService: "portfolio",
+      resourceId: "src_1",
+      incarnation: "inc_1",
+    },
+  };
+  const snap1 = buildSnapshot({
+    snapshotId: "snap_1",
+    revision: 1,
+    editKind: "import",
+    quantity: "5",
+    unitCost: "10.00",
+    cashBalance: "500.00",
+  });
+  const snap2 = buildSnapshot({
+    snapshotId: "snap_2",
+    revision: 2,
+    previousSnapshot: { snapshotId: "snap_1", sourceRevision: 1 },
+    editKind: "edit",
+    quantity: "10",
+    unitCost: "12.00",
+    cashBalance: "1000.00",
+  });
+
+  const restoreCalls = [];
+  let restoreResult = true;
+  let backCalls = 0;
+
+  const workspace = {
+    configured: true,
+    authenticated: true,
+    authStatus: "authenticated",
+    phase: "unlocked",
+    needsDeviceApproval: false,
+    canWriteState: true,
+    busy: "",
+    error: "",
+    hasPending: false,
+    preview: null,
+    sourceMutation: null,
+    sourceCreationId: null,
+    sourceMetadata: { snapshotId: "snap_2", revision: 2, state: "active" },
+    content: snap2,
+    editScope: "scope_1",
+    vault: { vaultId: "vault_A" },
+    sources: [source1],
+    selectedSourceId: "src_1",
+    unlock: () => {},
+    signIn: () => {},
+    selectHoldingsSource: () => {},
+    stageRestoreEdit: (target, expectedSnapshotId, expectedScope) => {
+      restoreCalls.push({ target, expectedSnapshotId, expectedScope });
+      return restoreResult;
+    },
+  };
+
+  const entries = [
+    {
+      meta: {
+        snapshotId: "snap_2",
+        revision: 2,
+        sourceEpoch: 1,
+        stableOperationId: "op_2",
+        envelopeFingerprint: "a".repeat(64),
+        snapshotPath: "/api/v2/holdings/sources/src_1/snapshots/snap_2",
+        storedAt: "2026-12-02T14:00:00Z",
+      },
+      status: "ready",
+      errorCode: null,
+      snapshot: snap2,
+      facts: snap2,
+      actionKind: "mixed_edit",
+      changes: [],
+      baselineMissing: false,
+      chainStatus: "verified",
+    },
+    {
+      meta: {
+        snapshotId: "snap_1",
+        revision: 1,
+        sourceEpoch: 1,
+        stableOperationId: "op_1",
+        envelopeFingerprint: "b".repeat(64),
+        snapshotPath: "/api/v2/holdings/sources/src_1/snapshots/snap_1",
+        storedAt: "2026-12-01T14:00:00Z",
+      },
+      status: "ready",
+      errorCode: null,
+      snapshot: snap1,
+      facts: snap1,
+      actionKind: "initial_import",
+      changes: [],
+      baselineMissing: false,
+      chainStatus: "initial",
+    },
+  ];
+
+  const h = mountHistoryPanel({
+    workspace,
+    historyState: {
+      source: source1,
+      currentRevision: 2,
+      entries,
+      loading: false,
+      loadingMore: false,
+      decrypting: false,
+      hasMore: false,
+      error: "",
+      loadMore: () => Promise.resolve(),
+      reload: () => Promise.resolve(),
+    },
+    onBack: () => backCalls++,
+  });
+
+  // Only rev 1 renders "Restore this version" (current rev 2 does not).
+  let tree = h.draw();
+  let restoreButtons = all(
+    tree,
+    (n) => n.type === "button" && textOf(n) === english.resources.history.restoreButton,
+  );
+  assert.equal(restoreButtons.length, 1);
+  assert.equal(restoreButtons[0].props.disabled, false);
+
+  // Clicking Restore stages restore preview and navigates back when stageRestoreEdit returns true.
+  restoreButtons[0].props.onClick();
+  assert.equal(restoreCalls.length, 1);
+  assert.equal(restoreCalls[0].target.data.snapshotId, "snap_1");
+  assert.equal(restoreCalls[0].expectedSnapshotId, "snap_2");
+  assert.equal(restoreCalls[0].expectedScope, "scope_1");
+  assert.equal(backCalls, 1);
+
+  // When target equals current content and stageRestoreEdit returns false, show no-changes notice without navigating back.
+  restoreResult = false;
+  entries[1].snapshot = snap2;
+  restoreButtons[0].props.onClick();
+  tree = h.draw();
+  assert.equal(backCalls, 1);
+  assert.match(textOf(tree), /This version matches your current holdings; nothing to restore\./);
+
+  // Active preview in Holdings disables the restore button and renders a helpful notice.
+  workspace.preview = { intent: "edit" };
+  tree = h.draw();
+  restoreButtons = all(
+    tree,
+    (n) => n.type === "button" && textOf(n) === english.resources.history.restoreButton,
+  );
+  assert.equal(restoreButtons[0].props.disabled, true);
+  assert.match(
+    textOf(tree),
+    /Save or discard your current unsaved changes in Holdings before restoring an older version\./,
+  );
+
+  h.close();
+});

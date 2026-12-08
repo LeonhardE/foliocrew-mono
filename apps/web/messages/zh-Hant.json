@@ -667,6 +667,10 @@
       "empty": "此持倉來源尚無已儲存的版本記錄。",
       "emptyFiltered": "目前篩選條件下沒有符合的記錄。",
       "endOfHistory": "已顯示至最早的版本記錄。",
+      "restoreButton": "恢復到此版本",
+      "restoreNoChanges": "此版本與目前持倉一致，無需恢復。",
+      "restoreFailed": "無法產生恢復預覽，請重新整理持倉後重試。",
+      "restoreBlockedByPreview": "請先在持倉頁面儲存或放棄目前未提交的修改，再恢復歷史版本。",
       "errors": {
         "unlock_required": "請先解鎖資料庫後再檢視編輯記錄。",
         "not_found": "找不到此持倉來源。",

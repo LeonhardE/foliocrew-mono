@@ -667,6 +667,10 @@
       "empty": "No saved revisions yet for this holdings source.",
       "emptyFiltered": "No loaded revisions match the selected filter.",
       "endOfHistory": "Reached the earliest revision.",
+      "restoreButton": "Restore this version",
+      "restoreNoChanges": "This version matches your current holdings; nothing to restore.",
+      "restoreFailed": "Could not prepare restore preview. Reload holdings and try again.",
+      "restoreBlockedByPreview": "Save or discard your current unsaved changes in Holdings before restoring an older version.",
       "errors": {
         "unlock_required": "Unlock your library to view edit history.",
         "not_found": "This holdings source could not be found.",
