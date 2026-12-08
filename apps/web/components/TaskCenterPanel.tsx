@@ -598,7 +598,12 @@ export function TaskCenterView({
           const view = available.find((v) => v.connection.provider === provider);
           if (!view || !persistent) throw Error("connection_unavailable");
         }
-        if (persistent && !isOrchestratedOnly) {
+        if (
+          persistent &&
+          typeof persistent.activateTaskBatch === "function" &&
+          typeof (center as any).hydrateBatchDetail === "function" &&
+          !isOrchestratedOnly
+        ) {
           const needsRulesWrite =
             !d ||
             d.taskVersion !== selected.taskVersion ||
@@ -2848,9 +2853,13 @@ export function TaskCenterView({
                                   total: scheduleSummary.total,
                                 })
                               : scheduleSummary.mode === "all_ready"
-                                ? t("readiness.scheduleSummary.allReady", {
-                                    total: scheduleSummary.total,
-                                  })
+                                ? hasReportedPlan &&
+                                  scheduleSummary.autoWakeCount === 0 &&
+                                  readinessItems.every((item) => item.source === "agent_reported")
+                                  ? t("agentReportedPlan")
+                                  : t("readiness.scheduleSummary.allReady", {
+                                      total: scheduleSummary.total,
+                                    })
                                 : t("readiness.scheduleSummary.partial", {
                                     autoWake: scheduleSummary.autoWakeCount,
                                     pending: scheduleSummary.needSetupCount,

@@ -388,27 +388,16 @@ export function useTaskCenter(
       const read = async (): Promise<TaskDetailRead | { state: J; readiness?: J }> => {
         if (!combined) return original();
         try {
-          let includeReadiness = true;
-          let wire: J;
-          try {
-            wire = await api(base(task) + "/detail/query", {
-              method: "POST",
-              json: TASK_CONTROLS_WITH_READINESS_REQUEST,
-            });
-          } catch (firstErr) {
-            if (error(firstErr) !== "controls_unsupported") throw firstErr;
-            includeReadiness = false;
-            wire = await api(base(task) + "/detail/query", {
-              method: "POST",
-              json: TASK_CONTROLS_REQUEST,
-            });
-          }
+          const wire = await api(base(task) + "/detail/query", {
+            method: "POST",
+            json: TASK_CONTROLS_WITH_READINESS_REQUEST,
+          });
           const view = parseTaskControls(
             wire,
             meta.vaultId,
             task,
             start.workspace.vault?.archive?.ownerSubject,
-            { includeReadiness },
+            { includeReadiness: true },
           );
           if (sameGeneration() && runVisit.current === openingVisit)
             queuedHistory.current = {
@@ -458,22 +447,6 @@ export function useTaskCenter(
             ...(nextReadiness ? { readiness: { ...s.readiness, [task]: nextReadiness } } : {}),
             ...(visible ? { detailLoading: null, detailFailure: null } : {}),
           }));
-          if (!nextReadiness && checked.rules !== null) {
-            void api(base(task) + "/readiness")
-              .then((readinessBody) => {
-                if (
-                  !sameGeneration() ||
-                  !isExecutorReadinessState(readinessBody, task, meta.vaultId)
-                )
-                  return;
-                setState((s) =>
-                  s.scope === start.scope
-                    ? { ...s, readiness: { ...s.readiness, [task]: readinessBody } }
-                    : s,
-                );
-              })
-              .catch(() => {});
-          }
           return data;
         } catch (e) {
           if (sameGeneration() && live.current.selectedKey === key && error(e) !== "cancelled") {

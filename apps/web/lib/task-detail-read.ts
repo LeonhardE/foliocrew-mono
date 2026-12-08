@@ -245,7 +245,10 @@ export function parseTaskControls(
   options?: { includeReadiness?: boolean },
 ) {
   const fields = ["contractVersion", "profile", "state", "manual"];
-  if (options?.includeReadiness) fields.push("readiness");
+  const hasReadiness = Boolean(
+    options?.includeReadiness && object(value) && Object.hasOwn(value, "readiness"),
+  );
+  if (hasReadiness) fields.push("readiness");
   if (
     !exact(value, fields) ||
     value.contractVersion !== TASK_CONTRACT ||
@@ -261,13 +264,13 @@ export function parseTaskControls(
     !value.manual.items.every((row: unknown) => manualSummary(row, vault, task, owner)) ||
     new Set(value.manual.items.map((row: JsonObject) => row.snapshot.requestId)).size !==
       value.manual.items.length ||
-    (options?.includeReadiness && !isExecutorReadinessState(value.readiness, task, vault))
+    (hasReadiness && !isExecutorReadinessState(value.readiness, task, vault))
   )
     throw Error("invalid_response");
   return {
     state: value.state,
     manual: value.manual,
-    ...(options?.includeReadiness ? { readiness: value.readiness as JsonObject } : {}),
+    ...(hasReadiness ? { readiness: value.readiness as JsonObject } : {}),
   };
 }
 function section<T>(value: unknown, parse: (data: unknown) => T): Section<T> {
@@ -285,7 +288,10 @@ export function parseTaskDetail(
 ): TaskDetailRead {
   const fields = ["contractVersion", "profile", "state", "packet", "legacy", "attribution"];
   if (options.includeVault) fields.push("taskMetadata", "vaultResponse");
-  if (options.includeReadiness) fields.push("readiness");
+  const hasReadiness = Boolean(
+    options.includeReadiness && object(value) && Object.hasOwn(value, "readiness"),
+  );
+  if (hasReadiness) fields.push("readiness");
   if (
     !exact(value, fields) ||
     value.contractVersion !== TASK_CONTRACT ||
@@ -298,7 +304,7 @@ export function parseTaskDetail(
     (options.includePacket && value.packet === null) ||
     (!options.includeAttribution && value.attribution !== null) ||
     (value.state.rules !== null && value.legacy !== null) ||
-    (options.includeReadiness && !isExecutorReadinessState(value.readiness, task, vault))
+    (hasReadiness && !isExecutorReadinessState(value.readiness, task, vault))
   )
     throw Error("invalid_response");
   const packet = section(value.packet, (raw) => {
@@ -352,7 +358,7 @@ export function parseTaskDetail(
     packet,
     legacy,
     attribution,
-    ...(options.includeReadiness ? { readiness: value.readiness as JsonObject } : {}),
+    ...(hasReadiness ? { readiness: value.readiness as JsonObject } : {}),
   };
   if (!options.includeVault) return detail;
   const metadata = taskMetadata(value.taskMetadata);

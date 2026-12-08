@@ -1,7 +1,6 @@
 /** Closed Owner transport for the already released, optional Hub task center. */
 import "server-only";
 import { displayNameResponse } from "../display-name-contract";
-import { EXECUTOR_READINESS_PROFILE, isExecutorReadinessState } from "../task-detail-read";
 import { CONTRACT, fields, record, integer, signedObject } from "./owner-transport";
 const ID = "[A-Za-z0-9][A-Za-z0-9_-]{0,127}",
   OP = "[A-Za-z0-9_-]{22,128}";
@@ -111,7 +110,103 @@ const byokStatusResponse = (v: unknown, expectedProvider?: string) =>
   (v.paidTierConfirmed === null || typeof v.paidTierConfirmed === "boolean") &&
   nullableInt(v.modelsUpdatedAt, 0) &&
   nullableInt(v.updatedAt, 0);
-const id = (v: unknown) => typeof v === "string" && new RegExp(`^${ID}$`).test(v);
+const EXECUTOR_READINESS_PROFILE = "folioview.executor-readiness.v1";
+const READINESS_CONFIRMATION_KINDS = ["external_schedule", "conversational_pickup"] as const;
+const READINESS_STALE_REASONS = [
+  "task_version",
+  "execution_epoch",
+  "rule_version",
+  "assignment_version",
+  "route",
+  "connection",
+  "assignment_inactive",
+] as const;
+const isExecutorReadinessState = (
+  v: unknown,
+  expectedTaskId?: string,
+  expectedVaultId?: string,
+): boolean => {
+  if (
+    !record(v) ||
+    !fields(v, ["contractVersion", "profile", "taskId", "items"]) ||
+    v.contractVersion !== CONTRACT ||
+    v.profile !== EXECUTOR_READINESS_PROFILE ||
+    !id(v.taskId) ||
+    (expectedTaskId !== undefined && v.taskId !== expectedTaskId) ||
+    !Array.isArray(v.items) ||
+    v.items.length > 32
+  )
+    return false;
+  const seenAssignments = new Set<string>();
+  for (const entry of v.items) {
+    if (
+      !record(entry) ||
+      !fields(entry, ["ack", "stale", "staleReasons"]) ||
+      typeof entry.stale !== "boolean" ||
+      !Array.isArray(entry.staleReasons) ||
+      entry.staleReasons.length > 7
+    )
+      return false;
+    const seenReasons = new Set<string>();
+    for (const r of entry.staleReasons) {
+      if (
+        typeof r !== "string" ||
+        !READINESS_STALE_REASONS.includes(r as (typeof READINESS_STALE_REASONS)[number]) ||
+        seenReasons.has(r)
+      )
+        return false;
+      seenReasons.add(r);
+    }
+    const ack = entry.ack;
+    if (
+      !record(ack) ||
+      !fields(ack, [
+        "contractVersion",
+        "profile",
+        "vaultId",
+        "taskId",
+        "assignmentId",
+        "provider",
+        "confirmedTaskVersion",
+        "confirmedExecutionEpoch",
+        "confirmedRuleVersion",
+        "confirmedAssignmentVersion",
+        "confirmedRoute",
+        "confirmedConnectionId",
+        "confirmationKind",
+        "confirmedAt",
+        "authority",
+      ]) ||
+      ack.contractVersion !== CONTRACT ||
+      ack.profile !== EXECUTOR_READINESS_PROFILE ||
+      ack.authority !== "owner_checklist_ack" ||
+      !id(ack.vaultId) ||
+      (expectedVaultId !== undefined && ack.vaultId !== expectedVaultId) ||
+      ack.taskId !== v.taskId ||
+      !id(ack.assignmentId) ||
+      seenAssignments.has(ack.assignmentId) ||
+      typeof ack.provider !== "string" ||
+      !PROVIDERS.includes(ack.provider as (typeof PROVIDERS)[number]) ||
+      typeof ack.confirmedRoute !== "string" ||
+      !EXECUTION_ROUTES.includes(ack.confirmedRoute as (typeof EXECUTION_ROUTES)[number]) ||
+      (ack.confirmedRoute === "platform_trial" && ack.provider !== "gemini") ||
+      !id(ack.confirmedConnectionId) ||
+      typeof ack.confirmationKind !== "string" ||
+      !READINESS_CONFIRMATION_KINDS.includes(
+        ack.confirmationKind as (typeof READINESS_CONFIRMATION_KINDS)[number],
+      ) ||
+      !integer(ack.confirmedTaskVersion, 1) ||
+      !integer(ack.confirmedExecutionEpoch, 1) ||
+      !integer(ack.confirmedRuleVersion, 1) ||
+      !integer(ack.confirmedAssignmentVersion, 1) ||
+      !integer(ack.confirmedAt, 0)
+    )
+      return false;
+    seenAssignments.add(ack.assignmentId);
+  }
+  return true;
+};
+const id = (v: unknown): v is string => typeof v === "string" && new RegExp(`^${ID}$`).test(v);
 const credentialRef = (v: unknown) =>
   record(v) &&
   fields(v, ["connectionId", "clientId", "credentialGeneration", "credentialFingerprint"]) &&
