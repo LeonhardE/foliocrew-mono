@@ -7060,6 +7060,602 @@
         "importedAt"
       ],
       "additionalProperties": false
+    },
+    "BatchProviderName": {
+      "type": "string",
+      "enum": ["muse", "chatgpt", "claude", "gemini"]
+    },
+    "ReadinessConfirmationKind": {
+      "type": "string",
+      "enum": ["external_schedule", "conversational_pickup"]
+    },
+    "ReadinessStaleReason": {
+      "type": "string",
+      "enum": [
+        "task_version",
+        "execution_epoch",
+        "rule_version",
+        "assignment_version",
+        "route",
+        "connection",
+        "assignment_inactive"
+      ]
+    },
+    "ActivationContextBatchRequest": {
+      "type": "object",
+      "properties": {
+        "contractVersion": {
+          "const": "folioview.agent-workspace.v2.0"
+        },
+        "profile": {
+          "const": "folioview.persistent-activation-context-batch.v1"
+        },
+        "providers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BatchProviderName"
+          },
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true
+        }
+      },
+      "required": ["contractVersion", "profile", "providers"],
+      "additionalProperties": false
+    },
+    "ActivationContextBatchItem": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/BatchProviderName"
+        },
+        "connectionId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "slot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderConnectionSlot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "identityState": {
+          "type": ["object", "null"]
+        },
+        "resourceState": {
+          "type": ["object", "null"]
+        },
+        "receipts": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "minItems": 0,
+          "maxItems": 64
+        },
+        "publishedResources": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "minItems": 0,
+          "maxItems": 32
+        }
+      },
+      "required": [
+        "provider",
+        "connectionId",
+        "slot",
+        "identityState",
+        "resourceState",
+        "receipts",
+        "publishedResources"
+      ],
+      "additionalProperties": false
+    },
+    "ActivationContextBatchResponse": {
+      "type": "object",
+      "properties": {
+        "contractVersion": {
+          "const": "folioview.agent-workspace.v2.0"
+        },
+        "profile": {
+          "const": "folioview.persistent-activation-context-batch.v1"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ActivationContextBatchItem"
+          },
+          "minItems": 1,
+          "maxItems": 4
+        }
+      },
+      "required": ["contractVersion", "profile", "items"],
+      "additionalProperties": false
+    },
+    "BatchSignedCommand": {
+      "type": "object",
+      "properties": {
+        "operationId": {
+          "$ref": "#/$defs/OperationIdentifier"
+        },
+        "command": {
+          "$ref": "#/$defs/SignedObject"
+        }
+      },
+      "required": ["operationId", "command"],
+      "additionalProperties": false
+    },
+    "BatchRemoveAssignmentItem": {
+      "type": "object",
+      "properties": {
+        "operationId": {
+          "$ref": "#/$defs/OperationIdentifier"
+        },
+        "command": {
+          "$ref": "#/$defs/SignedObject"
+        },
+        "deleteServerSealedKeys": {
+          "type": "boolean"
+        }
+      },
+      "required": ["operationId", "command", "deleteServerSealedKeys"],
+      "additionalProperties": false
+    },
+    "BatchPublicationItem": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": ["task", "resource"]
+        },
+        "operationId": {
+          "$ref": "#/$defs/OperationIdentifier"
+        },
+        "carrier": {
+          "$ref": "#/$defs/PersistentContentCarrier"
+        },
+        "resolveResource": {
+          "type": "boolean"
+        }
+      },
+      "required": ["kind", "operationId", "carrier", "resolveResource"],
+      "additionalProperties": false
+    },
+    "BatchServerSealedKeysIntent": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "upsert"
+            },
+            "envelope": {
+              "$ref": "#/$defs/ServerSealedAgentKeysEnvelope"
+            },
+            "serverWrappingKey": {
+              "type": "string",
+              "minLength": 43,
+              "maxLength": 44,
+              "pattern": "^[A-Za-z0-9_-]{43,44}$"
+            }
+          },
+          "required": ["action", "envelope"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "delete"
+            }
+          },
+          "required": ["action"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "BatchProviderActivationEntry": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/BatchProviderName"
+        },
+        "connectionId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "resourceConsent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BatchSignedCommand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "publications": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BatchPublicationItem"
+          },
+          "minItems": 0,
+          "maxItems": 12
+        },
+        "setAssignment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BatchSignedCommand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "serverSealedAgentKeys": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BatchServerSealedKeysIntent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "provider",
+        "connectionId",
+        "resourceConsent",
+        "publications",
+        "setAssignment",
+        "serverSealedAgentKeys"
+      ],
+      "additionalProperties": false
+    },
+    "TaskCenterBatchActivationRequest": {
+      "type": "object",
+      "properties": {
+        "contractVersion": {
+          "const": "folioview.agent-workspace.v2.0"
+        },
+        "profile": {
+          "const": "folioview.task-center-batch-activation.v1"
+        },
+        "setRules": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BatchSignedCommand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "removeAssignments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BatchRemoveAssignmentItem"
+          },
+          "minItems": 0,
+          "maxItems": 32
+        },
+        "providers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BatchProviderActivationEntry"
+          },
+          "minItems": 0,
+          "maxItems": 4
+        }
+      },
+      "required": ["contractVersion", "profile", "setRules", "removeAssignments", "providers"],
+      "additionalProperties": false
+    },
+    "BatchRemovedAssignmentReceipt": {
+      "type": "object",
+      "properties": {
+        "operationId": {
+          "$ref": "#/$defs/OperationIdentifier"
+        },
+        "assignmentId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "receipt": {
+          "type": "object"
+        }
+      },
+      "required": ["operationId", "assignmentId", "receipt"],
+      "additionalProperties": false
+    },
+    "BatchPublicationReceipt": {
+      "type": "object",
+      "properties": {
+        "operationId": {
+          "$ref": "#/$defs/OperationIdentifier"
+        },
+        "kind": {
+          "enum": ["task", "resource"]
+        },
+        "receipt": {
+          "type": "object"
+        }
+      },
+      "required": ["operationId", "kind", "receipt"],
+      "additionalProperties": false
+    },
+    "BatchProviderActivationReceipt": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/BatchProviderName"
+        },
+        "connectionId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "consentReceipt": {
+          "type": ["object", "null"]
+        },
+        "publicationReceipts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BatchPublicationReceipt"
+          },
+          "minItems": 0,
+          "maxItems": 12
+        },
+        "assignmentReceipt": {
+          "type": ["object", "null"]
+        },
+        "serverSealedKeysStatus": {
+          "enum": ["unchanged", "upserted", "deleted"]
+        }
+      },
+      "required": [
+        "provider",
+        "connectionId",
+        "consentReceipt",
+        "publicationReceipts",
+        "assignmentReceipt",
+        "serverSealedKeysStatus"
+      ],
+      "additionalProperties": false
+    },
+    "TaskCenterBatchActivationResponse": {
+      "type": "object",
+      "properties": {
+        "contractVersion": {
+          "const": "folioview.agent-workspace.v2.0"
+        },
+        "profile": {
+          "const": "folioview.task-center-batch-activation.v1"
+        },
+        "rulesReceipt": {
+          "type": ["object", "null"]
+        },
+        "removedAssignmentReceipts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BatchRemovedAssignmentReceipt"
+          },
+          "minItems": 0,
+          "maxItems": 32
+        },
+        "providerReceipts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BatchProviderActivationReceipt"
+          },
+          "minItems": 0,
+          "maxItems": 4
+        },
+        "detail": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "contractVersion",
+        "profile",
+        "rulesReceipt",
+        "removedAssignmentReceipts",
+        "providerReceipts",
+        "detail"
+      ],
+      "additionalProperties": false
+    },
+    "ExecutorReadinessAckRequest": {
+      "type": "object",
+      "properties": {
+        "contractVersion": {
+          "const": "folioview.agent-workspace.v2.0"
+        },
+        "profile": {
+          "const": "folioview.executor-readiness.v1"
+        },
+        "assignmentId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "provider": {
+          "$ref": "#/$defs/BatchProviderName"
+        },
+        "confirmedTaskVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "confirmedExecutionEpoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "confirmedRuleVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "confirmedAssignmentVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "confirmedRoute": {
+          "$ref": "#/$defs/ExecutionRoute"
+        },
+        "confirmedConnectionId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "confirmationKind": {
+          "$ref": "#/$defs/ReadinessConfirmationKind"
+        }
+      },
+      "required": [
+        "contractVersion",
+        "profile",
+        "assignmentId",
+        "provider",
+        "confirmedTaskVersion",
+        "confirmedExecutionEpoch",
+        "confirmedRuleVersion",
+        "confirmedAssignmentVersion",
+        "confirmedRoute",
+        "confirmedConnectionId",
+        "confirmationKind"
+      ],
+      "additionalProperties": false
+    },
+    "ExecutorReadinessAck": {
+      "type": "object",
+      "properties": {
+        "contractVersion": {
+          "const": "folioview.agent-workspace.v2.0"
+        },
+        "profile": {
+          "const": "folioview.executor-readiness.v1"
+        },
+        "vaultId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "taskId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "assignmentId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "provider": {
+          "$ref": "#/$defs/BatchProviderName"
+        },
+        "confirmedTaskVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "confirmedExecutionEpoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "confirmedRuleVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "confirmedAssignmentVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "confirmedRoute": {
+          "$ref": "#/$defs/ExecutionRoute"
+        },
+        "confirmedConnectionId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "confirmationKind": {
+          "$ref": "#/$defs/ReadinessConfirmationKind"
+        },
+        "confirmedAt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "authority": {
+          "const": "owner_checklist_ack"
+        }
+      },
+      "required": [
+        "contractVersion",
+        "profile",
+        "vaultId",
+        "taskId",
+        "assignmentId",
+        "provider",
+        "confirmedTaskVersion",
+        "confirmedExecutionEpoch",
+        "confirmedRuleVersion",
+        "confirmedAssignmentVersion",
+        "confirmedRoute",
+        "confirmedConnectionId",
+        "confirmationKind",
+        "confirmedAt",
+        "authority"
+      ],
+      "additionalProperties": false
+    },
+    "ExecutorReadinessEntry": {
+      "type": "object",
+      "properties": {
+        "ack": {
+          "$ref": "#/$defs/ExecutorReadinessAck"
+        },
+        "stale": {
+          "type": "boolean"
+        },
+        "staleReasons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReadinessStaleReason"
+          },
+          "minItems": 0,
+          "maxItems": 7,
+          "uniqueItems": true
+        }
+      },
+      "required": ["ack", "stale", "staleReasons"],
+      "additionalProperties": false
+    },
+    "ExecutorReadinessState": {
+      "type": "object",
+      "properties": {
+        "contractVersion": {
+          "const": "folioview.agent-workspace.v2.0"
+        },
+        "profile": {
+          "const": "folioview.executor-readiness.v1"
+        },
+        "taskId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExecutorReadinessEntry"
+          },
+          "minItems": 0,
+          "maxItems": 32
+        }
+      },
+      "required": ["contractVersion", "profile", "taskId", "items"],
+      "additionalProperties": false
     }
   }
 }

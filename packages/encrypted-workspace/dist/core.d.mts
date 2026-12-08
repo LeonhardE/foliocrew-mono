@@ -281,3 +281,29 @@ export function openLocalReportImport(
   recipientPrivateKey: CryptoKey,
   expectedContext: PublicJson,
 ): Promise<PublicJson>;
+export const TASK_CENTER_BATCH_ACTIVATION_PROFILE: string;
+export const PERSISTENT_ACTIVATION_CONTEXT_BATCH_PROFILE: string;
+export const EXECUTOR_READINESS_PROFILE: string;
+export const READINESS_CONFIRMATION_KINDS: readonly ["external_schedule", "conversational_pickup"];
+export const READINESS_AUTHORITY: "owner_checklist_ack";
+export const READINESS_STALE_REASONS: readonly [
+  "task_version",
+  "execution_epoch",
+  "rule_version",
+  "assignment_version",
+  "route",
+  "connection",
+  "assignment_inactive",
+];
+export const MAX_BATCH_ACTIVATION_BYTES: number;
+export function validateActivationContextBatchRequest(value: PublicJson): PublicJson;
+export function validateActivationContextBatchResponse(value: PublicJson): PublicJson;
+export function validateBatchActivationRequest(value: PublicJson): PublicJson;
+export function validateBatchActivationResponse(value: PublicJson): PublicJson;
+export function validateExecutorReadinessAckRequest(value: PublicJson): PublicJson;
+export function validateExecutorReadinessAck(value: PublicJson): PublicJson;
+export function validateExecutorReadinessState(value: PublicJson): PublicJson;
+export function evaluateExecutorReadinessAck(
+  ack: PublicJson,
+  currentAssignment: PublicJson | null | undefined,
+): { stale: boolean; staleReasons: string[] };
