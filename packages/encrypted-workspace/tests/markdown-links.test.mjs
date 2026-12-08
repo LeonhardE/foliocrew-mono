@@ -296,10 +296,27 @@ test("typed facade adds only the pure collector and rejects non-strings without 
     "validateTokenSealedAgentKeys",
     "verifyLocalReportImportCarrier",
   ];
+  const fnd021Exports = [
+    "EXECUTOR_READINESS_PROFILE",
+    "MAX_BATCH_ACTIVATION_BYTES",
+    "PERSISTENT_ACTIVATION_CONTEXT_BATCH_PROFILE",
+    "READINESS_AUTHORITY",
+    "READINESS_CONFIRMATION_KINDS",
+    "READINESS_STALE_REASONS",
+    "TASK_CENTER_BATCH_ACTIVATION_PROFILE",
+    "evaluateExecutorReadinessAck",
+    "validateActivationContextBatchRequest",
+    "validateActivationContextBatchResponse",
+    "validateBatchActivationRequest",
+    "validateBatchActivationResponse",
+    "validateExecutorReadinessAck",
+    "validateExecutorReadinessAckRequest",
+    "validateExecutorReadinessState",
+  ];
   assert.equal(previousExports.length, 51);
   assert.deepEqual(
     Object.keys(core).sort(),
-    [...previousExports, "markdownDestinations", ...fnd020Exports].sort(),
+    [...previousExports, "markdownDestinations", ...fnd020Exports, ...fnd021Exports].sort(),
   );
   assert.equal(typeof core.markdownDestinations, "function");
   const text = "](<https://a.example/>)\n[a]: https://b.example/ <https://c.example/>";

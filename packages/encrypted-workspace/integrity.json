@@ -5,11 +5,11 @@
   "files": {
     "package.json": "fe8c3074f39eb3bd54cd24f9117e8bec5ecef572952a808ead6dceeb152467ee",
     "package-lock.json": "d60dbbb26c4be7cda8084f3047c2b12535acb333a732eaba8f1e1b2513e56afc",
-    "schemas.json": "c34f5ecf5086655f274c092bdd2eb578413c587a1c161c40510b2e135b484e54",
+    "schemas.json": "9b7eb150124ee3466e1cd935714ff132b35fdc2c85c400d1dadc73fcd14676b0",
     "private-recovery.schema.json": "47131b747dc7f77f0954a5ab102c29d286de2f17b9f72f923be6f096bf2fd5c1",
-    "build.mjs": "790e9629bd814e3b3d0c285cebc7ffe7882090d7ef6339cd6f769d3483595df6",
+    "build.mjs": "8697f8d78403db64c292655547a69bede69e78ae9600ea7e084ee93aefac9328",
     "THIRD_PARTY_NOTICES.md": "2c5ecce45123353c40e546a1d84179a8dc7f5e120dfc0c819e5f1ed3866f95de",
-    "src/core.mjs": "055d94a5a89a1006e625fbbab19bb522ba65d094a9fa26683cc822d967b55e4b",
+    "src/core.mjs": "5073ce7ac2cabb182f07d6983193c2d02763f5824841b63f20ea7c6e5a80a1a5",
     "src/crypto.mjs": "f339f025f3fd996a5fd370d471847aa8f5409715727414db0c083d93a0e79aa5",
     "src/markdown-links.mjs": "fa67fcaa050cac9d8597773621f0dda9c5b6433708c7393eb5d5d0ed88a846a1",
     "src/registry.mjs": "1183905b54625e5e7c1045b8664cc536a902639a687bc525431a0461807be6aa",
@@ -18,17 +18,19 @@
     "src/leases.mjs": "4d9b6f8904cefd735dcbab8ee0771a352d0d3f9d5e841533510de0536e9011b2",
     "src/slot-envelopes.mjs": "259da7da2771f77aaeb82503abb0851fb6f0c75b118b475cf2ceea1fef0344f8",
     "src/local-report-import.mjs": "edb051c008c8802653366e1e2d75ca565bb71cc3516d8668d7ecfafc20b0085c",
+    "src/batch-activation.mjs": "774395863b5689558af9242258a9f436ed6efcef3cfcc75f8500cc875696e597",
     "src/private-recovery.mjs": "aaefccd0d544a7ef270a52ae730adb6975a5014df5eb229cf8f759e08d2a451b",
     "tests/leases.test.mjs": "bdfa2c8be93f9824898dfa2c8d8c6750271c333b9dcc70b081adfa11d5d4d545",
     "tests/registry-memo.test.mjs": "86d4b46b564256afd49b69503a8c15d439f4155c2ceddf9b30d424ec166b57f0",
     "tests/private-resource-contracts.test.mjs": "78d0dcc43f59c9eaec3c7ac159229cfebc0a9214f839b542b91b0763d144c4a2",
     "tests/four-provider-orchestration.test.mjs": "78e4f0313fbc05ffacfbda4fb05873f6a3e11556338ea7678a11151aefe9d321",
-    "dist/core.mjs": "e271393a862a68565be6d8c158dd3a67412bd4f59681eb3c8b2e110cb4510961",
-    "dist/core.d.mts": "6096adc955d0e3a730d1233daaa737093dadef4fca4dd981bbd26b962b65e82c",
+    "tests/batch-activation.test.mjs": "836cbfd609915313a4b39342e848b2a6067c3c0186cdc9133de38a78de942701",
+    "dist/core.mjs": "7111d2d9fd9890a5313816ad8ac6f8b53ba75bde307b2b99085208db58205f1a",
+    "dist/core.d.mts": "f4d07b047cad59702a744d1db64ff7370fd06385a066e020700ab41d3621524a",
     "dist/private-recovery.mjs": "111d437a2d15813bf45c399e3cc3046e60ba291cbfd8778b1e615400bb0ceb57",
     "dist/private-recovery.d.mts": "750db3cf80819026f7aaa28aa639c1636b996eec08680ac4bc928f73db20384f",
     "README.md": "e2eab71b4d605b3d47de4346312307a98fe6cdabb8c3e15ec26b66f8e116edf6",
     "tests/contracts.test.mjs": "2ee94a02144ab109acb5774cbe1038fdd0cf6d2fe1dcaef786a9f187469ff739",
-    "tests/markdown-links.test.mjs": "592e162cf6fbd7b7cdf731ccd1f3f2ae367d32a0315eb7108a0ba1a869bf67a5"
+    "tests/markdown-links.test.mjs": "da44178d235ecd631c5041b8ae1fe77c979f12ca2fb22638e5fdbcfb2c4b24ca"
   }
 }
