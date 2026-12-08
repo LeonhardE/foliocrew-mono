@@ -616,6 +616,62 @@
       "updatedAt": "手动更新：{time}",
       "manualSource": "手动录入",
       "cashInfo": "现金说明"
+    },
+    "history": {
+      "openButton": "编辑记录",
+      "backToHoldings": "返回持仓页面",
+      "title": "持仓编辑记录",
+      "subtitle": "查看历史版本及其改动明细；所有内容仅在本地设备解密。",
+      "sourceLabel": "持仓来源",
+      "refresh": "刷新",
+      "retry": "重试",
+      "checking": "正在检查会话…",
+      "loading": "正在加载编辑记录…",
+      "loadingMore": "正在加载更早记录…",
+      "loadMore": "加载更早版本",
+      "decrypting": "正在解密历史版本…",
+      "unlockHelp": "请使用通行密钥解锁私密资料库，以解密并查看持仓编辑记录。",
+      "currentBadge": "当前版本",
+      "filterLabel": "按修改类型筛选版本",
+      "filters": {
+        "all": "全部记录",
+        "manual": "手动编辑",
+        "import": "CSV 导入"
+      },
+      "actions": {
+        "initial_import": "首次 CSV 导入",
+        "initial_manual": "首次手动录入",
+        "csv_replace": "CSV 替换导入",
+        "csv_merge": "CSV 合并导入",
+        "position_edit": "持仓编辑",
+        "cash_edit": "现金更新",
+        "mixed_edit": "持仓与现金调整",
+        "no_content_change": "无内容改动"
+      },
+      "chain": {
+        "mismatch": "版本链校验不一致",
+        "legacy": "旧格式基线版本"
+      },
+      "summaryAdded": "新增 {count} 项",
+      "summaryChanged": "修改 {count} 项",
+      "summaryRemoved": "移除 {count} 项",
+      "noChanges": "未检测到持仓或现金变动。",
+      "baselineMissing": "上一版本无法解密，暂无法对比改动。",
+      "undecryptable": "当前设备无法解密此版本记录。",
+      "entryError": "加载此版本时出错。",
+      "showDetails": "查看改动明细",
+      "hideDetails": "收起改动明细",
+      "showAllChanges": "展开全部 {count} 项改动",
+      "viewSnapshot": "查看完整快照",
+      "hideSnapshot": "收起完整快照",
+      "empty": "该持仓来源暂无保存的版本记录。",
+      "emptyFiltered": "当前筛选条件下没有匹配的记录。",
+      "endOfHistory": "已显示至最早的版本记录。",
+      "errors": {
+        "unlock_required": "请先解锁资料库后再查看编辑记录。",
+        "not_found": "未找到该持仓来源。",
+        "request_failed": "暂时无法加载持仓编辑记录，请重试。"
+      }
     }
   },
   "inbox": {

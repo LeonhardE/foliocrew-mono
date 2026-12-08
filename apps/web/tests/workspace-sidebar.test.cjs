@@ -162,6 +162,18 @@ test("uninvited visitors can select Market and private destinations have no href
   sidebar.unmount();
 });
 
+test("resourcesHistory highlights Resources without adding a new top-level sidebar item", () => {
+  const sidebar = mountSidebar({ activeView: "resourcesHistory" });
+  const tree = sidebar.render();
+  const topLinks = nodes(tree, (node) => node.type === "a" && Boolean(node.props?.href)).filter(
+    (node) => node.props["aria-label"] !== "Foliocrew home",
+  );
+  assert.equal(topLinks.length, 5);
+  assert.equal(button(tree, "Resources").props["aria-current"], "page");
+  assert.equal(button(tree, "Markets").props["aria-current"], undefined);
+  sidebar.unmount();
+});
+
 test("the sidebar starts collapsed and keeps named navigation actions when expanded and collapsed again", () => {
   const sidebar = mountSidebar();
   let tree = sidebar.render();
@@ -355,5 +367,17 @@ test("home and section links share local navigation while modified clicks keep t
       assert.equal(sidebar.navigations.length, before);
     }
   }
+  sidebar.unmount();
+});
+
+test("resourcesHistory highlights Resources without adding a new top-level sidebar item", () => {
+  const sidebar = mountSidebar({ activeView: "resourcesHistory" });
+  const tree = sidebar.render();
+  const topLinks = nodes(tree, (node) => node.type === "a" && Boolean(node.props?.href)).filter(
+    (node) => node.props["aria-label"] !== "Foliocrew home",
+  );
+  assert.equal(topLinks.length, 5);
+  assert.equal(button(tree, "Resources").props["aria-current"], "page");
+  assert.equal(button(tree, "Markets").props["aria-current"], undefined);
   sidebar.unmount();
 });

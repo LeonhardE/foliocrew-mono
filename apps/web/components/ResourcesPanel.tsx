@@ -301,6 +301,7 @@ function Workspace({
   names,
   library,
   onCreateTask,
+  onOpenHistory,
   onRequestCatalogue,
   holdingsSyncStatus,
   onRetryHoldingsSync,
@@ -310,6 +311,7 @@ function Workspace({
   names: DisplayNamesModel;
   library: ResourceLibraryModel;
   onCreateTask?: (selection: ResourceSelection) => void;
+  onOpenHistory?: () => void;
   onRequestCatalogue?: () => void;
   holdingsSyncStatus?: ResourcesProps["holdingsSyncStatus"];
   onRetryHoldingsSync?: () => void;
@@ -496,6 +498,16 @@ function Workspace({
               >
                 {t("editing.updateCash")}
               </button>
+              {onOpenHistory && !model.newSource && (model.sources ?? []).length > 0 && (
+                <button
+                  type="button"
+                  className={styles.secondary}
+                  disabled={busy}
+                  onClick={onOpenHistory}
+                >
+                  {t("history.openButton")}
+                </button>
+              )}
             </div>
           )}
           {editing?.kind === "position" && (
@@ -971,6 +983,7 @@ function ResourcesView({
   onOpenWatchlist,
   active = true,
   onCreateTask,
+  onOpenHistory,
   watchlist,
   holdingsSyncStatus,
   onRetryHoldingsSync,
@@ -1105,6 +1118,7 @@ function ResourcesView({
               library={library}
               active={active}
               onCreateTask={onCreateTask}
+              onOpenHistory={onOpenHistory}
               holdingsSyncStatus={holdingsSyncStatus}
               onRetryHoldingsSync={onRetryHoldingsSync}
               onRequestCatalogue={
@@ -1129,6 +1143,7 @@ type ResourcesProps = {
   active?: boolean;
   onOpenWatchlist?: () => void;
   onCreateTask?: (selection: ResourceSelection) => void;
+  onOpenHistory?: () => void;
 };
 function IndependentResources(props: ResourcesProps) {
   const model = useHoldingsWorkspace();

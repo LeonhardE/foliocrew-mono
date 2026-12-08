@@ -616,6 +616,62 @@
       "updatedAt": "手動更新：{time}",
       "manualSource": "手動錄入",
       "cashInfo": "現金說明"
+    },
+    "history": {
+      "openButton": "編輯記錄",
+      "backToHoldings": "返回持倉頁面",
+      "title": "持倉編輯記錄",
+      "subtitle": "查看歷史版本及其變動明細；所有內容僅在本地裝置解密。",
+      "sourceLabel": "持倉來源",
+      "refresh": "重新整理",
+      "retry": "重試",
+      "checking": "正在檢查工作階段…",
+      "loading": "正在載入編輯記錄…",
+      "loadingMore": "正在載入更早記錄…",
+      "loadMore": "載入更早版本",
+      "decrypting": "正在解密歷史版本…",
+      "unlockHelp": "請使用通行密鑰解鎖私密資料庫，以解密並檢視持倉編輯記錄。",
+      "currentBadge": "目前版本",
+      "filterLabel": "依修改類型篩選版本",
+      "filters": {
+        "all": "全部記錄",
+        "manual": "手動編輯",
+        "import": "CSV 匯入"
+      },
+      "actions": {
+        "initial_import": "首次 CSV 匯入",
+        "initial_manual": "首次手動錄入",
+        "csv_replace": "CSV 替換匯入",
+        "csv_merge": "CSV 合併匯入",
+        "position_edit": "持倉編輯",
+        "cash_edit": "現金更新",
+        "mixed_edit": "持倉與現金調整",
+        "no_content_change": "無內容變動"
+      },
+      "chain": {
+        "mismatch": "版本鏈驗證不一致",
+        "legacy": "舊格式基線版本"
+      },
+      "summaryAdded": "新增 {count} 項",
+      "summaryChanged": "修改 {count} 項",
+      "summaryRemoved": "移除 {count} 項",
+      "noChanges": "未偵測到持倉或現金變動。",
+      "baselineMissing": "上一版本無法解密，暫無法比對變動。",
+      "undecryptable": "目前裝置無法解密此版本記錄。",
+      "entryError": "載入此版本時發生錯誤。",
+      "showDetails": "檢視變動明細",
+      "hideDetails": "收起變動明細",
+      "showAllChanges": "展開全部 {count} 項變動",
+      "viewSnapshot": "檢視完整快照",
+      "hideSnapshot": "收起完整快照",
+      "empty": "此持倉來源尚無已儲存的版本記錄。",
+      "emptyFiltered": "目前篩選條件下沒有符合的記錄。",
+      "endOfHistory": "已顯示至最早的版本記錄。",
+      "errors": {
+        "unlock_required": "請先解鎖資料庫後再檢視編輯記錄。",
+        "not_found": "找不到此持倉來源。",
+        "request_failed": "暫時無法載入持倉編輯記錄，請重試。"
+      }
     }
   },
   "inbox": {

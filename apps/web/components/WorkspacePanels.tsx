@@ -20,6 +20,8 @@ const modules = {
     import("./SettingsPanel").then((m) => ({ default: m.default as ComponentType<any> })),
   resources: () =>
     import("./ResourcesPanel").then((m) => ({ default: m.default as ComponentType<any> })),
+  holdingsHistory: () =>
+    import("./HoldingsHistoryPanel").then((m) => ({ default: m.default as ComponentType<any> })),
   tasks: () => import("./TasksPanel").then((m) => ({ default: m.default as ComponentType<any> })),
   agents: () =>
     import("./PersistentAgentsPanel").then((m) => ({
@@ -181,6 +183,11 @@ export function SettingsPanel(props: ComponentProps<typeof import("./SettingsPan
 }
 export function ResourcesPanel(props: ComponentProps<typeof import("./ResourcesPanel").default>) {
   return <Panel name="resources" panelProps={props ?? {}} />;
+}
+export function HoldingsHistoryPanel(
+  props: ComponentProps<typeof import("./HoldingsHistoryPanel").default>,
+) {
+  return <Panel name="holdingsHistory" panelProps={props ?? {}} />;
 }
 export function TasksPanel(props: ComponentProps<typeof import("./TasksPanel").default>) {
   return <Panel name="tasks" panelProps={props ?? {}} />;
