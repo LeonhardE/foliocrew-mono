@@ -489,6 +489,95 @@ class BatchActivationAndReadinessTests(unittest.TestCase):
                 )
             )
         )
+
+        # Warm multi-provider schedule edit via activate-batch commits in <= 2 store transactions.
+        warm_state = self.owner.state(UID, self.f.vault, TASK)
+        warm_def = warm_state["rules"]["definition"]
+        warm_rule_op, warm_rule_cmd = self._sign_control(
+            "set_rules",
+            definition=warm_def,
+            schedule={
+                "frequency": "daily",
+                "days": [],
+                "localTime": "10:30",
+                "timeZone": "America/Toronto",
+                "effectiveFrom": self.fx.now,
+                "graceMinutes": 60,
+                "dstGap": "skip",
+                "dstFold": "first",
+            },
+        )
+        projected_warm = {
+            **warm_def,
+            "definitionVersion": warm_def["definitionVersion"] + 1,
+            "ruleVersion": warm_def["ruleVersion"] + 1,
+        }
+        warm_muse_cur = next(
+            row["assignment"]
+            for row in warm_state["assignments"]
+            if row["assignment"]["provider"] == "muse"
+        )
+        warm_gpt_cur = next(
+            row["assignment"]
+            for row in warm_state["assignments"]
+            if row["assignment"]["provider"] == "chatgpt"
+        )
+        warm_muse_op, warm_muse_cmd = self._sign_control(
+            "set_assignment",
+            definition=projected_warm,
+            slot=self.muse_slot,
+            identity=muse_identity,
+            fingerprint=muse_task_fp,
+            assignment=warm_muse_cur,
+        )
+        warm_gpt_op, warm_gpt_cmd = self._sign_control(
+            "set_assignment",
+            definition=projected_warm,
+            slot=self.chatgpt_slot,
+            identity=gpt_identity,
+            fingerprint=gpt_task_fp,
+            assignment=warm_gpt_cur,
+        )
+        warm_req = {
+            "contractVersion": CONTRACT_VERSION,
+            "profile": TASK_CENTER_BATCH_ACTIVATION_PROFILE,
+            "setRules": {"operationId": warm_rule_op, "command": warm_rule_cmd},
+            "removeAssignments": [],
+            "providers": [
+                {
+                    "provider": "muse",
+                    "connectionId": CONNECTION,
+                    "resourceConsent": None,
+                    "publications": [],
+                    "setAssignment": {"operationId": warm_muse_op, "command": warm_muse_cmd},
+                    "serverSealedAgentKeys": None,
+                },
+                {
+                    "provider": "chatgpt",
+                    "connectionId": self.second,
+                    "resourceConsent": None,
+                    "publications": [],
+                    "setAssignment": {"operationId": warm_gpt_op, "command": warm_gpt_cmd},
+                    "serverSealedAgentKeys": None,
+                },
+            ],
+        }
+        tx_count = 0
+        orig_transact = self.store.transact
+
+        def counting_transact(fn):
+            nonlocal tx_count
+            tx_count += 1
+            return orig_transact(fn)
+
+        with patch.object(self.store, "transact", side_effect=counting_transact):
+            warm_resp = self.owner.activate_batch(
+                UID, self.f.vault, TASK, warm_req, "activate_batch_operation_warm_1"
+            )
+        self.assertLessEqual(tx_count, 2)
+        self.assertEqual(warm_resp["rulesReceipt"]["definition"]["schedule"]["localTime"], "10:30")
+        self.assertTrue(warm_resp["detail"]["readiness"]["items"][0]["stale"])
+
         cur_def = self.owner.state(UID, self.f.vault, TASK)["rules"]["definition"]
         trash_op, trash_cmd = self._sign_control("trash", definition=cur_def)
         cur_def = self.owner.command(UID, self.f.vault, TASK, trash_cmd, trash_op)["definition"]

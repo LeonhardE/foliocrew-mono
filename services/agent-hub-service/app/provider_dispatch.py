@@ -244,8 +244,53 @@ def schedule_task(
     now: int,
     *,
     updated_assignment: dict | None = None,
+    assignments_by_id: dict[str, dict] | None = None,
 ) -> None:
-    from .task_center import assigned_row
+    from .provider_connections import slot_path
+    from .task_center import assigned_row, assignment_path
+
+    prefetch_paths = [
+        *(slot_path(owner, p) for p in PROVIDERS),
+        *(api_key_path(owner, vault, p) for p in PROVIDERS),
+        *(route_pref_path(owner, vault, p) for p in PROVIDERS),
+        webhook_path(owner, vault, "claude"),
+        *(job_path(owner, vault, task_id, job_key("scheduled", "", p)) for p in PROVIDERS),
+    ]
+    missing_aids = [
+        aid
+        for aid in assignment_ids
+        if (updated_assignment is None or aid != updated_assignment["assignmentId"])
+        and (assignments_by_id is None or aid not in assignments_by_id)
+    ]
+    for aid in missing_aids:
+        prefetch_paths.append(assignment_path(owner, vault, task_id, aid))
+    if updated_assignment is not None:
+        cid = updated_assignment.get("credential", {}).get("connectionId")
+        if isinstance(cid, str):
+            prefetch_paths.append(document_path("hub_oauth_connections", owner, cid))
+    if assignments_by_id is not None:
+        for assigned in assignments_by_id.values():
+            cid = (
+                assigned.get("credential", {}).get("connectionId")
+                if isinstance(assigned, dict)
+                else None
+            )
+            if isinstance(cid, str):
+                prefetch_paths.append(document_path("hub_oauth_connections", owner, cid))
+    unit.get_many(list(dict.fromkeys(prefetch_paths)))
+    if missing_aids:
+        conn_paths = []
+        for aid in missing_aids:
+            arow = assigned_row(unit, owner, vault, task_id, aid)
+            cid = (
+                arow["assignment"].get("credential", {}).get("connectionId")
+                if isinstance(arow, dict)
+                else None
+            )
+            if isinstance(cid, str):
+                conn_paths.append(document_path("hub_oauth_connections", owner, cid))
+        if conn_paths:
+            unit.get_many(list(dict.fromkeys(conn_paths)))
 
     active_providers: set[str] = set()
     seen_ids: set[str] = set()
@@ -257,10 +302,13 @@ def schedule_task(
     for aid in assignment_ids:
         if aid in seen_ids:
             continue
-        arow = assigned_row(unit, owner, vault, task_id, aid)
-        if arow is None:
-            continue
-        assigned = arow["assignment"]
+        if assignments_by_id is not None and aid in assignments_by_id:
+            assigned = assignments_by_id[aid]
+        else:
+            arow = assigned_row(unit, owner, vault, task_id, aid)
+            if arow is None:
+                continue
+            assigned = arow["assignment"]
         schedule(unit, definition, assigned, now)
         if assigned.get("status") == "active":
             active_providers.add(assigned["provider"])

@@ -1,0 +1,5 @@
+# Change Record: `HUB-047` Batch Control Transaction & Firestore Read Prefetch Optimization
+
+- Consolidated `activate_task_batch` control writes (`set_rules`, `remove_assignment`, `set_assignment`, and `schedule_task`) into a single atomic store transaction (`_apply_batch_controls`) with upfront batched reads (`unit.get_many`), followed by one post-write `reconcile_and_read_detail` transaction (`reconcile_all_server_sealed_keys` + detail read), cutting warm multi-executor saves from `2 + N` serial transactions to `2` total transactions.
+- Added batched `unit.get_many` prefetching to `ProviderConnectionService.activation_contexts_batch`, `provider_dispatch.schedule_task`, and `byok_credentials.reconcile_server_sealed_keys` / `reconcile_all_server_sealed_keys` so all Firestore reads execute in bulk before any writes occur.
+- Added transaction-count regression coverage in `services/agent-hub-service/tests/test_batch_task_activation_and_readiness.py` verifying a warm multi-provider schedule edit commits in `<= 2` store transactions.
