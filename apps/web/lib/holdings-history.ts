@@ -14,6 +14,12 @@ export const CONTRACT = "folioview.agent-workspace.v2.0";
 export const HOLDINGS_HISTORY_PROFILE = "folioview.holdings-history.v1";
 export const HOLDINGS_HISTORY_MAX_LIMIT = 20;
 export const HOLDINGS_HISTORY_DEFAULT_LIMIT = 10;
+export const HOLDINGS_NOTE_PROFILE = "folioview.holdings-snapshot-note.v1";
+export const HOLDINGS_NOTES_LIST_PROFILE = "folioview.holdings-snapshot-notes.v1";
+export const HOLDINGS_NOTES_MAX_QUERY_IDS = 20;
+export const HOLDINGS_NOTE_MAX_CARRIER_BYTES = 8192;
+export const HOLDINGS_NOTE_MAX_CHARS = 280;
+export const HOLDINGS_NOTE_MAX_UTF8_BYTES = 1120;
 
 export type HoldingsHistoryQueryRequest = {
   contractVersion: string;
@@ -67,7 +73,62 @@ export type HoldingsHistoryEntry = {
   chainStatus: HoldingsHistoryChainStatus;
 };
 
+export type SignedNoteCarrier = {
+  protected: string;
+  payload: string;
+  signature: string;
+};
+
+export type HoldingsNotesQueryRequest = {
+  contractVersion: string;
+  snapshotIds: string[];
+};
+
+export type HoldingsNoteWriteRequest = {
+  contractVersion: string;
+  profile: string;
+  noteCarrier: SignedNoteCarrier | null;
+};
+
+export type HoldingsNoteItem = {
+  snapshotId: string;
+  revision: number;
+  sourceEpoch: number;
+  noteCarrier: SignedNoteCarrier;
+  updatedAt: string;
+};
+
+export type HoldingsNotesListResponse = {
+  contractVersion: string;
+  profile: string;
+  vaultId: string;
+  sourceId: string;
+  resourceRef: Source["resourceRef"];
+  items: HoldingsNoteItem[];
+};
+
+export type HoldingsNoteResponse = {
+  contractVersion: string;
+  profile: string;
+  vaultId: string;
+  sourceId: string;
+  resourceRef: Source["resourceRef"];
+  snapshotId: string;
+  revision: number;
+  sourceEpoch: number;
+  noteCarrier: SignedNoteCarrier | null;
+  updatedAt: string | null;
+};
+
+export type HoldingsHistoryNoteState = {
+  status: "ready" | "undecryptable" | "error";
+  note: string | null;
+  updatedAt: string | null;
+  errorCode: string | null;
+};
+
 const OPERATION = /^[A-Za-z0-9_-]{22,128}$/;
+const B64URL = /^[A-Za-z0-9_-]+$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const UTC_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/;
 const UNDECRYPTABLE_CODES = new Set([
@@ -373,4 +434,173 @@ export async function mapConcurrent<T, R>(
   };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
   return results;
+}
+
+const utf8 = new TextEncoder();
+
+export const holdingsNotesQueryPath = (sourceId: string): string =>
+  `/api/v3/holdings/sources/${sourceId}/notes/query`;
+
+export const holdingsNotePath = (sourceId: string, snapshotId: string): string =>
+  `/api/v3/holdings/sources/${sourceId}/snapshots/${snapshotId}/note`;
+
+export function normalizeSnapshotNoteInput(raw: string): string {
+  return raw.replace(/\r\n?/g, "\n").trim();
+}
+
+export function isValidSnapshotNoteText(value: string): boolean {
+  return (
+    value.length > 0 &&
+    value === normalizeSnapshotNoteInput(value) &&
+    [...value].length <= HOLDINGS_NOTE_MAX_CHARS &&
+    utf8.encode(value).length <= HOLDINGS_NOTE_MAX_UTF8_BYTES &&
+    !/(?!\n)\p{C}/u.test(value)
+  );
+}
+
+export function isSignedNoteCarrier(value: unknown): value is SignedNoteCarrier {
+  if (!exact(value, ["protected", "payload", "signature"])) return false;
+  if (
+    typeof value.protected !== "string" ||
+    !B64URL.test(value.protected) ||
+    typeof value.payload !== "string" ||
+    !B64URL.test(value.payload) ||
+    typeof value.signature !== "string" ||
+    !B64URL.test(value.signature)
+  )
+    return false;
+  return utf8.encode(JSON.stringify(value)).length <= HOLDINGS_NOTE_MAX_CARRIER_BYTES;
+}
+
+export function holdingsNotesQueryRequest(value: unknown): value is HoldingsNotesQueryRequest {
+  if (!exact(value, ["contractVersion", "snapshotIds"]) || value.contractVersion !== CONTRACT)
+    return false;
+  const ids = value.snapshotIds;
+  if (!Array.isArray(ids) || ids.length < 1 || ids.length > HOLDINGS_NOTES_MAX_QUERY_IDS)
+    return false;
+  const seen = new Set<string>();
+  for (const id of ids) {
+    if (!identifier(id) || seen.has(id)) return false;
+    seen.add(id);
+  }
+  return true;
+}
+
+export function holdingsNoteWriteRequest(value: unknown): value is HoldingsNoteWriteRequest {
+  if (
+    !exact(value, ["contractVersion", "profile", "noteCarrier"]) ||
+    value.contractVersion !== CONTRACT ||
+    value.profile !== HOLDINGS_NOTE_PROFILE
+  )
+    return false;
+  return value.noteCarrier === null || isSignedNoteCarrier(value.noteCarrier);
+}
+
+function validNoteSourceEnvelope(
+  value: Record<string, unknown>,
+  expected: { sourceId: string; vaultId?: string; resourceRef?: Source["resourceRef"] },
+): boolean {
+  return (
+    value.contractVersion === CONTRACT &&
+    identifier(value.vaultId) &&
+    (expected.vaultId === undefined || value.vaultId === expected.vaultId) &&
+    identifier(value.sourceId) &&
+    value.sourceId === expected.sourceId &&
+    exact(value.resourceRef, ["kind", "sourceService", "resourceId", "incarnation"]) &&
+    value.resourceRef.kind === "holdings" &&
+    value.resourceRef.sourceService === "portfolio" &&
+    identifier(value.resourceRef.resourceId) &&
+    value.resourceRef.resourceId === expected.sourceId &&
+    identifier(value.resourceRef.incarnation) &&
+    (!expected.resourceRef ||
+      sameRef(value.resourceRef as Source["resourceRef"], expected.resourceRef))
+  );
+}
+
+export function parseHoldingsNotesList(
+  value: unknown,
+  expected: {
+    sourceId: string;
+    vaultId?: string;
+    resourceRef?: Source["resourceRef"];
+    snapshotIds?: string[];
+  },
+): HoldingsNotesListResponse {
+  if (
+    !exact(value, ["contractVersion", "profile", "vaultId", "sourceId", "resourceRef", "items"]) ||
+    value.profile !== HOLDINGS_NOTES_LIST_PROFILE ||
+    !validNoteSourceEnvelope(value, expected) ||
+    !Array.isArray(value.items) ||
+    value.items.length > HOLDINGS_NOTES_MAX_QUERY_IDS
+  )
+    throw new Error("invalid_response");
+
+  const expectedOrder = expected.snapshotIds
+    ? new Map(expected.snapshotIds.map((id, index) => [id, index]))
+    : null;
+  let lastOrder = -1;
+  const seen = new Set<string>();
+  const items: HoldingsNoteItem[] = [];
+
+  for (const item of value.items) {
+    if (
+      !exact(item, ["snapshotId", "revision", "sourceEpoch", "noteCarrier", "updatedAt"]) ||
+      !identifier(item.snapshotId) ||
+      seen.has(item.snapshotId) ||
+      !positive(item.revision) ||
+      !positive(item.sourceEpoch) ||
+      !isSignedNoteCarrier(item.noteCarrier) ||
+      !validUtcIso(item.updatedAt)
+    )
+      throw new Error("invalid_response");
+    if (expectedOrder) {
+      const order = expectedOrder.get(item.snapshotId);
+      if (order === undefined || order <= lastOrder) throw new Error("invalid_response");
+      lastOrder = order;
+    }
+    seen.add(item.snapshotId);
+    items.push(item as HoldingsNoteItem);
+  }
+
+  return value as HoldingsNotesListResponse;
+}
+
+export function parseHoldingsNoteResponse(
+  value: unknown,
+  expected: {
+    sourceId: string;
+    snapshotId: string;
+    vaultId?: string;
+    resourceRef?: Source["resourceRef"];
+  },
+): HoldingsNoteResponse {
+  if (
+    !exact(value, [
+      "contractVersion",
+      "profile",
+      "vaultId",
+      "sourceId",
+      "resourceRef",
+      "snapshotId",
+      "revision",
+      "sourceEpoch",
+      "noteCarrier",
+      "updatedAt",
+    ]) ||
+    value.profile !== HOLDINGS_NOTE_PROFILE ||
+    !validNoteSourceEnvelope(value, expected) ||
+    !identifier(value.snapshotId) ||
+    value.snapshotId !== expected.snapshotId ||
+    !positive(value.revision) ||
+    !positive(value.sourceEpoch)
+  )
+    throw new Error("invalid_response");
+
+  if (value.noteCarrier === null) {
+    if (value.updatedAt !== null) throw new Error("invalid_response");
+  } else if (!isSignedNoteCarrier(value.noteCarrier) || !validUtcIso(value.updatedAt)) {
+    throw new Error("invalid_response");
+  }
+
+  return value as HoldingsNoteResponse;
 }

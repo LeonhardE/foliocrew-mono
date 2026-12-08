@@ -15,6 +15,9 @@ import {
   type SavedHoldings,
 } from "@/lib/holdings-facts";
 import {
+  HOLDINGS_NOTE_MAX_CHARS,
+  isValidSnapshotNoteText,
+  normalizeSnapshotNoteInput,
   summarizeHoldingsChanges,
   type HoldingsHistoryActionKind,
   type HoldingsHistoryEntry,
@@ -155,6 +158,9 @@ export default function HoldingsHistoryPanel({
   const [showAllChanges, setShowAllChanges] = useState<Record<string, boolean>>({});
   const [showSnapshot, setShowSnapshot] = useState<Record<string, boolean>>({});
   const [restoreFeedback, setRestoreFeedback] = useState("");
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState("");
+  const [noteError, setNoteError] = useState("");
 
   const sources = workspace.sources ?? [];
   const selectedSource =
@@ -173,6 +179,18 @@ export default function HoldingsHistoryPanel({
   };
 
   const filteredEntries = history.entries.filter((entry) => matchesFilter(entry, filter));
+  const notes = history.notes ?? {};
+  const savingNoteId = history.savingNoteId ?? null;
+  const saveNote = history.saveNote;
+  const canEditNote = Boolean(
+    workspace.phase === "unlocked" &&
+    !workspace.needsDeviceApproval &&
+    workspace.canWriteState &&
+    selectedSource &&
+    workspace.sourceMetadata?.state !== "deleted" &&
+    workspace.sourceMutation?.action !== "delete" &&
+    typeof saveNote === "function",
+  );
   const busyWorkspace = Boolean(workspace.busy);
   const canRestore = Boolean(
     workspace.phase === "unlocked" &&
@@ -373,6 +391,9 @@ export default function HoldingsHistoryPanel({
                 const summary = entry.changes ? summarizeHoldingsChanges(entry.changes) : null;
                 const showAll = Boolean(showAllChanges[key]);
                 const visibleChanges = showAll ? changes : changes.slice(0, 30);
+                const noteState = notes[entry.meta.snapshotId];
+                const isEditingNote = editingNoteId === entry.meta.snapshotId;
+                const savingThisNote = savingNoteId === entry.meta.snapshotId;
                 const isCurrent =
                   history.currentRevision !== null &&
                   entry.meta.revision === history.currentRevision;
@@ -514,8 +535,138 @@ export default function HoldingsHistoryPanel({
                                 {t("history.restoreButton")}
                               </button>
                             )}
+                            {canEditNote && !isEditingNote && (
+                              <button
+                                type="button"
+                                className={styles.inlineButton}
+                                disabled={Boolean(savingNoteId)}
+                                onClick={() => {
+                                  setEditingNoteId(entry.meta.snapshotId);
+                                  setNoteDraft(noteState?.note ?? "");
+                                  setNoteError("");
+                                }}
+                              >
+                                {t(noteState?.note ? "history.editNote" : "history.addNote")}
+                              </button>
+                            )}
                           </div>
                         </div>
+
+                        {noteState?.status === "ready" && noteState.note && !isEditingNote && (
+                          <div className={styles.noteBox}>
+                            <span className={styles.noteLabel}>{t("history.noteLabel")}</span>
+                            <p className={styles.noteText}>{noteState.note}</p>
+                          </div>
+                        )}
+
+                        {noteState?.status === "undecryptable" && !isEditingNote && (
+                          <p className={styles.warning} role="status">
+                            {t("history.noteUndecryptable")}
+                          </p>
+                        )}
+
+                        {isEditingNote && (
+                          <div className={styles.noteEditor}>
+                            <label className={styles.noteLabel}>
+                              {t("history.noteLabel")}
+                              <textarea
+                                className={styles.noteInput}
+                                rows={2}
+                                maxLength={HOLDINGS_NOTE_MAX_CHARS}
+                                placeholder={t("history.notePlaceholder")}
+                                value={noteDraft}
+                                disabled={savingThisNote}
+                                onChange={(e) => {
+                                  setNoteDraft(e.target.value);
+                                  setNoteError("");
+                                }}
+                              />
+                            </label>
+                            {noteError && (
+                              <p className={styles.warning} role="status">
+                                {noteError}
+                              </p>
+                            )}
+                            <div className={styles.noteFooter}>
+                              <span className={styles.noteCount}>
+                                {t("history.noteCharCount", {
+                                  count: [...noteDraft].length,
+                                  max: HOLDINGS_NOTE_MAX_CHARS,
+                                })}
+                              </span>
+                              <div className={styles.entryButtons}>
+                                <button
+                                  type="button"
+                                  className={styles.inlineButton}
+                                  disabled={savingThisNote}
+                                  onClick={() => {
+                                    if (!saveNote) return;
+                                    const normalized = normalizeSnapshotNoteInput(noteDraft);
+                                    if (normalized !== "" && !isValidSnapshotNoteText(normalized)) {
+                                      setNoteError(t("history.noteInvalid"));
+                                      return;
+                                    }
+                                    void (async () => {
+                                      const result = await saveNote(
+                                        entry.meta,
+                                        normalized === "" ? null : normalized,
+                                      );
+                                      if (result.ok) {
+                                        setEditingNoteId(null);
+                                        setNoteDraft("");
+                                        setNoteError("");
+                                      } else {
+                                        setNoteError(
+                                          t(
+                                            result.errorCode === "invalid_note"
+                                              ? "history.noteInvalid"
+                                              : "history.noteSaveFailed",
+                                          ),
+                                        );
+                                      }
+                                    })();
+                                  }}
+                                >
+                                  {t(savingThisNote ? "history.savingNote" : "history.saveNote")}
+                                </button>
+                                {(noteState?.note || noteState?.status === "undecryptable") && (
+                                  <button
+                                    type="button"
+                                    className={styles.inlineButton}
+                                    disabled={savingThisNote}
+                                    onClick={() => {
+                                      if (!saveNote) return;
+                                      void (async () => {
+                                        const result = await saveNote(entry.meta, null);
+                                        if (result.ok) {
+                                          setEditingNoteId(null);
+                                          setNoteDraft("");
+                                          setNoteError("");
+                                        } else {
+                                          setNoteError(t("history.noteSaveFailed"));
+                                        }
+                                      })();
+                                    }}
+                                  >
+                                    {t("history.deleteNote")}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className={styles.inlineButton}
+                                  disabled={savingThisNote}
+                                  onClick={() => {
+                                    setEditingNoteId(null);
+                                    setNoteDraft("");
+                                    setNoteError("");
+                                  }}
+                                >
+                                  {t("history.cancelNote")}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        )}
 
                         {isExpanded && changes.length > 0 && (
                           <div className={styles.changesBlock}>

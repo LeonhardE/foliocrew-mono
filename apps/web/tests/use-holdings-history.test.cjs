@@ -249,3 +249,155 @@ test("useHoldingsHistory fetches bounded pages, diffs across page boundary, seed
 
   h.close();
 });
+
+test("useHoldingsHistory loads encrypted notes, tolerates note-query failures, and saves/clears notes", async () => {
+  const h = hooks();
+  const carrierOk = { protected: "cHJvdA", payload: "cGF5", signature: "c2ln" };
+  let failNotesQuery = false;
+  let storedNote = {
+    snapshotId: "snapshot_1",
+    revision: 1,
+    sourceEpoch: 1,
+    noteCarrier: carrierOk,
+    updatedAt: "2026-12-08T12:00:00Z",
+  };
+  const putCalls = [];
+
+  const authState = {
+    status: "authenticated",
+    sessionKey: "owner_A",
+    requestPrivate: async (_service, path, _sessionKey, options = {}) => {
+      if (path === "/api/v3/holdings/sources/source_A/history/query") {
+        return Response.json({
+          contractVersion: CONTRACT,
+          profile: historyApi.HOLDINGS_HISTORY_PROFILE,
+          vaultId: "vault_A",
+          sourceId: "source_A",
+          resourceRef: SOURCE_A.resourceRef,
+          currentRevision: 1,
+          items: [makeItem(1)],
+          nextBeforeRevision: null,
+        });
+      }
+      if (path === "/api/v3/holdings/sources/source_A/notes/query") {
+        if (failNotesQuery)
+          return Response.json({ error: { code: "request_failed" } }, { status: 500 });
+        return Response.json({
+          contractVersion: CONTRACT,
+          profile: historyApi.HOLDINGS_NOTES_LIST_PROFILE,
+          vaultId: "vault_A",
+          sourceId: "source_A",
+          resourceRef: SOURCE_A.resourceRef,
+          items: storedNote ? [storedNote] : [],
+        });
+      }
+      if (path === "/api/v3/holdings/sources/source_A/snapshots/snapshot_1/note") {
+        putCalls.push(options.json);
+        storedNote = options.json.noteCarrier
+          ? {
+              snapshotId: "snapshot_1",
+              revision: 1,
+              sourceEpoch: 1,
+              noteCarrier: options.json.noteCarrier,
+              updatedAt: "2026-12-08T12:10:00Z",
+            }
+          : null;
+        return Response.json({
+          contractVersion: CONTRACT,
+          profile: historyApi.HOLDINGS_NOTE_PROFILE,
+          vaultId: "vault_A",
+          sourceId: "source_A",
+          resourceRef: SOURCE_A.resourceRef,
+          snapshotId: "snapshot_1",
+          revision: 1,
+          sourceEpoch: 1,
+          noteCarrier: options.json.noteCarrier,
+          updatedAt: options.json.noteCarrier ? "2026-12-08T12:10:00Z" : null,
+        });
+      }
+      return new Response("not found", { status: 404 });
+    },
+  };
+
+  const snap1 = makeFacts(1, 10, null);
+  const workspaceState = {
+    owner: "owner_A",
+    phase: "unlocked",
+    needsDeviceApproval: false,
+    vault: { vaultId: "vault_A", rootKeyId: "root_A" },
+    vaultGeneration: 1,
+    sources: [SOURCE_A],
+    selectedSourceId: "source_A",
+    newSource: false,
+    content: snap1,
+    openHoldingsSnapshot: async () => snap1,
+    openSnapshotNotes: async ({ items }) =>
+      items.map((item) => ({
+        snapshotId: item.snapshotId,
+        status: "ready",
+        note: "Initial note",
+        updatedAt: item.updatedAt,
+        errorCode: null,
+      })),
+    sealSnapshotNote: async () => ({ noteCarrier: carrierOk }),
+  };
+
+  const useHoldingsHistoryMod = compile(
+    "../components/useHoldingsHistory.ts",
+    {
+      react: h.react,
+      "@/components/AuthProvider": { useAuth: () => authState },
+      "@/lib/holdings-history": historyApi,
+    },
+    { AbortController },
+  );
+
+  let model;
+  const render = () => {
+    model = h.render(() => useHoldingsHistoryMod.useHoldingsHistory(workspaceState, true, 10));
+    return model;
+  };
+
+  render();
+  await settle(render);
+  assert.equal(model.entries.length, 1);
+  assert.deepEqual(
+    { ...model.notes.snapshot_1 },
+    {
+      status: "ready",
+      note: "Initial note",
+      updatedAt: "2026-12-08T12:00:00Z",
+      errorCode: null,
+    },
+  );
+
+  // Save updated note -> updates local state immediately.
+  const updated = await model.saveNote(model.entries[0].meta, "Updated note");
+  render();
+  assert.equal(updated.ok, true);
+  assert.equal(putCalls.length, 1);
+  assert.deepEqual(putCalls[0].noteCarrier, carrierOk);
+  assert.equal(model.notes.snapshot_1.note, "Updated note");
+
+  // Invalid note text -> rejected locally without network call.
+  const invalid = await model.saveNote(model.entries[0].meta, "a".repeat(281));
+  assert.deepEqual({ ...invalid }, { ok: false, errorCode: "invalid_note" });
+  assert.equal(putCalls.length, 1);
+
+  // Clear note -> sends noteCarrier: null and clears state.
+  const cleared = await model.saveNote(model.entries[0].meta, null);
+  render();
+  assert.equal(cleared.ok, true);
+  assert.equal(putCalls[1].noteCarrier, null);
+  assert.equal(model.notes.snapshot_1.note, null);
+
+  // Reloading when notes/query fails -> history entries stay ready and note shows error state.
+  failNotesQuery = true;
+  await model.reload();
+  await settle(render);
+  assert.equal(model.error, "");
+  assert.equal(model.entries.length, 1);
+  assert.equal(model.notes.snapshot_1.status, "error");
+
+  h.close();
+});

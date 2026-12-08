@@ -4,7 +4,14 @@ import {
   parseHoldingsView,
   type HoldingsViewExpected,
 } from "../holdings-view";
-import { holdingsHistoryRequest, parseHoldingsHistoryPage } from "../holdings-history";
+import {
+  holdingsHistoryRequest,
+  holdingsNotesQueryRequest,
+  holdingsNoteWriteRequest,
+  parseHoldingsHistoryPage,
+  parseHoldingsNoteResponse,
+  parseHoldingsNotesList,
+} from "../holdings-history";
 import { cancellationRequest, cancellationResponse } from "./upload-cancellation";
 
 import {
@@ -40,6 +47,8 @@ type Rule = {
   kind:
     | "view"
     | "history"
+    | "notes-query"
+    | "note-write"
     | "read"
     | "snapshot"
     | "mutation"
@@ -95,6 +104,28 @@ function ruleFor(
     )
       fail("insufficient_scope");
     return { path, rule: { kind: "history", max: 1024 } };
+  }
+  if (
+    request.method === "POST" &&
+    new RegExp(`^/api/v3/holdings/sources/${ID}/notes/query$`).test(path)
+  ) {
+    if (
+      request.headers.has("x-folioview-delegation") ||
+      request.headers.has("x-serverless-authorization")
+    )
+      fail("insufficient_scope");
+    return { path, rule: { kind: "notes-query", max: 4096 } };
+  }
+  if (
+    request.method === "PUT" &&
+    new RegExp(`^/api/v3/holdings/sources/${ID}/snapshots/${ID}/note$`).test(path)
+  ) {
+    if (
+      request.headers.has("x-folioview-delegation") ||
+      request.headers.has("x-serverless-authorization")
+    )
+      fail("insufficient_scope");
+    return { path, rule: { kind: "note-write", max: 12288 } };
   }
   if (
     (request.method === "GET" &&
@@ -165,6 +196,8 @@ async function transport(request: Request, rule: Rule, signal: AbortSignal) {
           : rule.kind !== "read" &&
             rule.kind !== "view" &&
             rule.kind !== "history" &&
+            rule.kind !== "notes-query" &&
+            rule.kind !== "note-write" &&
             rule.kind !== "synchronize" &&
             rule.kind !== "revision" &&
             name !== "x-folioview-authority-delegation";
@@ -190,23 +223,41 @@ async function transport(request: Request, rule: Rule, signal: AbortSignal) {
       token: auth.slice(7),
       viewExpected: undefined,
       historyExpected: undefined,
+      notesQueryExpected: undefined,
+      noteWriteExpected: undefined,
     };
   if (request.headers.get("content-type")?.split(";", 1)[0].toLowerCase() !== "application/json")
     fail("unsupported_media_type");
   const body = json(raw);
+  const pathParts = new URL(request.url).pathname.slice(PREFIX.length).split("/");
   let viewExpected: HoldingsViewExpected | undefined;
   let historyExpected:
     { sourceId: string; beforeRevision: number | null; limit: number } | undefined;
+  let notesQueryExpected: { sourceId: string; snapshotIds: string[] } | undefined;
+  let noteWriteExpected: { sourceId: string; snapshotId: string } | undefined;
   if (rule.kind === "view") {
-    if (holdingsViewRequest(body, new URL(request.url).pathname.slice(PREFIX.length).split("/")[5]))
-      viewExpected = body.expected;
+    if (holdingsViewRequest(body, pathParts[5])) viewExpected = body.expected;
     else return fail();
   } else if (rule.kind === "history") {
     if (holdingsHistoryRequest(body)) {
       historyExpected = {
-        sourceId: new URL(request.url).pathname.slice(PREFIX.length).split("/")[5],
+        sourceId: pathParts[5],
         beforeRevision: body.beforeRevision,
         limit: body.limit,
+      };
+    } else return fail();
+  } else if (rule.kind === "notes-query") {
+    if (holdingsNotesQueryRequest(body)) {
+      notesQueryExpected = {
+        sourceId: pathParts[5],
+        snapshotIds: body.snapshotIds,
+      };
+    } else return fail();
+  } else if (rule.kind === "note-write") {
+    if (holdingsNoteWriteRequest(body)) {
+      noteWriteExpected = {
+        sourceId: pathParts[5],
+        snapshotId: pathParts[7],
       };
     } else return fail();
   } else if (rule.kind === "cancellation") {
@@ -250,6 +301,8 @@ async function transport(request: Request, rule: Rule, signal: AbortSignal) {
     token: auth.slice(7),
     viewExpected,
     historyExpected,
+    notesQueryExpected,
+    noteWriteExpected,
   };
 }
 
@@ -339,11 +392,15 @@ export function createPortfolioProxy(options: Options = {}) {
       const config = portfolioConfiguration(env);
       if (!config) fail("authorization_unavailable");
       const { path, rule } = ruleFor(request, edgeOrigin);
-      const { headers, raw, token, viewExpected, historyExpected } = await transport(
-        request,
-        rule,
-        signal,
-      );
+      const {
+        headers,
+        raw,
+        token,
+        viewExpected,
+        historyExpected,
+        notesQueryExpected,
+        noteWriteExpected,
+      } = await transport(request, rule, signal);
       const uid = await verifyOwner(token, config!.project, signal);
       headers.set(
         "X-Serverless-Authorization",
@@ -364,6 +421,8 @@ export function createPortfolioProxy(options: Options = {}) {
       if (
         (rule.kind === "view" ||
           rule.kind === "history" ||
+          rule.kind === "notes-query" ||
+          rule.kind === "note-write" ||
           rule.kind === "synchronize" ||
           rule.kind === "revision" ||
           rule.cancel) &&
@@ -395,19 +454,39 @@ export function createPortfolioProxy(options: Options = {}) {
                     return false;
                   }
                 }
-              : rule.cancel
-                ? (value) =>
-                    cancellationResponse(
-                      "holdings",
-                      value,
-                      rule.cancel!.slot,
-                      rule.cancel!.id ?? headers.get("idempotency-key") ?? undefined,
-                    )
-                : rule.kind === "synchronize"
-                  ? (value) => synchronizedReceipt(value, path)
-                  : rule.kind === "revision"
-                    ? (value) => confirmedRevision(value, path)
-                    : undefined,
+              : rule.kind === "notes-query"
+                ? (value) => {
+                    try {
+                      if (!notesQueryExpected) return false;
+                      parseHoldingsNotesList(value, notesQueryExpected);
+                      return true;
+                    } catch {
+                      return false;
+                    }
+                  }
+                : rule.kind === "note-write"
+                  ? (value) => {
+                      try {
+                        if (!noteWriteExpected) return false;
+                        parseHoldingsNoteResponse(value, noteWriteExpected);
+                        return true;
+                      } catch {
+                        return false;
+                      }
+                    }
+                  : rule.cancel
+                    ? (value) =>
+                        cancellationResponse(
+                          "holdings",
+                          value,
+                          rule.cancel!.slot,
+                          rule.cancel!.id ?? headers.get("idempotency-key") ?? undefined,
+                        )
+                    : rule.kind === "synchronize"
+                      ? (value) => synchronizedReceipt(value, path)
+                      : rule.kind === "revision"
+                        ? (value) => confirmedRevision(value, path)
+                        : undefined,
         ),
         started,
       );

@@ -1,6 +1,10 @@
 "use client";
 import { holdingsViewRequest } from "@/lib/holdings-view";
-import { holdingsHistoryRequest } from "@/lib/holdings-history";
+import {
+  holdingsHistoryRequest,
+  holdingsNotesQueryRequest,
+  holdingsNoteWriteRequest,
+} from "@/lib/holdings-history";
 import { USER_RECOVERY_PROXY, userRecoveryRoute } from "@/lib/user-recovery-route";
 import { invitationRoute } from "@/lib/workspace-invitations";
 import { taskControlsRequest, taskDetailRequest } from "@/lib/task-detail-read";
@@ -197,6 +201,8 @@ type EncryptedRule = {
   taskDetail?: boolean;
   holdingsView?: string;
   holdingsHistory?: boolean;
+  holdingsNotesQuery?: boolean;
+  holdingsNoteWrite?: boolean;
 };
 function hubOwnerRule(path: string, method: PrivateMethod): EncryptedRule | null {
   if (path.length > 8192 || /[\\#]/.test(path)) return null;
@@ -505,6 +511,23 @@ function encryptedRule(
       maxBytes: 1024,
       holdingsHistory: true,
     };
+  if (method === "POST" && new RegExp(`^/api/v3/holdings/sources/${id}/notes/query$`).test(path))
+    return {
+      method: "POST",
+      keys: ["contractVersion", "snapshotIds"],
+      maxBytes: 4096,
+      holdingsNotesQuery: true,
+    };
+  if (
+    method === "PUT" &&
+    new RegExp(`^/api/v3/holdings/sources/${id}/snapshots/${id}/note$`).test(path)
+  )
+    return {
+      method: "PUT",
+      keys: ["contractVersion", "profile", "noteCarrier"],
+      maxBytes: 12288,
+      holdingsNoteWrite: true,
+    };
   if (
     method === "POST" &&
     new RegExp(`^/api/v2/holdings/sources/${id}/operation-cancellations$`).test(path)
@@ -565,6 +588,10 @@ function encryptedRequestHeaders(
   if (rule.holdingsView && !holdingsViewRequest(options.json, rule.holdingsView))
     throw new Error("Invalid private API request");
   if (rule.holdingsHistory && !holdingsHistoryRequest(options.json))
+    throw new Error("Invalid private API request");
+  if (rule.holdingsNotesQuery && !holdingsNotesQueryRequest(options.json))
+    throw new Error("Invalid private API request");
+  if (rule.holdingsNoteWrite && !holdingsNoteWriteRequest(options.json))
     throw new Error("Invalid private API request");
   if (rule.taskPackets) {
     const ids = (options.json as Record<string, unknown>).taskIds;

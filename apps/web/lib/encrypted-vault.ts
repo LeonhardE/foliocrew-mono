@@ -1808,6 +1808,24 @@ export class EncryptedVaultSession {
       return value;
     });
   }
+  async sealSnapshotNote(args: {
+    ref: Json;
+    snapshotId: string;
+    revision: number;
+    sourceEpoch: number;
+    note: string;
+  }) {
+    const g = this.generation;
+    const value = await this.rpc("sealSnapshotNote", args);
+    this.assert(g);
+    return value;
+  }
+  async openSnapshotNotes(args: { ref: Json; items: Json[] }) {
+    const g = this.generation;
+    const value = await this.rpc("openSnapshotNotes", args);
+    this.assert(g);
+    return value;
+  }
   private taskCenterKey(taskId: string) {
     if (!this.vaultId || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(taskId))
       throw new VaultError("invalid_data");

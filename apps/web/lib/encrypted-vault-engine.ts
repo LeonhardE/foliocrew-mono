@@ -48,6 +48,12 @@ export function createVaultKernel(
             case "verifyDisplayNameReceipt":
               result = await core.verifyDisplayNameReceipt(args);
               break;
+            case "sealSnapshotNote":
+              result = await core.sealSnapshotNote(args);
+              break;
+            case "openSnapshotNotes":
+              result = await core.openSnapshotNotes(args);
+              break;
             case "verifyTaskCenterState":
               result = await core.verifyTaskCenterState(args);
               break;
