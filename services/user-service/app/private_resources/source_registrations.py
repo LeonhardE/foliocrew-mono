@@ -45,6 +45,7 @@ def current_registry(
         now=now,
         allow_deleted=allow_deleted,
         prefetched=prefetched,
+        use_cache=use_cache,
     )
     scope = {key: evidence[key] for key in ("ownerSubject", "vaultId", "rootKeyId")}
     root = evidence["rootJwk"]

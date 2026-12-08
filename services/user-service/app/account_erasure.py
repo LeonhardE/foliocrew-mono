@@ -29,14 +29,19 @@ from .invitation_erasure import (
     joined_binding,
 )
 from .private_resources.archive_lifecycle import PrivateArchiveLifecycle
-from .private_resources.authority_cutover import ARCHIVE_RECORDS, HANDOVERS, WITNESSES
+from .private_resources.authority_cutover import (
+    ARCHIVE_RECORDS,
+    HANDOVERS,
+    WITNESSES,
+    clear_verified_start_cache,
+)
 from .private_resources.display_name_cleanup import NAMES, OPERATIONS, erase_retired_names
 from .private_resources.key_renewals import RECEIPTS
 from .private_resources.legacy_baselines import COLLECTION as BASELINES
-from .private_resources.legacy_baselines import LegacyVaultBaselines
+from .private_resources.legacy_baselines import LegacyVaultBaselines, clear_baseline_cache
 from .private_resources.recovery import COLLECTION as HEADS
 from .private_resources.registry_pages import COLLECTION as HISTORY
-from .private_resources.registry_pages import _index
+from .private_resources.registry_pages import _index, clear_history_cache
 from .private_resources.registry_retention import COLLECTION as RETENTION
 from .private_resources.registry_retention import RetiredRegistryScope
 from .private_resources.registry_updates import REGISTRY_MUTATIONS
@@ -200,6 +205,9 @@ def sqlite_erasure(path, subject, *, apply=False):
                 db.execute(f"DELETE FROM {table} WHERE {column}=?", (key,))
             if next(sqlite_rows(db, subject), None) is not None:
                 raise ErasureIncomplete("SQLite verification found retained User data.")
+            clear_baseline_cache()
+            clear_history_cache()
+            clear_verified_start_cache()
         return dict(sorted(Counter(table for table, _, _ in rows).items()))
 
 
@@ -277,6 +285,9 @@ def firestore_erasure(client, subject, *, apply, check_suspension):
         check_suspension()
         if next(firestore_rows(client, subject), None) is not None:
             raise ErasureIncomplete("Additional or recreated User records require reconciliation.")
+        clear_baseline_cache()
+        clear_history_cache()
+        clear_verified_start_cache()
     return dict(sorted(counts.items()))
 
 

@@ -1,5 +1,6 @@
 """Immutable verified registry entries and bounded, fixed-target recovery pages."""
 
+import copy
 import hashlib
 import time
 from collections import OrderedDict
@@ -23,6 +24,7 @@ from folioview_shared.identity import owner_key
 
 from ..firestore_reads import read_documents
 from ..resources import FirestoreUserResourceStore, ResourceUnavailable, SQLiteUserResourceStore
+from .legacy_baselines import store_cache_key
 from .recovery import ClosedModel, Identifier, RecoveryHeads, RegistryHead
 
 PROFILE = "folioview.owner-registry-page.v1"
@@ -30,10 +32,40 @@ ORIGINAL_HEAD_PROFILE = "folioview.owner-original-registry-head.v1"
 COLLECTION = "user_private_registry_history"
 MAX_ENTRY_BYTES = MAX_REGISTRY_BYTES + 1024
 MAX_PAGE_ENTRIES = 4
-HISTORY_READ_BATCH_SIZE = 12
+HISTORY_READ_BATCH_SIZE = 64
 _MAX_VERIFIED_SUCCESSOR_CACHE = 256
 _VERIFIED_SUCCESSOR_CACHE: OrderedDict[tuple, object] = OrderedDict()
 _VERIFIED_SUCCESSOR_LOCK = Lock()
+_MAX_HISTORY_ENTRY_CACHE = 1024
+_HISTORY_ENTRY_CACHE: OrderedDict[tuple, dict] = OrderedDict()
+_HISTORY_ENTRY_LOCK = Lock()
+
+
+def clear_history_cache():
+    with _HISTORY_ENTRY_LOCK:
+        _HISTORY_ENTRY_CACHE.clear()
+    with _VERIFIED_SUCCESSOR_LOCK:
+        _VERIFIED_SUCCESSOR_CACHE.clear()
+
+
+def evict_history_cache(store, owner, vault=None):
+    target_store = store_cache_key(store)
+    with _HISTORY_ENTRY_LOCK:
+        stale = [
+            key
+            for key in _HISTORY_ENTRY_CACHE
+            if key[0] == target_store and key[1] == owner and (vault is None or key[2] == vault)
+        ]
+        for key in stale:
+            _HISTORY_ENTRY_CACHE.pop(key, None)
+    with _VERIFIED_SUCCESSOR_LOCK:
+        stale = [
+            key
+            for key in _VERIFIED_SUCCESSOR_CACHE
+            if key[0] == owner and (vault is None or key[1] == vault)
+        ]
+        for key in stale:
+            _VERIFIED_SUCCESSOR_CACHE.pop(key, None)
 
 
 class RegistryPageRequest(ClosedModel):
@@ -138,7 +170,10 @@ class RegistryHistory:
         write(BoundedTransaction(self.store.client, max_attempts=2))
 
     def _entries(self, scope, epoch, sequences):
-        keys = [_index(scope["ownerSubject"], scope["vaultId"], epoch, n) for n in sequences]
+        seq_list = list(sequences)
+        if not seq_list:
+            return []
+        keys = [_index(scope["ownerSubject"], scope["vaultId"], epoch, n) for n in seq_list]
         if isinstance(self.store, SQLiteUserResourceStore):
             placeholders = ", ".join("?" for _ in keys)
             try:
@@ -164,7 +199,46 @@ class RegistryHistory:
                 doc["entry"] if type(doc) is dict and doc.keys() == {"entry"} else None
                 for doc in docs
             ]
-        return [self._entry(raw, sequence) for raw, sequence in zip(values, sequences, strict=True)]
+        return [self._entry(raw, sequence) for raw, sequence in zip(values, seq_list, strict=True)]
+
+    def _entries_cached(self, scope, epoch, sequences):
+        seq_list = list(sequences)
+        if not seq_list:
+            return []
+        store_key = store_cache_key(self.store)
+        resolved = {}
+        with _HISTORY_ENTRY_LOCK:
+            for sequence in seq_list:
+                cache_key = (
+                    store_key,
+                    scope["ownerSubject"],
+                    scope["vaultId"],
+                    epoch,
+                    sequence,
+                )
+                cached = _HISTORY_ENTRY_CACHE.get(cache_key)
+                if cached is not None:
+                    _HISTORY_ENTRY_CACHE.move_to_end(cache_key)
+                    resolved[sequence] = copy.deepcopy(cached)
+        missing = [sequence for sequence in seq_list if sequence not in resolved]
+        if missing:
+            fetched = self._entries(scope, epoch, missing)
+            with _HISTORY_ENTRY_LOCK:
+                for sequence, entry in zip(missing, fetched, strict=True):
+                    cache_key = (
+                        store_key,
+                        scope["ownerSubject"],
+                        scope["vaultId"],
+                        epoch,
+                        sequence,
+                    )
+                    _HISTORY_ENTRY_CACHE[cache_key] = copy.deepcopy(entry)
+                    _HISTORY_ENTRY_CACHE.move_to_end(cache_key)
+                    while len(_HISTORY_ENTRY_CACHE) > _MAX_HISTORY_ENTRY_CACHE:
+                        _HISTORY_ENTRY_CACHE.popitem(last=False)
+            for sequence, entry in zip(missing, fetched, strict=True):
+                resolved[sequence] = entry
+        return [resolved[sequence] for sequence in seq_list]
 
     @staticmethod
     def _verify_entry(entry, scope, epoch, memo, *, now, previous=None):
@@ -203,7 +277,12 @@ class RegistryHistory:
             registry.registry_sequence + 1, target_sequence + 1, HISTORY_READ_BATCH_SIZE
         ):
             numbers = range(first, min(target_sequence + 1, first + HISTORY_READ_BATCH_SIZE))
-            for entry in self._entries(scope, epoch, numbers):
+            batch = (
+                self._entries_cached(scope, epoch, numbers)
+                if use_cache
+                else self._entries(scope, epoch, numbers)
+            )
+            for entry in batch:
                 if entry["rootJwk"] != root:
                     raise ContractError("authorization_unavailable")
                 try:

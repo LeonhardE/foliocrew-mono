@@ -4,7 +4,7 @@
 def read_documents(client, transaction, references, *, maximum=4):
     if (
         type(maximum) is not int
-        or not 1 <= maximum <= 13
+        or not 1 <= maximum <= 64
         or type(references) not in {tuple, list}
         or not 1 <= len(references) <= maximum
     ):
