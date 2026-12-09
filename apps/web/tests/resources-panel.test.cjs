@@ -651,6 +651,7 @@ test("edit preview rounds unit prices to 2 decimals and displays cash change ent
 });
 
 test("save error alert renders inside preview section above confirm button without duplicating alert role", () => {
+  const labels = require("../messages/en.json").resources;
   const factsMod = resourceTest.compile("../lib/holdings-facts.ts");
   const baseSnapshot = factsMod.editHoldings({
     content: null,
@@ -703,7 +704,7 @@ test("save error alert renders inside preview section above confirm button witho
   const alertMatches = html.match(/role="alert"/g) ?? [];
   assert.equal(alertMatches.length, 1);
   const alertPos = html.indexOf('role="alert"');
-  const confirmPos = html.indexOf("Confirm and encrypt");
+  const confirmPos = html.indexOf(labels.confirmSave);
   assert.ok(alertPos !== -1 && confirmPos !== -1 && alertPos < confirmPos);
   assert.ok(html.includes(labels.errors.version_conflict));
 });
