@@ -57,6 +57,10 @@ function compile(file, imports = {}, globals = {}) {
         return require("./task-overview-helpers.cjs").request;
       if (name === "./WorkspacePanels")
         return require("./workspace-panel-helpers.cjs").panelStandins(imports);
+      if (name === "@/components/WorkspaceAccessBanner" && !Object.hasOwn(imports, name))
+        return { WorkspaceAccessBanner: () => null };
+      if (name === "@/components/InvitationRequestDialog" && !Object.hasOwn(imports, name))
+        return { InvitationRequestDialog: () => null };
       if (["./WorkspaceFeedback", "./ReportDialog"].includes(name))
         return require("./workspace-feedback-helpers.cjs").component(name, imports);
       if (name === "./public-market-json") return compile("../lib/public-market-json.ts");

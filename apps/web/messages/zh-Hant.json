@@ -1,6 +1,7 @@
 {
   "nav": {
     "invitationRequired": "需要收到邀請才能開啟工作區。",
+    "inviteRequiredItem": "{label}（需要邀請）",
     "skip": "跳到圖表",
     "home": "Foliocrew 首頁",
     "primary": "工作台導航",
@@ -127,7 +128,46 @@
     "removed": "已將 {symbol} 移出自選。",
     "actionsSymbol": "{symbol} 的操作",
     "delete": "移除",
-    "dismissNotification": "關閉通知"
+    "dismissNotification": "關閉通知",
+    "requestInvite": "尚未收到邀請？申請存取"
+  },
+  "access": {
+    "banner": {
+      "badge": "邀請制",
+      "guestBody": "公開行情可自由瀏覽；私人工作台功能需先受邀並登入 Google 帳戶。",
+      "deniedTitle": "此帳戶尚未受邀。",
+      "deniedBody": "目前登入的 Google 帳戶尚未加入 Foliocrew 工作區邀請名單。",
+      "blockedTitle": "工作區僅限受邀存取。",
+      "blockedBody": "請先申請邀請，或改用已受邀的 Google 帳戶登入以開啟私人頁面。",
+      "requestInvite": "申請邀請",
+      "signIn": "登入",
+      "tryAnotherAccount": "改用其他 Google 帳戶",
+      "dismiss": "收起提示"
+    },
+    "dialog": {
+      "eyebrow": "邀請制存取",
+      "title": "申請 Foliocrew 工作區邀請",
+      "close": "關閉對話框",
+      "intro": "請輸入將用於 Google 登入的主要 Gmail 地址；管理員核准後，邀請信將直接寄送至該信箱。",
+      "emailLabel": "主要 Gmail 地址",
+      "emailPlaceholder": "you@gmail.com",
+      "emailHint": "請使用主要 @gmail.com 地址（不支援加號別名）。",
+      "noteLabel": "補充說明（選填）",
+      "notePlaceholder": "簡要說明你的使用需求或投資研究情境",
+      "cancel": "取消",
+      "submit": "送出申請",
+      "submitting": "正在送出…",
+      "successTitle": "已收到申請",
+      "successBody": "若符合資格，{email} 的申請已排入審核佇列。核准後你將收到來自 {sender} 的邀請信件。",
+      "done": "完成",
+      "errors": {
+        "invalidEmail": "請輸入有效的 @gmail.com 主要信箱地址。",
+        "invalidNote": "補充說明請控制於 280 個純文字字元以內。",
+        "rateLimited": "近期送出次數過多，請稍後再試。",
+        "unavailable": "邀請申請通道暫時無法使用，請稍後再試。",
+        "failed": "送出失敗，請檢查網路連線後再試。"
+      }
+    }
   },
   "errors": {
     "marketRefreshSignIn": "登入後可手動更新行情。",
@@ -189,6 +229,31 @@
       "reissue": "再次邀請",
       "reissueFor": "再次邀請 {email}",
       "more": "顯示更多",
+      "requestsHeading": "待處理申請",
+      "refreshRequests": "重新整理申請",
+      "requestsEmpty": "目前沒有邀請申請。",
+      "moreRequests": "顯示更多申請",
+      "requestCountLabel": "已申請 {count} 次",
+      "approve": "核准並寄送邀請",
+      "dismiss": "略過",
+      "eraseRequest": "刪除記錄",
+      "approveFor": "核准並向 {email} 寄送邀請",
+      "dismissFor": "略過來自 {email} 的邀請申請",
+      "eraseRequestFor": "刪除 {email} 的申請記錄",
+      "confirmApprove": "確認核准並向 {email} 寄送工作區邀請？",
+      "confirmDismiss": "確認略過來自 {email} 的邀請申請？",
+      "confirmEraseRequest": "永久刪除 {email} 的邀請申請記錄？",
+      "requestStatus": {
+        "pending": "待處理",
+        "approved": "已核准",
+        "dismissed": "已略過"
+      },
+      "notificationStatus": {
+        "pending": "通知排隊中",
+        "notified": "已寄信提醒管理員",
+        "notify_failed": "管理員提醒寄送失敗",
+        "cap_reached": "今日提醒已達上限"
+      },
       "status": {
         "sending": "正在寄送",
         "send_failed": "寄送失敗",

@@ -6,7 +6,7 @@ import {
   holdingsNoteWriteRequest,
 } from "@/lib/holdings-history";
 import { USER_RECOVERY_PROXY, userRecoveryRoute } from "@/lib/user-recovery-route";
-import { invitationRoute } from "@/lib/workspace-invitations";
+import { INVITATION_REQUIRED_MESSAGE, invitationRoute } from "@/lib/workspace-invitations";
 import { taskControlsRequest, taskDetailRequest } from "@/lib/task-detail-read";
 import { taskOverviewRequest } from "@/lib/task-overview-request";
 import {
@@ -53,7 +53,7 @@ const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8
 // An unset service origin keeps the current deployment usable during migration.
 const USER_API_BASE_URL = process.env.NEXT_PUBLIC_USER_API_BASE_URL || API_BASE_URL;
 const CONFIG_API_BASE_URL = process.env.NEXT_PUBLIC_CONFIG_API_BASE_URL || API_BASE_URL;
-const INVITATION_MESSAGE = "Your Google account needs an invitation to access the workspace.";
+const INVITATION_MESSAGE = INVITATION_REQUIRED_MESSAGE;
 
 export type PrivateService = "user" | "config" | "portfolio" | "agent-hub" | "market";
 export const MANUAL_QUOTES_PATH = "/api/valuation/quotes/manual";

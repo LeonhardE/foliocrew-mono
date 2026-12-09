@@ -245,6 +245,7 @@ export function PersonalWatchlist({
   quotes = {},
   quotesLoading = false,
   onQuoteVisible,
+  onRequestInvite,
 }: {
   watchlist: WatchlistModel;
   selectedSymbol: string;
@@ -253,6 +254,7 @@ export function PersonalWatchlist({
   quotes?: Readonly<Record<string, StockSummary>>;
   quotesLoading?: boolean;
   onQuoteVisible?: (symbol: string) => void;
+  onRequestInvite?: () => void;
 }) {
   const t = useTranslations();
   const locale = useLocale();
@@ -272,6 +274,11 @@ export function PersonalWatchlist({
         <div className="watchlist-intro">
           <p>{t("watchlist.intro")}</p>
           <SignInToSave />
+          {onRequestInvite && (
+            <button className="text-button" type="button" onClick={onRequestInvite}>
+              {t("watchlist.requestInvite")}
+            </button>
+          )}
         </div>
       ) : (
         <>

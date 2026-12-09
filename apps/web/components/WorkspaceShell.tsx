@@ -35,6 +35,8 @@ import { PersonalWatchlist, WatchlistAction } from "@/components/PersonalWatchli
 import { useWatchlist } from "@/components/useWatchlist";
 import { useWatchlistQuotes } from "@/components/useWatchlistQuotes";
 import { WatchlistNotification } from "@/components/WatchlistNotification";
+import { WorkspaceAccessBanner } from "@/components/WorkspaceAccessBanner";
+import { InvitationRequestDialog } from "@/components/InvitationRequestDialog";
 import { clearInboxResultLink, isAgentConsentHandoff, readInboxResultLink } from "@/lib/inbox-link";
 import {
   candleRangeChangePercent,
@@ -552,7 +554,13 @@ export default function WorkspaceShell() {
   const taskRequestSerial = useRef(0);
   useEffect(() => setTaskRequest(null), [encryptedWorkspace.owner]);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [inviteRequestOpen, setInviteRequestOpen] = useState(false);
   const rangeTouched = useRef(false);
+  const showInviteRequest =
+    ownerConfigStatus === "ready" &&
+    Boolean(ownerCapabilities?.invitationRequired) &&
+    authStatus !== "authenticated";
+  const openInviteRequest = showInviteRequest ? () => setInviteRequestOpen(true) : undefined;
   useEffect(() => {
     if (activeView === "markets" && !rangeTouched.current) setRange(preferences.defaultChartRange);
   }, [activeView, preferences.defaultChartRange]);
@@ -901,6 +909,7 @@ export default function WorkspaceShell() {
                   quotes={watchlistQuotes.quotes}
                   quotesLoading={watchlistQuotes.loading}
                   onQuoteVisible={watchlistQuotes.requestQuote}
+                  onRequestInvite={openInviteRequest}
                 />
               )}
             </div>
@@ -947,6 +956,7 @@ export default function WorkspaceShell() {
         privateNavigationDisabled={privateNavigationDisabled}
         onNavigate={navigate}
         workspace={encryptedWorkspace}
+        onRequestInvite={openInviteRequest}
       />
       {!pickerOpen && activeView === "markets" && <WatchlistNotification watchlist={watchlist} />}
       <main className="workspace-content" id="workspace-content">
@@ -956,12 +966,10 @@ export default function WorkspaceShell() {
             <span className="sr-only">{t("account.checking")}</span>
           </div>
         ) : (
-          blockedView &&
-          ownerCapabilities?.invitationRequired && (
-            <p role="status" className="workspace-invitation-notice">
-              {t("nav.invitationRequired")}
-            </p>
-          )
+          <WorkspaceAccessBanner
+            blockedView={blockedView}
+            onRequestInvite={() => setInviteRequestOpen(true)}
+          />
         )}
         <div className="workspace-page" hidden={activeView !== "settings"}>
           {!privateNavigationDisabled && visited.current.has("settings") && (
@@ -1337,6 +1345,10 @@ export default function WorkspaceShell() {
         {renderPicker("mobile")}
         {pickerOpen && <WatchlistNotification watchlist={watchlist} />}
       </dialog>
+      <InvitationRequestDialog
+        open={inviteRequestOpen && showInviteRequest}
+        onClose={() => setInviteRequestOpen(false)}
+      />
     </div>
   );
 }

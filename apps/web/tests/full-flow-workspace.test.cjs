@@ -313,6 +313,8 @@ function flow({
       "@/components/InstrumentMetrics": { InstrumentMetrics: () => null },
       "@/components/FxRatesPanel": { __esModule: true, default: () => null },
       "@/components/WorkspaceSidebar": { WorkspaceSidebar: Sidebar },
+      "@/components/WorkspaceAccessBanner": { WorkspaceAccessBanner: () => null },
+      "@/components/InvitationRequestDialog": { InvitationRequestDialog: () => null },
       "@/components/useCachedMarketResource": {
         useCachedMarketResource(url) {
           if (url) marketReads.push(url);

@@ -59,6 +59,7 @@ export function WorkspaceSidebar({
   onNavigate,
   privateNavigationDisabled = false,
   workspace,
+  onRequestInvite,
 }: {
   activeView: WorkspaceView;
   onNavigate: (view: WorkspaceView) => void;
@@ -69,6 +70,7 @@ export function WorkspaceSidebar({
     peerUnlocked?: boolean;
     lock: () => void;
   };
+  onRequestInvite?: () => void;
 }) {
   const t = useTranslations();
   const [collapsed, setCollapsed] = useState(true);
@@ -226,7 +228,7 @@ export function WorkspaceSidebar({
                     aria-disabled="true"
                     aria-current={sidebarView === view ? "page" : undefined}
                     aria-label={label}
-                    title={compact ? label : undefined}
+                    title={t("nav.inviteRequiredItem", { label })}
                     className={styles.navItem}
                   >
                     {content}
@@ -268,6 +270,7 @@ export function WorkspaceSidebar({
                 ["unlocked", "needs-device", "renewal-only"].includes(workspace.phase)),
             )}
             onLock={workspace?.lock}
+            onRequestInvite={onRequestInvite}
           />
         </div>
       </div>

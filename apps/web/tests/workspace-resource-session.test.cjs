@@ -49,6 +49,7 @@ test("workspace navigation keeps one owner session without server transitions af
   const HistoryPanel = () => null;
   const InboxPanel = () => null;
   const TasksPanel = () => null;
+  const AccessBanner = () => null;
   const sharedWorkspace = { lock() {}, owner: "session_A", authenticated: true };
   const workspaceStarts = [];
   let pathname = "/";
@@ -148,6 +149,8 @@ test("workspace navigation keeps one owner session without server transitions af
       "@/components/InstrumentMetrics": { InstrumentMetrics: () => null },
       "@/components/FxRatesPanel": { __esModule: true, default: () => null },
       "@/components/WorkspaceSidebar": { WorkspaceSidebar: Sidebar },
+      "@/components/WorkspaceAccessBanner": { WorkspaceAccessBanner: AccessBanner },
+      "@/components/InvitationRequestDialog": { InvitationRequestDialog: () => null },
       "@/components/useCachedMarketResource": { useCachedMarketResource: noData },
       "@/components/useMarketResource": { useMarketResource: noData },
       "@/components/PersonalWatchlist": {
@@ -314,7 +317,8 @@ test("workspace navigation keeps one owner session without server transitions af
       find(tree, (node) => node.type === TasksPanel),
       null,
     );
-    assert.ok(find(tree, (node) => node.props?.children === "nav.invitationRequired"));
+    const accessBanner = find(tree, (node) => node.type === AccessBanner);
+    assert.ok(accessBanner && accessBanner.tree.props.blockedView === true);
     assert.equal(agentReads.at(-1), false);
     const before = historyCalls.length;
     sidebar.props.onNavigate("agents");
