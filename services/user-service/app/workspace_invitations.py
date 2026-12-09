@@ -12,6 +12,7 @@ from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from google.cloud import firestore
 from pydantic import RootModel
 from starlette.concurrency import run_in_threadpool
@@ -24,8 +25,16 @@ from folioview_shared.firestore import BoundedTransaction
 from folioview_shared.http import PrivateRoute
 from folioview_shared.identity import owner_key
 
-from .private_resources.api import _require_private_workload
+from .private_resources.api import _require_private_workload, require_owner_proxy
 from .resource_api import ResourceRoute, body
+from .workspace_invitation_requests import (
+    RATE_KEY,
+    InvitationRequestStore,
+    RequestRateLimited,
+    sanitize_request_note,
+    serialize_request,
+    submit_invitation_request,
+)
 from .workspace_invite_delivery import DeliveryUnconfirmed, send_invitation
 
 INVITATIONS = "user_workspace_invitations"
@@ -134,6 +143,9 @@ class InvitationStore:
             query = query.start_after({"__name__": self.collection.document(after)})
         return [item.to_dict() for item in query.stream(retry=None, timeout=4)]
 
+    def get(self, key: str) -> dict | None:
+        return self.collection.document(key).get(retry=None, timeout=4).to_dict()
+
     def admit(self, uid: str, google_subject: str, email: str, now: int, *, bind: bool) -> bool:
         membership = self.client.collection(MEMBERS).document(owner_key(uid))
         invitation = self.collection.document(invitation_id(email))
@@ -194,7 +206,12 @@ def _store(project: str, database: str) -> InvitationStore:
     return InvitationStore(firestore.Client(project=project, database=database))
 
 
-def get_invitation_store() -> InvitationStore:
+@lru_cache(maxsize=2)
+def _request_store(project: str, database: str) -> InvitationRequestStore:
+    return InvitationRequestStore(firestore.Client(project=project, database=database))
+
+
+def _checked_storage_target() -> tuple[str, str]:
     project = os.environ.get("FIREBASE_PROJECT_ID", "")
     database = os.environ.get("FIRESTORE_DATABASE", "")
     if (
@@ -209,10 +226,33 @@ def get_invitation_store() -> InvitationStore:
         )
     ):
         raise HTTPException(503, "Invitation storage is unavailable.")
-    return _store(project, database)
+    return project, database
 
 
+def get_invitation_store() -> InvitationStore:
+    return _store(*_checked_storage_target())
+
+
+def get_invitation_request_store() -> InvitationRequestStore:
+    return _request_store(*_checked_storage_target())
+
+
+_DEFAULT_REQUEST_STORE_DEP = get_invitation_request_store
 Store = Annotated[InvitationStore, Depends(get_invitation_store)]
+RequestStore = Annotated[InvitationRequestStore, Depends(get_invitation_request_store)]
+
+
+def _resolve_request_store(
+    request: Request, store: InvitationStore
+) -> InvitationRequestStore | None:
+    override = request.app.dependency_overrides.get(_DEFAULT_REQUEST_STORE_DEP)
+    if override is not None:
+        return override()
+    if get_invitation_request_store is not _DEFAULT_REQUEST_STORE_DEP:
+        return get_invitation_request_store()
+    if hasattr(store, "client"):
+        return InvitationRequestStore(store.client)
+    return None
 
 
 def start_delivery(
@@ -347,7 +387,87 @@ async def read_invitation_request(request: Request) -> tuple[str, str | None]:
 @router.post("")
 async def create_invitation(request: Request, admin: Admin, store: Store):
     email, revision = await read_invitation_request(request)
-    return await run_in_threadpool(deliver, store, invitation_id(email), email, revision)
+    result = await run_in_threadpool(deliver, store, invitation_id(email), email, revision)
+    if result["status"] in ("invited", "sending"):
+        req_store = _resolve_request_store(request, store)
+        if req_store is not None:
+            await run_in_threadpool(
+                req_store.mark_approved_if_pending, result["id"], int(time.time())
+            )
+    return result
+
+
+@router.get("/requests")
+def list_invitation_requests(admin: Admin, req_store: RequestStore, after: str | None = None):
+    rows = req_store.list_requests(_checked_id(after) if after is not None else None)
+    items = [serialize_request(row) for row in rows[:PAGE_SIZE]]
+    return {"items": items, "nextCursor": items[-1]["id"] if len(rows) > PAGE_SIZE else None}
+
+
+@router.post("/requests/{key}/{revision}/approve")
+async def approve_invitation_request(
+    key: str,
+    revision: str,
+    admin: Admin,
+    store: Store,
+    req_store: RequestStore,
+):
+    checked_key = _checked_id(key)
+    if not REVISION.fullmatch(revision):
+        raise HTTPException(404, "Invitation request unavailable.")
+    req_row = await run_in_threadpool(req_store.get_request, checked_key)
+    if req_row is None:
+        raise HTTPException(404, "Invitation request unavailable.")
+    if req_row.get("revision") != revision or req_row.get("status") != "pending":
+        raise HTTPException(409, "Invitation request has changed. Refresh the list.")
+    existing = await run_in_threadpool(store.get, checked_key)
+    now = int(time.time())
+    replace_revision = None
+    retry_revision = None
+    if existing is not None:
+        current = _serialize(existing, now)
+        if current["status"] in ("expired", "revoked"):
+            replace_revision = current["revision"]
+        elif current["canRetry"]:
+            retry_revision = current["revision"]
+    if retry_revision is not None:
+        invitation = await run_in_threadpool(deliver, store, checked_key, None, retry_revision)
+    else:
+        invitation = await run_in_threadpool(
+            deliver, store, checked_key, req_row["email"], replace_revision
+        )
+    updated_request = await run_in_threadpool(
+        req_store.mark_status, checked_key, revision, "approved", int(time.time())
+    )
+    return {"request": serialize_request(updated_request), "invitation": invitation}
+
+
+@router.post("/requests/{key}/{revision}/dismiss")
+def dismiss_invitation_request(
+    key: str,
+    revision: str,
+    admin: Admin,
+    req_store: RequestStore,
+):
+    checked_key = _checked_id(key)
+    if not REVISION.fullmatch(revision):
+        raise HTTPException(404, "Invitation request unavailable.")
+    updated = req_store.mark_status(checked_key, revision, "dismissed", int(time.time()))
+    return serialize_request(updated)
+
+
+@router.delete("/requests/{key}/{revision}", status_code=204)
+def delete_closed_invitation_request(
+    key: str,
+    revision: str,
+    admin: Admin,
+    req_store: RequestStore,
+):
+    checked_key = _checked_id(key)
+    if not REVISION.fullmatch(revision):
+        raise HTTPException(404, "Invitation request unavailable.")
+    req_store.delete_closed_request(checked_key, revision)
+    return Response(status_code=204)
 
 
 @router.post("/{key}/{revision}/retry")
@@ -387,6 +507,50 @@ def workspace_access(user: User):
 def require_workspace_member(user: User) -> None:
     if not workspace_access(user)["admitted"]:
         raise HTTPException(403, "A workspace invitation is required.")
+
+
+@internal.post("/requests")
+async def receive_invitation_request(request: Request, response: Response):
+    if (
+        os.environ.get("FOLIOCREW_INVITATIONS_ENABLED") != "1"
+        or os.environ.get("FOLIOCREW_WORKSPACE_ACCESS_RESTRICTED") != "1"
+    ):
+        raise ContractError("not_found")
+    require_owner_proxy(request)
+    payload = (await body(request, RootModel[dict[str, object]], maximum=3072)).root
+    keys = set(payload)
+    if (
+        keys
+        not in (
+            {"contractVersion", "email", "rateKey"},
+            {"contractVersion", "email", "note", "rateKey"},
+        )
+        or payload["contractVersion"] != CONTRACT_VERSION
+        or not isinstance(payload["rateKey"], str)
+        or not RATE_KEY.fullmatch(payload["rateKey"])
+    ):
+        raise ContractError("invalid_envelope")
+    try:
+        email = gmail_address(payload["email"])
+    except HTTPException:
+        raise ContractError("invalid_envelope") from None
+    note = sanitize_request_note(payload.get("note"))
+    req_store = get_invitation_request_store()
+    try:
+        await run_in_threadpool(
+            submit_invitation_request, req_store, email, note, payload["rateKey"]
+        )
+    except RequestRateLimited:
+        return JSONResponse(
+            status_code=429,
+            content={"code": "rate_limited"},
+            headers={"Cache-Control": "no-store", "X-FolioView-Contract": CONTRACT_VERSION},
+        )
+    return JSONResponse(
+        status_code=202,
+        content={"accepted": True},
+        headers={"Cache-Control": "no-store", "X-FolioView-Contract": CONTRACT_VERSION},
+    )
 
 
 @internal.post("/{action}")

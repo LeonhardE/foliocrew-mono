@@ -51,6 +51,7 @@ from .private_resources.source_registrations import SOURCE_REGISTRATIONS
 from .resource_versions import KINDS, version_key
 from .resources import COLLECTIONS, FirestoreUserResourceStore
 from .watchlist import fx_owner
+from .workspace_invitation_requests import INVITATION_REQUESTS
 from .workspace_invitations import INVITATIONS, MEMBERS, invitation_id
 
 
@@ -147,18 +148,24 @@ def verify_fixed(table, data, subject):
         raise ErasureIncomplete("Workspace membership is bound to another identity.")
 
 
+def _collect_delivery_ref(refs, row, field_name):
+    delivered = row.reference.get(field_paths=[field_name], timeout=30)
+    if not delivered.exists or delivered.update_time != row.update_time:
+        raise InvitationReviewRequired
+    value = delivered.to_dict().get(field_name)
+    if value is None:
+        return
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", value):
+        raise ErasureIncomplete("The delivery reference requires private operator review.")
+    refs.append(value)
+
+
 def delivery_refs(client, subject):
     refs = []
     for invite in firestore_invitations(client, subject):
-        delivered = invite.reference.get(field_paths=["providerMessageId"], timeout=30)
-        if not delivered.exists or delivered.update_time != invite.update_time:
-            raise InvitationReviewRequired
-        value = delivered.to_dict().get("providerMessageId")
-        if value is None:
-            continue
-        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", value):
-            raise ErasureIncomplete("The delivery reference requires private operator review.")
-        refs.append(value)
+        _collect_delivery_ref(refs, invite, "providerMessageId")
+    for request_row in firestore_invitation_requests(client, subject):
+        _collect_delivery_ref(refs, request_row, "adminProviderMessageId")
     return sorted(set(refs))
 
 
@@ -177,6 +184,14 @@ def sqlite_rows(db, subject):
         for key, raw in db.execute(f"SELECT owner,value FROM {INVITATIONS}"):
             if invitation_matches(key, strict_json_loads(raw, max_bytes=1_048_576), subject):
                 yield INVITATIONS, "owner", key
+    if INVITATION_REQUESTS in present:
+        for key, raw in db.execute(f"SELECT owner,value FROM {INVITATION_REQUESTS}"):
+            row = strict_json_loads(raw, max_bytes=1_048_576)
+            email = row.get("email")
+            if not isinstance(email, str) or not email.isascii() or key != invitation_id(email):
+                raise InvitationReviewRequired
+            if email == subject.email:
+                yield INVITATION_REQUESTS, "owner", key
     for table, field in INDEXED.items():
         if table in present:
             for (key,) in db.execute(
@@ -253,8 +268,21 @@ def firestore_invitations(client, subject):
         yield matched
 
 
+def firestore_invitation_requests(client, subject):
+    if not subject.email.isascii():
+        return
+    requests_collection = client.collection(INVITATION_REQUESTS)
+    current = invitation_id(subject.email)
+    row = requests_collection.document(current).get(field_paths=["email"], timeout=30)
+    if row.exists:
+        if row.to_dict().get("email") != subject.email:
+            raise InvitationReviewRequired
+        yield row
+
+
 def firestore_rows(client, subject):
     yield from firestore_invitations(client, subject)
+    yield from firestore_invitation_requests(client, subject)
     owner = owner_key(subject.uid)
     refs = [client.collection(table).document(key) for table, key in fixed_keys(subject)]
     for row in client.get_all(refs, field_paths=["email", "googleSubject"], timeout=30):
