@@ -5,6 +5,7 @@
     "primary": "Workspace navigation",
     "markets": "Markets",
     "invitationRequired": "An invitation is required to open the workspace.",
+    "inviteRequiredItem": "{label} (Invite required)",
     "settings": "Settings",
     "workspace": "Your investing workspace",
     "tagline": "A clearer view of your investments.",
@@ -127,7 +128,46 @@
     "removed": "{symbol} removed from your watchlist.",
     "actionsSymbol": "Actions for {symbol}",
     "delete": "Remove",
-    "dismissNotification": "Dismiss notification"
+    "dismissNotification": "Dismiss notification",
+    "requestInvite": "Need an invite? Request access"
+  },
+  "access": {
+    "banner": {
+      "badge": "Invite-only",
+      "guestBody": "Market browsing is open to everyone. Sign in requires an invited Google account.",
+      "deniedTitle": "Invitation required.",
+      "deniedBody": "This Google account is not yet invited to the Foliocrew workspace.",
+      "blockedTitle": "Invite-only workspace.",
+      "blockedBody": "Request an invitation or sign in with an invited Google account to open private views.",
+      "requestInvite": "Request invite",
+      "signIn": "Sign in",
+      "tryAnotherAccount": "Try another Google account",
+      "dismiss": "Dismiss notice"
+    },
+    "dialog": {
+      "eyebrow": "Invite-only access",
+      "title": "Request a Foliocrew invite",
+      "close": "Close dialog",
+      "intro": "Enter the primary Gmail address you will use to sign in with Google. Approved invitations are sent directly to your inbox.",
+      "emailLabel": "Primary Gmail address",
+      "emailPlaceholder": "you@gmail.com",
+      "emailHint": "Use your primary @gmail.com address (plus aliases are not accepted).",
+      "noteLabel": "Optional note",
+      "notePlaceholder": "Briefly share how you plan to use Foliocrew",
+      "cancel": "Cancel",
+      "submit": "Submit request",
+      "submitting": "Submitting…",
+      "successTitle": "Request received",
+      "successBody": "If eligible, your request for {email} has been queued for review. Once approved, an invitation email from {sender} will arrive in your inbox.",
+      "done": "Done",
+      "errors": {
+        "invalidEmail": "Enter a valid primary @gmail.com address.",
+        "invalidNote": "Keep the optional note under 280 plain-text characters.",
+        "rateLimited": "Too many requests were sent recently. Please try again later.",
+        "unavailable": "Invite requests are temporarily unavailable. Please try again later.",
+        "failed": "Could not submit your request. Please check your connection and try again."
+      }
+    }
   },
   "errors": {
     "marketRefreshSignIn": "Sign in to request a market data refresh.",
@@ -189,6 +229,31 @@
       "reissue": "Invite again",
       "reissueFor": "Invite {email} again",
       "more": "Show more",
+      "requestsHeading": "Pending requests",
+      "refreshRequests": "Refresh requests",
+      "requestsEmpty": "No invitation requests yet.",
+      "moreRequests": "Show more requests",
+      "requestCountLabel": "{count} requests",
+      "approve": "Approve & send",
+      "dismiss": "Dismiss",
+      "eraseRequest": "Delete record",
+      "approveFor": "Approve and send invitation to {email}",
+      "dismissFor": "Dismiss invitation request from {email}",
+      "eraseRequestFor": "Delete invitation request record for {email}",
+      "confirmApprove": "Approve and send an invitation to {email}?",
+      "confirmDismiss": "Dismiss the invitation request from {email}?",
+      "confirmEraseRequest": "Permanently delete the request record for {email}?",
+      "requestStatus": {
+        "pending": "Pending",
+        "approved": "Approved",
+        "dismissed": "Dismissed"
+      },
+      "notificationStatus": {
+        "pending": "Alert queued",
+        "notified": "Admin notified",
+        "notify_failed": "Admin alert failed",
+        "cap_reached": "Daily alert cap reached"
+      },
       "status": {
         "sending": "Sending",
         "send_failed": "Sending failed",

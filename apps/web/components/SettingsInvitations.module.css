@@ -107,6 +107,27 @@
   font-size: 13px;
 }
 
+.section {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.details {
+  display: grid;
+  flex: 1 1 260px;
+  gap: 4px;
+  min-width: 0;
+}
+
+.note {
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .error,
 .status {
   font-size: 13px;

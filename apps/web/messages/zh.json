@@ -1,6 +1,7 @@
 {
   "nav": {
     "invitationRequired": "需要收到邀请才能打开工作区。",
+    "inviteRequiredItem": "{label}（需要邀请）",
     "skip": "跳到图表",
     "home": "Foliocrew 首页",
     "primary": "工作台导航",
@@ -127,7 +128,46 @@
     "removed": "已将 {symbol} 移出自选。",
     "actionsSymbol": "{symbol} 的操作",
     "delete": "移除",
-    "dismissNotification": "关闭通知"
+    "dismissNotification": "关闭通知",
+    "requestInvite": "还没有邀请？申请访问"
+  },
+  "access": {
+    "banner": {
+      "badge": "邀请制",
+      "guestBody": "公开行情可自由浏览；私人工作台功能需先受邀并登录 Google 账号。",
+      "deniedTitle": "该账号尚未受邀。",
+      "deniedBody": "当前 Google 账号暂未加入 Foliocrew 工作区邀请名单。",
+      "blockedTitle": "工作区仅限受邀访问。",
+      "blockedBody": "请先申请邀请，或使用已受邀的 Google 账号登录以访问私人页面。",
+      "requestInvite": "申请邀请",
+      "signIn": "登录",
+      "tryAnotherAccount": "换个 Google 账号",
+      "dismiss": "收起提示"
+    },
+    "dialog": {
+      "eyebrow": "邀请制准入",
+      "title": "申请 Foliocrew 工作区邀请",
+      "close": "关闭弹窗",
+      "intro": "请填写你将用于 Google 登录的主 Gmail 邮箱；管理员批准后，邀请邮件将直接发送到该邮箱。",
+      "emailLabel": "主 Gmail 地址",
+      "emailPlaceholder": "you@gmail.com",
+      "emailHint": "请填写主 @gmail.com 地址（不支持加号别名）。",
+      "noteLabel": "补充说明（可选）",
+      "notePlaceholder": "简单说明你的使用需求或投资研究场景",
+      "cancel": "取消",
+      "submit": "提交申请",
+      "submitting": "正在提交…",
+      "successTitle": "已收到申请",
+      "successBody": "如符合条件，{email} 的申请已进入审核队列。批准后你将收到来自 {sender} 的邀请邮件。",
+      "done": "完成",
+      "errors": {
+        "invalidEmail": "请输入有效的 @gmail.com 主邮箱地址。",
+        "invalidNote": "补充说明请控制在 280 个纯文本字符以内。",
+        "rateLimited": "近期提交次数过多，请稍后再试。",
+        "unavailable": "邀请申请通道暂不可用，请稍后再试。",
+        "failed": "提交失败，请检查网络连接后重试。"
+      }
+    }
   },
   "errors": {
     "marketRefreshSignIn": "登录后可手动更新行情。",
@@ -189,6 +229,31 @@
       "reissue": "再次邀请",
       "reissueFor": "再次邀请 {email}",
       "more": "显示更多",
+      "requestsHeading": "待处理申请",
+      "refreshRequests": "刷新申请列表",
+      "requestsEmpty": "暂无邀请申请。",
+      "moreRequests": "显示更多申请",
+      "requestCountLabel": "已申请 {count} 次",
+      "approve": "批准并发送邀请",
+      "dismiss": "忽略",
+      "eraseRequest": "删除记录",
+      "approveFor": "批准申请并向 {email} 发送邀请",
+      "dismissFor": "忽略来自 {email} 的邀请申请",
+      "eraseRequestFor": "删除 {email} 的申请记录",
+      "confirmApprove": "确认批准并向 {email} 发送工作区邀请？",
+      "confirmDismiss": "确认忽略来自 {email} 的邀请申请？",
+      "confirmEraseRequest": "永久删除 {email} 的邀请申请记录？",
+      "requestStatus": {
+        "pending": "待处理",
+        "approved": "已批准",
+        "dismissed": "已忽略"
+      },
+      "notificationStatus": {
+        "pending": "通知排队中",
+        "notified": "已邮件提醒管理员",
+        "notify_failed": "管理员提醒发送失败",
+        "cap_reached": "今日提醒已达上限"
+      },
       "status": {
         "sending": "正在发送",
         "send_failed": "发送失败",

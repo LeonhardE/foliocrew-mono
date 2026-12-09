@@ -338,6 +338,8 @@ function renderDashboard({
     "@/components/WorkspaceSidebar": {
       WorkspaceSidebar: () => jsxRuntime.jsx("nav", { children: "Workspace navigation" }),
     },
+    "@/components/WorkspaceAccessBanner": { WorkspaceAccessBanner: () => null },
+    "@/components/InvitationRequestDialog": { InvitationRequestDialog: () => null },
     "@/components/useWatchlist": {
       useWatchlist: () => ({ authenticated: watchlistItems.length > 0, items: watchlistItems }),
     },

@@ -68,6 +68,7 @@
       c5b: "CLOUD KMS 信封",
       c5c: "定时零明文落盘",
       enter: "进入工作台",
+      accessNote: "邀请制工作台 · 公开行情免费浏览，进入工作台即可申请邀请",
       demo: "运行交互演示",
       deck: "Foliocrew 产品介绍",
       s0: "概览",
@@ -140,6 +141,7 @@
       policies: "網站政策",
       privacyPolicy: "隱私權政策",
       termsOfService: "服務條款",
+      accessNote: "邀請制工作台 · 公開行情免費瀏覽，進入工作台即可申請邀請",
     },
   };
   const scopeCopy = {

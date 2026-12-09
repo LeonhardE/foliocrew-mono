@@ -29,7 +29,7 @@ function GoogleMark() {
   );
 }
 
-function AccountIcon({ kind }: { kind: "user" | "sign-out" | "retry" | "notice" }) {
+function AccountIcon({ kind }: { kind: "user" | "sign-out" | "retry" | "notice" | "invite" }) {
   return (
     <svg
       aria-hidden="true"
@@ -55,6 +55,11 @@ function AccountIcon({ kind }: { kind: "user" | "sign-out" | "retry" | "notice" 
         <>
           <path d="M20 7v5h-5M4 17v-5h5" />
           <path d="M6.1 7a7 7 0 0 1 11.7-1L20 9M4 15l2.2 3A7 7 0 0 0 18 17" />
+        </>
+      ) : kind === "invite" ? (
+        <>
+          <rect x="3" y="5" width="18" height="14" rx="2" />
+          <path d="m4 7 8 6 8-6" />
         </>
       ) : (
         <>
@@ -100,10 +105,12 @@ export function AccountControls({
   collapsed = false,
   canLock = false,
   onLock,
+  onRequestInvite,
 }: {
   collapsed?: boolean;
   canLock?: boolean;
   onLock?: () => void;
+  onRequestInvite?: () => void;
 }) {
   const t = useTranslations();
   const locale = useLocale();
@@ -204,17 +211,31 @@ export function AccountControls({
             </button>
           </>
         ) : (
-          <button
-            className={styles.button}
-            disabled={pending || status === "unavailable"}
-            onClick={() => void signIn()}
-            type="button"
-            title={statusText ?? t("account.signIn")}
-            aria-label={statusText ?? t("account.signIn")}
-          >
-            <GoogleMark />
-            {!collapsed && <span>{statusText ?? t("account.signIn")}</span>}
-          </button>
+          <>
+            <button
+              className={styles.button}
+              disabled={pending || status === "unavailable"}
+              onClick={() => void signIn()}
+              type="button"
+              title={statusText ?? t("account.signIn")}
+              aria-label={statusText ?? t("account.signIn")}
+            >
+              <GoogleMark />
+              {!collapsed && <span>{statusText ?? t("account.signIn")}</span>}
+            </button>
+            {onRequestInvite && (
+              <button
+                className={styles.button}
+                onClick={onRequestInvite}
+                type="button"
+                title={t("access.banner.requestInvite")}
+                aria-label={t("access.banner.requestInvite")}
+              >
+                <AccountIcon kind="invite" />
+                {!collapsed && <span>{t("access.banner.requestInvite")}</span>}
+              </button>
+            )}
+          </>
         )}
       </div>
     </div>
