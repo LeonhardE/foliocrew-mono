@@ -370,6 +370,24 @@ function Workspace({
     (importOpen || !model.content || Boolean(model.preview) || model.newSource) &&
     !["edit", "manual"].includes(model.preview?.intent ?? "");
   const errorKey = `errors.${model.error}`;
+  const errorAlert = model.error ? (
+    <div className={styles.error} role="alert">
+      <p>
+        {t.has(errorKey) ? t(errorKey) : t("errors.generic")}
+        {model.errorRow ? ` · ${t("row", { row: model.errorRow })}` : ""}
+      </p>
+      {model.authenticated && model.configured && (
+        <button
+          className={styles.secondary}
+          type="button"
+          disabled={busy}
+          onClick={() => void (model.phase === "unlocked" ? model.readStored() : model.reload())}
+        >
+          {t("reloadWorkspace")}
+        </button>
+      )}
+    </div>
+  ) : null;
   const choose = (files: FileList | null) => {
     setDragging(false);
     setDropError("");
@@ -848,6 +866,7 @@ function Workspace({
                   onChange={(e) => setEditNote(e.target.value)}
                 />
               </label>
+              {errorAlert}
               <div className={styles.confirm}>
                 <p>{t("editing.shareAfterSave")}</p>
                 <button
@@ -954,26 +973,7 @@ function Workspace({
           hasContent={Boolean(model.content || model.preview)}
           label={t(model.hasPending ? "retrying" : "saving")}
         />
-        {model.error && (
-          <div className={styles.error} role="alert">
-            <p>
-              {t.has(errorKey) ? t(errorKey) : t("errors.generic")}
-              {model.errorRow ? ` · ${t("row", { row: model.errorRow })}` : ""}
-            </p>
-            {model.authenticated && model.configured && (
-              <button
-                className={styles.secondary}
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  void (model.phase === "unlocked" ? model.readStored() : model.reload())
-                }
-              >
-                {t("reloadWorkspace")}
-              </button>
-            )}
-          </div>
-        )}
+        {!preview && errorAlert}
         {holdingsSyncStatus && (
           <div className={styles.note} role="status">
             <p>{t(`taskSync.${holdingsSyncStatus}`)}</p>

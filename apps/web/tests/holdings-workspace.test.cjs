@@ -199,6 +199,7 @@ function harness({
   let mutationFail = null;
   let synchronizeFail = false;
   let mutationHold = null;
+  let advanceAuthoritySync = false;
   let sourceCreateFailure = null;
   let mutationPrepares = 0;
   let mutationFinishes = 0;
@@ -1077,6 +1078,10 @@ function harness({
       );
     if (route.endsWith("/authority-sync")) {
       const meta = sourceState(route.split("/")[5]);
+      if (advanceAuthoritySync) {
+        advanceAuthoritySync = false;
+        meta.authorityVersion++;
+      }
       return new Response(
         JSON.stringify({
           contractVersion: CONTRACT,
@@ -1399,6 +1404,9 @@ function harness({
     },
     holdMutation(value) {
       mutationHold = value;
+    },
+    advanceAuthorityOnNextSync(value = true) {
+      advanceAuthoritySync = value;
     },
     failSourceCreate(value) {
       sourceCreateFailure = value;
@@ -5231,5 +5239,58 @@ test("unlock invokes Passkey before waiting on readCurrent and aborts/zeros stal
   await job;
   assert.equal(h.render().phase, "unlocked");
   assert.equal(h.counts().passkeyCalls, 2);
+  h.unmount();
+});
+
+test("save succeeds when its own authority-sync advances authorityVersion, while pre-existing external authority bumps still reject with version_conflict", async () => {
+  const h = harness();
+  h.useCoherentSnapshot();
+  await unlocked(h);
+  await h.render().importFile(file);
+  await h.render().save();
+  const model = h.render();
+  const current = model.content;
+  assert.ok(current);
+  const accountId = current.data.accounts[0].accountId;
+
+  // 1. Own authority-sync advancing authorityVersion from V to V + 1 during save() succeeds.
+  assert.equal(
+    model.stageCashEdit(
+      { accountId, balances: [{ currency: "CAD", cashBalance: "123.45" }] },
+      current.data.snapshotId,
+      undefined,
+      model.editScope,
+    ),
+    true,
+  );
+  const commitsBefore = h.commits.length;
+  const sealsBefore = h.counts().seals;
+  h.advanceAuthorityOnNextSync();
+  await h.render().save();
+  assert.equal(h.render().error, "");
+  assert.equal(h.render().preview, null);
+  assert.equal(h.commits.length, commitsBefore + 1);
+  assert.equal(h.counts().seals, sealsBefore + 1);
+
+  // 2. External authorityVersion bump before save() still fails closed with version_conflict.
+  const latest = h.render();
+  assert.ok(latest.content);
+  assert.equal(
+    latest.stageCashEdit(
+      { accountId, balances: [{ currency: "CAD", cashBalance: "456.78" }] },
+      latest.content.data.snapshotId,
+      undefined,
+      latest.editScope,
+    ),
+    true,
+  );
+  const commitsBeforeConflict = h.commits.length;
+  const sealsBeforeConflict = h.counts().seals;
+  h.sourceState(latest.selectedSourceId).authorityVersion++;
+  await h.render().save();
+  assert.equal(h.render().error, "version_conflict");
+  assert.equal(h.commits.length, commitsBeforeConflict);
+  assert.equal(h.counts().seals, sealsBeforeConflict);
+  assert.ok(h.render().preview);
   h.unmount();
 });

@@ -649,3 +649,61 @@ test("edit preview rounds unit prices to 2 decimals and displays cash change ent
   assert.ok(cashHtml.includes("1,000.00 CAD"));
   assert.ok(cashHtml.includes("1,000.00"));
 });
+
+test("save error alert renders inside preview section above confirm button without duplicating alert role", () => {
+  const factsMod = resourceTest.compile("../lib/holdings-facts.ts");
+  const baseSnapshot = factsMod.editHoldings({
+    content: null,
+    base: null,
+    snapshotId: "snap_1",
+    at: "2026-11-14T06:00:00Z",
+    newAccount: { accountId: "acc_1", displayName: "TFSA" },
+    edit: {
+      accountId: "acc_1",
+      assetId: null,
+      instrument: {
+        symbol: "AAPL",
+        market: "XNAS",
+        currency: "USD",
+        name: "Apple",
+        assetType: "stock",
+      },
+      quantity: "2",
+      unitCost: "100",
+    },
+  });
+  const withCash = factsMod.editCash({
+    content: baseSnapshot,
+    base: { snapshotId: "snap_1", sourceRevision: 1 },
+    snapshotId: "snap_2",
+    at: "2026-11-14T07:00:00Z",
+    edit: {
+      accountId: "acc_1",
+      balances: [{ currency: "CAD", cashBalance: "500" }],
+    },
+  });
+  const html = render({
+    ...managed,
+    content: baseSnapshot,
+    error: "version_conflict",
+    preview: {
+      brokerId: "manual",
+      reportType: "holdings_snapshot",
+      adapterId: "manual-holdings-v2",
+      reportDate: null,
+      resourceContent: withCash,
+      intent: "edit",
+      changes: factsMod.holdingsChanges(baseSnapshot, withCash),
+      selectedAccountIds: ["acc_1"],
+      accounts: [],
+      warnings: [],
+      stats: { inputRows: 0, positions: 1, excluded: 0, duplicates: 0, accounts: 1, totals: {} },
+    },
+  });
+  const alertMatches = html.match(/role="alert"/g) ?? [];
+  assert.equal(alertMatches.length, 1);
+  const alertPos = html.indexOf('role="alert"');
+  const confirmPos = html.indexOf("Confirm and encrypt");
+  assert.ok(alertPos !== -1 && confirmPos !== -1 && alertPos < confirmPos);
+  assert.ok(html.includes(labels.errors.version_conflict));
+});

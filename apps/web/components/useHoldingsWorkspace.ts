@@ -1195,6 +1195,10 @@ export function useHoldingsWorkspace(
         !positive(result.authorityVersion)
       )
         throw new WorkspaceError("invalid_response");
+      return {
+        sourceEpoch: result.sourceEpoch as number,
+        authorityVersion: result.authorityVersion as number,
+      };
     },
     [api],
   );
@@ -2573,6 +2577,7 @@ export function useHoldingsWorkspace(
             newSource: false,
           }));
         }
+        let beforeAuthorityVersion: number | null = null;
         if (!created) {
           const before = sourceMetadata(
             await api(
@@ -2588,8 +2593,9 @@ export function useHoldingsWorkspace(
           if (await instance.loadSourceMutation(source.resourceRef.resourceId))
             throw new WorkspaceError("source_mutation_pending");
           assertActive();
+          beforeAuthorityVersion = before.authorityVersion;
         }
-        await sync(source, signal, refreshed.vault);
+        const synced = await sync(source, signal, refreshed.vault);
         assertActive();
         if (creationPacket) {
           await instance.finishSourceCreation(creationPacket, source, signal);
@@ -2628,7 +2634,9 @@ export function useHoldingsWorkspace(
                 ? base.sourceId !== source.resourceRef.resourceId ||
                   base.incarnation !== source.resourceRef.incarnation ||
                   base.sourceEpoch !== source.sourceEpoch ||
-                  base.authorityVersion !== currentMetadata.authorityVersion ||
+                  beforeAuthorityVersion !== base.authorityVersion ||
+                  synced.authorityVersion < base.authorityVersion ||
+                  currentMetadata.authorityVersion !== synced.authorityVersion ||
                   base.snapshotId !== currentMetadata.snapshotId ||
                   base.sourceRevision !== currentMetadata.revision
                 : currentMetadata.revision !== 0
