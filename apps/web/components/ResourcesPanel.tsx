@@ -324,7 +324,8 @@ function Workspace({
   const [importOpen, setImportOpen] = useState(false),
     [dragging, setDragging] = useState(false),
     [dropError, setDropError] = useState(""),
-    [importName, setImportName] = useState("");
+    [importName, setImportName] = useState(""),
+    [editNote, setEditNote] = useState("");
   const [editing, setEditing] = useState<
     | {
         kind: "position";
@@ -345,6 +346,9 @@ function Workspace({
   const hiddenHistory =
     model.sourceMetadata?.state === "deleted" || model.sourceMutation?.action === "delete";
   const preview = hiddenHistory ? null : model.preview;
+  useEffect(() => {
+    if (!preview) setEditNote("");
+  }, [preview]);
   const missingStoredContent = storedContentMissing(model);
   const canImport =
     model.authenticated &&
@@ -384,6 +388,7 @@ function Workspace({
               throw Error("display_name_pending");
           }
         : undefined,
+      editNote,
     );
   return (
     <>
@@ -833,6 +838,16 @@ function Workspace({
                 </details>
               )}
               <Holdings content={preview.resourceContent} />
+              <label className={styles.importName}>
+                {t("history.noteOptionalLabel")}
+                <input
+                  maxLength={280}
+                  value={editNote}
+                  placeholder={t("history.notePlaceholder")}
+                  disabled={busy || model.hasPending}
+                  onChange={(e) => setEditNote(e.target.value)}
+                />
+              </label>
               <div className={styles.confirm}>
                 <p>{t("editing.shareAfterSave")}</p>
                 <button

@@ -1644,6 +1644,7 @@ test("PersistentOwner MCP v4 and direct slot enrollment issue task_orchestrate o
       "encrypted-types",
       "encrypted-user-recovery",
       "encrypted-display-names",
+      "encrypted-snapshot-notes",
       "encrypted-core",
       "reference-history",
       "encrypted-persistent",

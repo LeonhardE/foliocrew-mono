@@ -293,4 +293,107 @@ test("buildHoldingsHistoryEntry, verifyHistoryLink, summarizeHoldingsChanges, an
   });
   assert.deepEqual([...output], [10, 20, 30, 40, 50, 60]);
   assert.ok(maxSeen <= 2);
+
+  assert.equal(
+    historyApi.holdingsNotesQueryPath("source_A"),
+    "/api/v3/holdings/sources/source_A/notes/query",
+  );
+  assert.equal(
+    historyApi.holdingsNotePath("source_A", "snap_1"),
+    "/api/v3/holdings/sources/source_A/snapshots/snap_1/note",
+  );
+  assert.equal(historyApi.normalizeSnapshotNoteInput("  hello\r\nworld  "), "hello\nworld");
+  assert.equal(historyApi.isValidSnapshotNoteText("hello\nworld"), true);
+  assert.equal(historyApi.isValidSnapshotNoteText(""), false);
+  assert.equal(historyApi.isValidSnapshotNoteText("a".repeat(281)), false);
+  assert.equal(historyApi.isValidSnapshotNoteText("bad\u0007bell"), false);
+  assert.equal(
+    historyApi.holdingsNotesQueryRequest({
+      contractVersion: historyApi.CONTRACT,
+      snapshotIds: ["snap_1", "snap_2"],
+    }),
+    true,
+  );
+  assert.equal(
+    historyApi.holdingsNotesQueryRequest({
+      contractVersion: historyApi.CONTRACT,
+      snapshotIds: ["snap_1", "snap_1"],
+    }),
+    false,
+  );
+  assert.equal(
+    historyApi.holdingsNoteWriteRequest({
+      contractVersion: historyApi.CONTRACT,
+      profile: historyApi.HOLDINGS_NOTE_PROFILE,
+      noteCarrier: null,
+    }),
+    true,
+  );
+  const validCarrier = { protected: "cHJvdA", payload: "cGF5", signature: "c2ln" };
+  const parsedNotes = historyApi.parseHoldingsNotesList(
+    {
+      contractVersion: historyApi.CONTRACT,
+      profile: historyApi.HOLDINGS_NOTES_LIST_PROFILE,
+      vaultId: "vault_A",
+      sourceId: "source_A",
+      resourceRef: {
+        kind: "holdings",
+        sourceService: "portfolio",
+        resourceId: "source_A",
+        incarnation: "inc_A",
+      },
+      items: [
+        {
+          snapshotId: "snap_2",
+          revision: 2,
+          sourceEpoch: 1,
+          noteCarrier: validCarrier,
+          updatedAt: "2026-12-08T12:00:00Z",
+        },
+      ],
+    },
+    { sourceId: "source_A", vaultId: "vault_A", snapshotIds: ["snap_2", "snap_1"] },
+  );
+  assert.equal(parsedNotes.items.length, 1);
+  assert.throws(
+    () =>
+      historyApi.parseHoldingsNotesList(
+        {
+          ...parsedNotes,
+          items: [
+            {
+              snapshotId: "snap_1",
+              revision: 1,
+              sourceEpoch: 1,
+              noteCarrier: validCarrier,
+              updatedAt: "2026-12-08T12:00:00Z",
+            },
+            ...parsedNotes.items,
+          ],
+        },
+        { sourceId: "source_A", vaultId: "vault_A", snapshotIds: ["snap_2", "snap_1"] },
+      ),
+    /invalid_response/,
+  );
+  const parsedSingleNote = historyApi.parseHoldingsNoteResponse(
+    {
+      contractVersion: historyApi.CONTRACT,
+      profile: historyApi.HOLDINGS_NOTE_PROFILE,
+      vaultId: "vault_A",
+      sourceId: "source_A",
+      resourceRef: {
+        kind: "holdings",
+        sourceService: "portfolio",
+        resourceId: "source_A",
+        incarnation: "inc_A",
+      },
+      snapshotId: "snap_1",
+      revision: 1,
+      sourceEpoch: 1,
+      noteCarrier: null,
+      updatedAt: null,
+    },
+    { sourceId: "source_A", snapshotId: "snap_1" },
+  );
+  assert.equal(parsedSingleNote.noteCarrier, null);
 });

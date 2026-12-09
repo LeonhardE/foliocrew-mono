@@ -28,6 +28,12 @@ import {
   type SnapshotReference,
 } from "@/lib/holdings-facts";
 import {
+  HOLDINGS_NOTE_PROFILE,
+  holdingsNotePath,
+  isValidSnapshotNoteText,
+  normalizeSnapshotNoteInput,
+} from "@/lib/holdings-history";
+import {
   holdingsViewPath,
   holdingsViewExpectation,
   parseHoldingsView,
@@ -2514,7 +2520,7 @@ export function useHoldingsWorkspace(
     [onSavedHoldings],
   );
   const save = useCallback(
-    (onSourceReady?: (source: Source) => Promise<void>) =>
+    (onSourceReady?: (source: Source) => Promise<void>, rawEditNote?: string) =>
       perform("saving", async ({ assertActive, signal }) => {
         if (!capabilitiesRef.current.portfolio) throw new WorkspaceError("service_unavailable");
         const instance = liveSession();
@@ -2706,6 +2712,39 @@ export function useHoldingsWorkspace(
         assertActive();
         await finishHoldingsSave(instance, upload, receipt, assertActive);
         pending.current = null;
+        if (rawEditNote) {
+          const normalizedNote = normalizeSnapshotNoteInput(rawEditNote);
+          if (normalizedNote && isValidSnapshotNoteText(normalizedNote)) {
+            try {
+              const savedRevision =
+                record(receipt) && Number.isSafeInteger(receipt.revision)
+                  ? (receipt.revision as number)
+                  : upload.expectedRevision + 1;
+              const { noteCarrier } = await instance.sealSnapshotNote({
+                ref: source.resourceRef,
+                snapshotId: upload.snapshotId,
+                revision: savedRevision,
+                sourceEpoch: source.sourceEpoch,
+                note: normalizedNote,
+              });
+              await api(
+                "portfolio",
+                holdingsNotePath(source.resourceRef.resourceId, upload.snapshotId),
+                signal,
+                {
+                  method: "PUT",
+                  json: {
+                    contractVersion: CONTRACT,
+                    profile: HOLDINGS_NOTE_PROFILE,
+                    noteCarrier,
+                  },
+                },
+              );
+            } catch {
+              // Best-effort note write must never fail or roll back the committed holdings save.
+            }
+          }
+        }
         recordSavedHoldings(upload);
         setState((previous) => ({
           ...previous,
@@ -3808,6 +3847,21 @@ export function useHoldingsWorkspace(
   const finishDisplayNamePending = useCallback(
     (ref: Record<string, any>, receipt: Record<string, any>) =>
       taskCall((i) => i.finishDisplayNamePending(ref, receipt)),
+    [taskCall],
+  );
+  const sealSnapshotNote = useCallback(
+    (args: {
+      ref: Record<string, any>;
+      snapshotId: string;
+      revision: number;
+      sourceEpoch: number;
+      note: string;
+    }) => taskCall((i) => i.sealSnapshotNote(args)),
+    [taskCall],
+  );
+  const openSnapshotNotes = useCallback(
+    (args: { ref: Record<string, any>; items: Record<string, any>[] }) =>
+      taskCall((i) => i.openSnapshotNotes(args)),
     [taskCall],
   );
   const verifyTaskCenterState = useCallback(
@@ -6163,6 +6217,8 @@ export function useHoldingsWorkspace(
     loadDisplayNamePending,
     finishDisplayNamePending,
     discardDisplayNamePending,
+    sealSnapshotNote,
+    openSnapshotNotes,
     verifyTaskCenterState,
     prepareTaskCenterControl,
     prepareTaskCenterBatchActivation,

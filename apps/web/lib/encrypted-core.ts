@@ -19,6 +19,7 @@ import {
 } from "jose";
 import canonicalize from "canonicalize";
 import { DisplayNameOwner } from "./encrypted-display-names";
+import { SnapshotNoteOwner } from "./encrypted-snapshot-notes";
 import { PersistentOwner, type PersistentActor } from "./encrypted-persistent";
 import Ajv2020 from "ajv/dist/2020";
 import addFormats from "ajv-formats";
@@ -6283,6 +6284,30 @@ export class VaultCore {
   }
   async verifyDisplayNameReceipt(args: Json) {
     return (await this.displayNameOwner()).receipt(args);
+  }
+  private async snapshotNoteOwner(write = false) {
+    this.requireOrdinarySession();
+    if (!this.vault || !this.root || !this.wrapping) throw new VaultError("locked");
+    if (write && !this.device) throw new VaultError("device_registration_required");
+    const vault = this.vault;
+    return new SnapshotNoteOwner({
+      ownerSubject: await this.owner,
+      vault,
+      deviceSigningKey: this.device?.sig,
+      deviceSigningKeyId: this.device?.sigId,
+      recoveryPublic: this.recoveryJwk,
+      now: this.now,
+      reader: (ids) => this.reader(ids),
+      userRegistry: vault.userAuthority
+        ? (bundles, at) => this.persistentUserRegistry(vault, bundles, at)
+        : undefined,
+    });
+  }
+  async sealSnapshotNote(args: Json) {
+    return (await this.snapshotNoteOwner(true)).seal(args);
+  }
+  async openSnapshotNotes(args: Json) {
+    return (await this.snapshotNoteOwner()).readMany(args);
   }
   async verifyTaskCenterState(args: Json) {
     exact(args, ["state"]);

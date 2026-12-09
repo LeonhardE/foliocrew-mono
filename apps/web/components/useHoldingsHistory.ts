@@ -10,10 +10,19 @@ import {
   CONTRACT,
   HOLDINGS_HISTORY_DEFAULT_LIMIT,
   HOLDINGS_HISTORY_MAX_LIMIT,
+  HOLDINGS_NOTE_PROFILE,
+  HOLDINGS_NOTES_MAX_QUERY_IDS,
   holdingsHistoryPath,
+  holdingsNotePath,
+  holdingsNotesQueryPath,
+  isValidSnapshotNoteText,
   mapConcurrent,
+  normalizeSnapshotNoteInput,
   parseHoldingsHistoryPage,
+  parseHoldingsNoteResponse,
+  parseHoldingsNotesList,
   type HoldingsHistoryEntry,
+  type HoldingsHistoryNoteState,
   type HoldingsHistoryReceiptItem,
 } from "@/lib/holdings-history";
 
@@ -143,6 +152,7 @@ export function useHoldingsHistory(
 
   const [state, setState] = useState<State>(emptyState);
   const [cacheVersion, setCacheVersion] = useState(0);
+  const [savingNoteId, setSavingNoteId] = useState<string | null>(null);
   const stateRef = useRef(state);
   stateRef.current = state;
   const authRef = useRef(auth);
@@ -152,6 +162,7 @@ export function useHoldingsHistory(
   const sourceRef = useRef(source);
   sourceRef.current = source;
   const cacheRef = useRef(new Map<string, CachedSnapshot>());
+  const noteCacheRef = useRef(new Map<string, HoldingsHistoryNoteState>());
   const generationRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const scopeRef = useRef(scope);
@@ -266,6 +277,178 @@ export function useHoldingsHistory(
     [seedFromWorkspace],
   );
 
+  const fetchNotes = useCallback(
+    async (
+      targets: HoldingsHistoryReceiptItem[],
+      targetScope: string,
+      targetOwner: string,
+      targetVaultId: string,
+      targetSource: Source,
+      generation: number,
+      signal: AbortSignal,
+    ) => {
+      const openNotes = (workspaceRef.current as Record<string, unknown>).openSnapshotNotes;
+      if (!targets.length || typeof openNotes !== "function") return;
+      const missing: HoldingsHistoryReceiptItem[] = [];
+      const seenIds = new Set<string>();
+      for (const item of targets) {
+        if (seenIds.has(item.snapshotId)) continue;
+        seenIds.add(item.snapshotId);
+        if (!noteCacheRef.current.has(`${targetScope}:${item.snapshotId}`)) {
+          missing.push(item);
+        }
+      }
+      if (!missing.length) return;
+      for (let offset = 0; offset < missing.length; offset += HOLDINGS_NOTES_MAX_QUERY_IDS) {
+        if (
+          signal.aborted ||
+          generationRef.current !== generation ||
+          scopeRef.current !== targetScope
+        )
+          return;
+        const batch = missing.slice(offset, offset + HOLDINGS_NOTES_MAX_QUERY_IDS);
+        const batchIds = batch.map((item) => item.snapshotId);
+        const batchById = new Map(batch.map((item) => [item.snapshotId, item]));
+        try {
+          const response = await authRef.current.requestPrivate(
+            "portfolio",
+            holdingsNotesQueryPath(targetSource.resourceRef.resourceId),
+            targetOwner,
+            {
+              method: "POST",
+              json: { contractVersion: CONTRACT, snapshotIds: batchIds },
+              signal,
+            },
+          );
+          if (
+            signal.aborted ||
+            generationRef.current !== generation ||
+            scopeRef.current !== targetScope
+          )
+            return;
+          if (!response.ok) {
+            const errorCode = await readErrorCode(response);
+            for (const sid of batchIds) {
+              noteCacheRef.current.set(`${targetScope}:${sid}`, {
+                status: "error",
+                note: null,
+                updatedAt: null,
+                errorCode,
+              });
+            }
+            setCacheVersion((v) => v + 1);
+            continue;
+          }
+          const parsed = parseHoldingsNotesList(await response.json(), {
+            sourceId: targetSource.resourceRef.resourceId,
+            vaultId: targetVaultId,
+            resourceRef: targetSource.resourceRef,
+            snapshotIds: batchIds,
+          });
+          if (
+            signal.aborted ||
+            generationRef.current !== generation ||
+            scopeRef.current !== targetScope
+          )
+            return;
+          const validItems: typeof parsed.items = [];
+          const mismatchedIds = new Set<string>();
+          for (const item of parsed.items) {
+            const targetItem = batchById.get(item.snapshotId);
+            if (
+              !targetItem ||
+              item.revision !== targetItem.revision ||
+              item.sourceEpoch !== targetItem.sourceEpoch
+            ) {
+              mismatchedIds.add(item.snapshotId);
+            } else {
+              validItems.push(item);
+            }
+          }
+          const decrypted = validItems.length
+            ? ((await (
+                openNotes as (args: {
+                  ref: Source["resourceRef"];
+                  items: typeof validItems;
+                }) => Promise<
+                  Array<{
+                    snapshotId: string;
+                    status: "ready" | "undecryptable";
+                    note: string | null;
+                    updatedAt: string | null;
+                    errorCode: string | null;
+                  }>
+                >
+              )({
+                ref: targetSource.resourceRef,
+                items: validItems,
+              })) ?? [])
+            : [];
+          if (
+            signal.aborted ||
+            generationRef.current !== generation ||
+            scopeRef.current !== targetScope
+          )
+            return;
+          const byId = new Map(decrypted.map((entry) => [entry.snapshotId, entry]));
+          for (const sid of batchIds) {
+            if (mismatchedIds.has(sid)) {
+              noteCacheRef.current.set(`${targetScope}:${sid}`, {
+                status: "undecryptable",
+                note: null,
+                updatedAt: null,
+                errorCode: "binding_mismatch",
+              });
+              continue;
+            }
+            const opened = byId.get(sid);
+            if (!opened) {
+              noteCacheRef.current.set(`${targetScope}:${sid}`, {
+                status: "ready",
+                note: null,
+                updatedAt: null,
+                errorCode: null,
+              });
+            } else if (opened.status === "ready") {
+              noteCacheRef.current.set(`${targetScope}:${sid}`, {
+                status: "ready",
+                note: opened.note,
+                updatedAt: opened.updatedAt,
+                errorCode: null,
+              });
+            } else {
+              noteCacheRef.current.set(`${targetScope}:${sid}`, {
+                status: "undecryptable",
+                note: null,
+                updatedAt: opened.updatedAt,
+                errorCode: opened.errorCode ?? "decryption_failed",
+              });
+            }
+          }
+          setCacheVersion((v) => v + 1);
+        } catch (error) {
+          if (
+            signal.aborted ||
+            generationRef.current !== generation ||
+            scopeRef.current !== targetScope
+          )
+            return;
+          const errorCode = extractErrorCode(error);
+          for (const sid of batchIds) {
+            noteCacheRef.current.set(`${targetScope}:${sid}`, {
+              status: "error",
+              note: null,
+              updatedAt: null,
+              errorCode,
+            });
+          }
+          setCacheVersion((v) => v + 1);
+        }
+      }
+    },
+    [],
+  );
+
   const loadPage = useCallback(
     async (beforeRevision: number | null, append: boolean) => {
       const targetSource = sourceRef.current;
@@ -277,6 +460,7 @@ export function useHoldingsHistory(
       const controller = new AbortController();
       abortRef.current = controller;
       const generation = ++generationRef.current;
+      if (!append) noteCacheRef.current.clear();
 
       setState((previous) => ({
         ...(append && previous.scope === targetScope ? previous : emptyState),
@@ -361,15 +545,26 @@ export function useHoldingsHistory(
           error: "",
         });
 
-        await decryptMissing(
-          nextBaseline ? [...combinedItems, nextBaseline] : combinedItems,
-          targetScope,
-          targetOwner,
-          targetVaultId,
-          targetSource,
-          generation,
-          controller.signal,
-        );
+        await Promise.all([
+          decryptMissing(
+            nextBaseline ? [...combinedItems, nextBaseline] : combinedItems,
+            targetScope,
+            targetOwner,
+            targetVaultId,
+            targetSource,
+            generation,
+            controller.signal,
+          ),
+          fetchNotes(
+            pageItems,
+            targetScope,
+            targetOwner,
+            targetVaultId,
+            targetSource,
+            generation,
+            controller.signal,
+          ),
+        ]);
       } catch (error) {
         if (
           controller.signal.aborted ||
@@ -390,6 +585,7 @@ export function useHoldingsHistory(
     [
       active,
       decryptMissing,
+      fetchNotes,
       normalizedPageSize,
       owner,
       scope,
@@ -404,6 +600,8 @@ export function useHoldingsHistory(
     abortRef.current = null;
     generationRef.current++;
     cacheRef.current.clear();
+    noteCacheRef.current.clear();
+    setSavingNoteId(null);
     setState(scope ? { ...emptyState, scope } : emptyState);
     setCacheVersion((v) => v + 1);
   }, [scope]);
@@ -428,6 +626,7 @@ export function useHoldingsHistory(
     items: HoldingsHistoryReceiptItem[];
     baselineMeta: HoldingsHistoryReceiptItem | null;
     entries: HoldingsHistoryEntry[];
+    notes: Record<string, HoldingsHistoryNoteState>;
   } | null>(null);
 
   if (
@@ -439,6 +638,7 @@ export function useHoldingsHistory(
     entriesMemo.current.baselineMeta !== state.baselineMeta
   ) {
     const result: HoldingsHistoryEntry[] = [];
+    const notes: Record<string, HoldingsHistoryNoteState> = {};
     if (scope && state.scope === scope && state.items.length) {
       for (let i = 0; i < state.items.length; i++) {
         const meta = state.items[i];
@@ -455,6 +655,8 @@ export function useHoldingsHistory(
             prevErrorCode: prevCached?.errorCode ?? null,
           }),
         );
+        const noteState = noteCacheRef.current.get(`${scope}:${meta.snapshotId}`);
+        if (noteState) notes[meta.snapshotId] = noteState;
       }
     }
     entriesMemo.current = {
@@ -464,8 +666,100 @@ export function useHoldingsHistory(
       items: state.items,
       baselineMeta: state.baselineMeta,
       entries: result,
+      notes,
     };
   }
+
+  const saveNote = useCallback(
+    async (
+      meta: HoldingsHistoryReceiptItem,
+      rawText: string | null,
+    ): Promise<{ ok: boolean; errorCode?: string }> => {
+      const targetSource = sourceRef.current;
+      const sealNote = (workspaceRef.current as Record<string, unknown>).sealSnapshotNote;
+      if (
+        !active ||
+        !scope ||
+        !owner ||
+        !vaultId ||
+        !sourceId ||
+        !targetSource ||
+        typeof sealNote !== "function"
+      )
+        return { ok: false, errorCode: "unlock_required" };
+      const targetScope = scope;
+      const targetOwner = owner;
+      const targetVaultId = vaultId;
+      const targetSourceId = sourceId;
+      const generation = generationRef.current;
+
+      const normalized = rawText === null ? "" : normalizeSnapshotNoteInput(rawText);
+      if (normalized !== "" && !isValidSnapshotNoteText(normalized))
+        return { ok: false, errorCode: "invalid_note" };
+
+      setSavingNoteId(meta.snapshotId);
+      try {
+        let noteCarrier: unknown = null;
+        if (normalized !== "") {
+          const sealed = (await (
+            sealNote as (args: {
+              ref: Source["resourceRef"];
+              snapshotId: string;
+              revision: number;
+              sourceEpoch: number;
+              note: string;
+            }) => Promise<{ noteCarrier: unknown }>
+          )({
+            ref: targetSource.resourceRef,
+            snapshotId: meta.snapshotId,
+            revision: meta.revision,
+            sourceEpoch: meta.sourceEpoch,
+            note: normalized,
+          })) as { noteCarrier: unknown };
+          noteCarrier = sealed.noteCarrier;
+        }
+        if (generationRef.current !== generation || scopeRef.current !== targetScope)
+          return { ok: false, errorCode: "cancelled" };
+
+        const response = await authRef.current.requestPrivate(
+          "portfolio",
+          holdingsNotePath(targetSourceId, meta.snapshotId),
+          targetOwner,
+          {
+            method: "PUT",
+            json: {
+              contractVersion: CONTRACT,
+              profile: HOLDINGS_NOTE_PROFILE,
+              noteCarrier,
+            },
+          },
+        );
+        if (!response.ok) return { ok: false, errorCode: await readErrorCode(response) };
+        const parsed = parseHoldingsNoteResponse(await response.json(), {
+          sourceId: targetSourceId,
+          snapshotId: meta.snapshotId,
+          vaultId: targetVaultId,
+          resourceRef: targetSource.resourceRef,
+        });
+        if (generationRef.current !== generation || scopeRef.current !== targetScope)
+          return { ok: false, errorCode: "cancelled" };
+
+        noteCacheRef.current.set(`${targetScope}:${meta.snapshotId}`, {
+          status: "ready",
+          note: normalized || null,
+          updatedAt: parsed.updatedAt,
+          errorCode: null,
+        });
+        setCacheVersion((v) => v + 1);
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, errorCode: extractErrorCode(error) };
+      } finally {
+        setSavingNoteId((current) => (current === meta.snapshotId ? null : current));
+      }
+    },
+    [active, owner, scope, sourceId, vaultId],
+  );
 
   const loadMore = useCallback(() => {
     const current = stateRef.current;
@@ -491,6 +785,8 @@ export function useHoldingsHistory(
     source,
     currentRevision: state.scope === scope ? state.currentRevision : null,
     entries: entriesMemo.current.entries,
+    notes: entriesMemo.current.notes,
+    savingNoteId: state.scope === scope ? savingNoteId : null,
     loading: state.scope === scope && state.loading,
     loadingMore: state.scope === scope && state.loadingMore,
     decrypting: state.scope === scope && state.decrypting,
@@ -498,6 +794,7 @@ export function useHoldingsHistory(
     error: state.scope === scope ? state.error : "",
     loadMore,
     reload,
+    saveNote,
   };
 }
 

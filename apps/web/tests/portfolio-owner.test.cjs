@@ -1306,3 +1306,119 @@ test("Portfolio history query proxy validates requests and closed public receipt
     assert.ok(!(await res.text()).includes("PRIVATE_CANARY"));
   }
 });
+
+test("Portfolio notes query and write proxies validate requests and closed encrypted note responses", async () => {
+  const queryRoute = "/api/v3/holdings/sources/source_A/notes/query";
+  const writeRoute = "/api/v3/holdings/sources/source_A/snapshots/snapshot_2/note";
+  const noteQueryReq = { contractVersion: CONTRACT, snapshotIds: ["snapshot_2", "snapshot_1"] };
+  const resourceRef = {
+    kind: "holdings",
+    sourceService: "portfolio",
+    resourceId: "source_A",
+    incarnation: "inc_A",
+  };
+  const notesList = {
+    contractVersion: CONTRACT,
+    profile: "folioview.holdings-snapshot-notes.v1",
+    vaultId: "vault_A",
+    sourceId: "source_A",
+    resourceRef,
+    items: [
+      {
+        snapshotId: "snapshot_2",
+        revision: 2,
+        sourceEpoch: 1,
+        noteCarrier: SIGNED,
+        updatedAt: "2026-10-29T23:30:00Z",
+      },
+    ],
+  };
+
+  const queryOkHarness = harness({ upstream: () => jsonResponse(notesList) });
+  const queryOk = await queryOkHarness.proxy(
+    request(queryRoute, { method: "POST", json: noteQueryReq }),
+  );
+  assert.equal(queryOk.status, 200);
+  assert.deepEqual(await queryOk.json(), notesList);
+
+  const noteWriteReq = {
+    contractVersion: CONTRACT,
+    profile: "folioview.holdings-snapshot-note.v1",
+    noteCarrier: SIGNED,
+  };
+  const noteWriteRes = {
+    contractVersion: CONTRACT,
+    profile: "folioview.holdings-snapshot-note.v1",
+    vaultId: "vault_A",
+    sourceId: "source_A",
+    resourceRef,
+    snapshotId: "snapshot_2",
+    revision: 2,
+    sourceEpoch: 1,
+    noteCarrier: SIGNED,
+    updatedAt: "2026-10-29T23:31:00Z",
+  };
+  const writeOkHarness = harness({ upstream: () => jsonResponse(noteWriteRes) });
+  const writeOk = await writeOkHarness.proxy(
+    request(writeRoute, { method: "PUT", json: noteWriteReq }),
+  );
+  assert.equal(writeOk.status, 200);
+  assert.deepEqual(await writeOk.json(), noteWriteRes);
+
+  const clearRes = { ...noteWriteRes, noteCarrier: null, updatedAt: null };
+  const clearHarness = harness({ upstream: () => jsonResponse(clearRes) });
+  const clearOk = await clearHarness.proxy(
+    request(writeRoute, {
+      method: "PUT",
+      json: { ...noteWriteReq, noteCarrier: null },
+    }),
+  );
+  assert.equal(clearOk.status, 200);
+  assert.deepEqual(await clearOk.json(), clearRes);
+
+  for (const [route, options, expectedStatus] of [
+    [queryRoute + "?extra=1", { method: "POST", json: noteQueryReq }, 400],
+    [
+      queryRoute,
+      {
+        method: "POST",
+        json: noteQueryReq,
+        headers: { "X-FolioView-Delegation": "forged" },
+      },
+      403,
+    ],
+    [
+      queryRoute,
+      { method: "POST", json: { contractVersion: CONTRACT, snapshotIds: ["s1", "s1"] } },
+      400,
+    ],
+    [
+      writeRoute,
+      {
+        method: "PUT",
+        json: noteWriteReq,
+        headers: { "Idempotency-Key": OPERATION },
+      },
+      400,
+    ],
+    [
+      writeRoute,
+      {
+        method: "PUT",
+        json: { ...noteWriteReq, profile: "wrong" },
+      },
+      400,
+    ],
+  ]) {
+    const blocked = harness();
+    const res = await blocked.proxy(request(route, options));
+    assert.equal(res.status, expectedStatus);
+    assert.equal(blocked.upstream().length, 0);
+  }
+
+  const badList = structuredClone(notesList);
+  badList.items[0].snapshotId = "unexpected_snap";
+  const badUpstream = harness({ upstream: () => jsonResponse(badList) });
+  const res = await badUpstream.proxy(request(queryRoute, { method: "POST", json: noteQueryReq }));
+  assert.equal(res.status, 503);
+});

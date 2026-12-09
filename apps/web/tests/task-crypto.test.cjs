@@ -21,6 +21,7 @@ test.before(async () => {
     "encrypted-types",
     "encrypted-core",
     "encrypted-display-names",
+    "encrypted-snapshot-notes",
     "reference-history",
     "encrypted-persistent",
     "encrypted-storage",

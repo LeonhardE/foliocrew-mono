@@ -379,6 +379,10 @@ test("ResourcesPanel renders Edit history entry button beside position and cash 
     "next/dynamic": { __esModule: true, default: () => () => null },
     "@/components/useHoldingsWorkspace": {},
     "@/lib/holdings-facts": facts,
+    "@/lib/holdings-history": compile("../lib/holdings-history.ts", {
+      "./task-types": compile("../lib/task-types.ts"),
+      "./holdings-facts": facts,
+    }),
     "@/lib/holdings-publication": { workspaceHoldingsPublication: () => null },
     "./HoldingsEditor": { __esModule: true, default: () => null, CashEditor: () => null },
     "./HoldingsValuation": { __esModule: true, default: () => null },
@@ -619,4 +623,229 @@ test("HoldingsHistoryPanel offers Restore this version only on older ready entri
   );
 
   h.close();
+});
+
+test("HoldingsHistoryPanel displays, edits, saves, and deletes encrypted snapshot notes and ResourcesPanel passes optional note to save", async () => {
+  const snap1 = buildSnapshot({ snapshotId: "snap_1", revision: 1 });
+  const snap2 = buildSnapshot({ snapshotId: "snap_2", revision: 2 });
+  const source1 = {
+    sourceEpoch: 1,
+    resourceRef: {
+      kind: "holdings",
+      sourceService: "portfolio",
+      resourceId: "src_1",
+      incarnation: "inc_1",
+    },
+  };
+  const saveNoteCalls = [];
+  const entries = [
+    {
+      meta: {
+        snapshotId: "snap_2",
+        revision: 2,
+        sourceEpoch: 1,
+        stableOperationId: "op_2",
+        envelopeFingerprint: "a".repeat(64),
+        snapshotPath: "/api/v2/holdings/sources/src_1/snapshots/snap_2",
+        storedAt: "2026-12-02T14:00:00Z",
+      },
+      status: "ready",
+      errorCode: null,
+      snapshot: snap2,
+      facts: snap2,
+      actionKind: "position_edit",
+      changes: [],
+      baselineMissing: false,
+      chainStatus: "verified",
+    },
+    {
+      meta: {
+        snapshotId: "snap_1",
+        revision: 1,
+        sourceEpoch: 1,
+        stableOperationId: "op_1",
+        envelopeFingerprint: "b".repeat(64),
+        snapshotPath: "/api/v2/holdings/sources/src_1/snapshots/snap_1",
+        storedAt: "2026-12-01T14:00:00Z",
+      },
+      status: "ready",
+      errorCode: null,
+      snapshot: snap1,
+      facts: snap1,
+      actionKind: "initial_manual",
+      changes: [],
+      baselineMissing: false,
+      chainStatus: "initial",
+    },
+  ];
+  const workspace = {
+    authenticated: true,
+    configured: true,
+    phase: "unlocked",
+    needsDeviceApproval: false,
+    canWriteState: true,
+    busy: "",
+    hasPending: false,
+    preview: null,
+    sourceMetadata: { snapshotId: "snap_2", revision: 2, state: "active" },
+    sourceMutation: null,
+    sourceCreationId: null,
+    sources: [source1],
+    selectedSourceId: "src_1",
+    content: snap2,
+    editScope: "scope_1",
+    vault: { vaultId: "vault_A", archive: {} },
+  };
+  const historyState = {
+    source: source1,
+    currentRevision: 2,
+    entries,
+    notes: {
+      snap_2: {
+        status: "ready",
+        note: "Trimmed tech allocation",
+        updatedAt: "2026-12-02T14:01:00Z",
+        errorCode: null,
+      },
+      snap_1: {
+        status: "undecryptable",
+        note: null,
+        updatedAt: null,
+        errorCode: "missing_key",
+      },
+    },
+    savingNoteId: null,
+    loading: false,
+    loadingMore: false,
+    decrypting: false,
+    hasMore: false,
+    error: "",
+    loadMore: () => Promise.resolve(),
+    reload: () => Promise.resolve(),
+    saveNote: async (meta, text) => {
+      saveNoteCalls.push({ snapshotId: meta.snapshotId, text });
+      return { ok: true };
+    },
+  };
+
+  const h = mountHistoryPanel({ workspace, historyState });
+  let tree = h.draw();
+  assert.match(textOf(tree), /Trimmed tech allocation/);
+  assert.match(textOf(tree), /This note could not be decrypted on this device\./);
+
+  const editBtn = all(
+    tree,
+    (n) => n.type === "button" && textOf(n) === english.resources.history.editNote,
+  )[0];
+  editBtn.props.onClick();
+  tree = h.draw();
+  const textarea = all(tree, (n) => n.type === "textarea")[0];
+  assert.equal(textarea.props.value, "Trimmed tech allocation");
+  textarea.props.onChange({ target: { value: "  Updated note text  " } });
+  tree = h.draw();
+
+  const saveBtn = all(
+    tree,
+    (n) => n.type === "button" && textOf(n) === english.resources.history.saveNote,
+  )[0];
+  saveBtn.props.onClick();
+  await new Promise((r) => setTimeout(r, 10));
+  tree = h.draw();
+  assert.deepEqual(saveNoteCalls[0], { snapshotId: "snap_2", text: "Updated note text" });
+
+  // Open editor again and delete note.
+  all(
+    tree,
+    (n) => n.type === "button" && textOf(n) === english.resources.history.editNote,
+  )[0].props.onClick();
+  tree = h.draw();
+  all(
+    tree,
+    (n) => n.type === "button" && textOf(n) === english.resources.history.deleteNote,
+  )[0].props.onClick();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(saveNoteCalls[1], { snapshotId: "snap_2", text: null });
+  h.close();
+
+  // Verify ResourcesPanel optional note input passes entered note to workspace.save(..., editNote).
+  const ui = hooks();
+  const facts = compile("../lib/holdings-facts.ts");
+  const panelMod = compile("../components/ResourcesPanel.tsx", {
+    react: ui.react,
+    "react/jsx-runtime": { jsx, jsxs: jsx },
+    "next-intl": {
+      useLocale: () => "en",
+      useTranslations: (ns) => makeTranslator(ns ? english[ns] : english),
+    },
+    "next/dynamic": { __esModule: true, default: () => () => null },
+    "@/components/useHoldingsWorkspace": {},
+    "@/lib/holdings-facts": facts,
+    "@/lib/holdings-history": compile("../lib/holdings-history.ts", {
+      "./task-types": compile("../lib/task-types.ts"),
+      "./holdings-facts": facts,
+    }),
+    "@/lib/holdings-publication": { workspaceHoldingsPublication: () => null },
+    "./HoldingsEditor": { __esModule: true, default: () => null, CashEditor: () => null },
+    "./HoldingsValuation": { __esModule: true, default: () => null },
+    "./ResourceLibrary": {
+      __esModule: true,
+      default: ({ children }) => children({ catalogue: { data: null, loading: false } }),
+    },
+    "./PasskeyHelp": { PasskeyHelp: () => null },
+    "./HoldingsSourceBar": { HoldingsSourceBar: () => null },
+    "./useDisplayNames": { useDisplayNames: () => ({ scope: "names", rename: async () => true }) },
+    "./WorkspaceFeedback": { LoadingIndicator: () => null, InlineError: () => null },
+    "./ResourcesPanel.module.css": cssProxy,
+  });
+
+  const savedCalls = [];
+  const wsWithPreview = {
+    ...workspace,
+    error: "",
+    notice: "",
+    newSource: false,
+    importPreview: null,
+    staleSourceMutation: null,
+    sourceReview: null,
+    uploadCancellation: null,
+    uploadCancellationReview: null,
+    preview: {
+      intent: "edit",
+      brokerId: "manual",
+      resourceContent: snap2,
+      base: null,
+      changes: [],
+      warnings: [],
+      stats: { accounts: 1, positions: 1, totals: {}, excluded: 0, duplicates: 0 },
+    },
+    save: async (onReady, note) => {
+      savedCalls.push({ hasOnReady: Boolean(onReady), note });
+    },
+  };
+
+  const renderPreview = () =>
+    ui.render(() => {
+      const panel = panelMod.default({ workspace: wsWithPreview });
+      const view = panel.type(panel.props);
+      const lib = all(view, (n) => typeof n.props?.children === "function")[0];
+      const layout = lib.props.children({ catalogue: { data: null, loading: false } });
+      const ws = all(layout, (n) => n.type?.name === "Workspace")[0];
+      return ws.type(ws.props);
+    });
+
+  let previewTree = renderPreview();
+  const noteInput = all(
+    previewTree,
+    (n) => n.type === "input" && n.props?.placeholder === english.resources.history.notePlaceholder,
+  )[0];
+  assert.ok(noteInput);
+  noteInput.props.onChange({ target: { value: "Added NVDA position" } });
+  previewTree = renderPreview();
+  const confirmBtn = all(
+    previewTree,
+    (n) => n.type === "button" && textOf(n) === english.resources.confirmSave,
+  )[0];
+  await confirmBtn.props.onClick();
+  assert.deepEqual(savedCalls, [{ hasOnReady: false, note: "Added NVDA position" }]);
+  ui.close();
 });

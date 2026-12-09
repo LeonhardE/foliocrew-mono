@@ -4219,6 +4219,48 @@ test("actual AuthProvider admits Portfolio holdings history query and rejects ma
       [seen[0].method, seen[0].url],
       ["POST", "/api/private/portfolio" + historyPath],
     );
+
+    const notesQueryPath = "/api/v3/holdings/sources/source_A/notes/query";
+    const noteWritePath = "/api/v3/holdings/sources/source_A/snapshots/snap_1/note";
+    await h.actions.requestPrivate("portfolio", notesQueryPath, key, {
+      method: "POST",
+      json: { contractVersion: CONTRACT, snapshotIds: ["snap_1"] },
+    });
+    await h.actions.requestPrivate("portfolio", noteWritePath, key, {
+      method: "PUT",
+      json: {
+        contractVersion: CONTRACT,
+        profile: "folioview.holdings-snapshot-note.v1",
+        noteCarrier: { protected: "cHJvdA", payload: "cGF5", signature: "c2ln" },
+      },
+    });
+    await assert.rejects(
+      h.actions.requestPrivate("portfolio", notesQueryPath, key, {
+        method: "POST",
+        json: { contractVersion: CONTRACT, snapshotIds: [] },
+      }),
+      /Invalid private API request/,
+    );
+    await assert.rejects(
+      h.actions.requestPrivate("portfolio", noteWritePath, key, {
+        method: "PUT",
+        json: {
+          contractVersion: CONTRACT,
+          profile: "wrong",
+          noteCarrier: null,
+        },
+      }),
+      /Invalid private API request/,
+    );
+    assert.equal(seen.length, 3);
+    assert.deepEqual(
+      [seen[1].method, seen[1].url],
+      ["POST", "/api/private/portfolio" + notesQueryPath],
+    );
+    assert.deepEqual(
+      [seen[2].method, seen[2].url],
+      ["PUT", "/api/private/portfolio" + noteWritePath],
+    );
   } finally {
     h.unmount();
   }
