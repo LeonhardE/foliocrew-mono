@@ -268,6 +268,115 @@ test("flow-scene.js registers window.FolioFlow and handles all 6 scenes and 4 pr
   win.FolioFlow.setPaused(true);
 });
 
+test("flow-scene.js recovers from display:none 0x0 startup and batched/stale IntersectionObserver entries", () => {
+  const sceneJs = readLanding("flow-scene.js");
+  let stageRect = { width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 };
+  let resizeCb = null;
+  let ioCb = null;
+  let rafCalls = 0;
+  let cancelCalls = 0;
+  let nextRafId = 1;
+
+  const noop = () => {};
+  const grad = { addColorStop: noop };
+  const fakeCtx = {
+    save: noop,
+    restore: noop,
+    setTransform: noop,
+    clearRect: noop,
+    transform: noop,
+    translate: noop,
+    scale: noop,
+    rotate: noop,
+    beginPath: noop,
+    closePath: noop,
+    moveTo: noop,
+    lineTo: noop,
+    arc: noop,
+    ellipse: noop,
+    roundRect: noop,
+    fill: noop,
+    stroke: noop,
+    fillRect: noop,
+    fillText: noop,
+    setLineDash: noop,
+    measureText: () => ({ width: 50 }),
+    createLinearGradient: () => grad,
+    createRadialGradient: () => grad,
+  };
+
+  const stageEl = {
+    setAttribute: noop,
+    append: noop,
+    getBoundingClientRect: () => stageRect,
+  };
+
+  const ctx = vm.createContext({
+    window: { addEventListener: noop },
+    innerWidth: 1440,
+    innerHeight: 900,
+    devicePixelRatio: 1,
+    Path2D: function Path2D() {},
+    matchMedia: () => ({ matches: false, addEventListener: noop }),
+    performance: { now: () => 0 },
+    requestAnimationFrame: () => {
+      rafCalls += 1;
+      return nextRafId++;
+    },
+    cancelAnimationFrame: () => {
+      cancelCalls += 1;
+    },
+    ResizeObserver: function ResizeObserver(cb) {
+      resizeCb = cb;
+      return { observe: noop };
+    },
+    IntersectionObserver: function IntersectionObserver(cb) {
+      ioCb = cb;
+      return { observe: noop };
+    },
+    document: {
+      hidden: false,
+      getElementById: (id) => (id === "flow-stage" ? stageEl : null),
+      createElement: () => ({
+        className: "",
+        width: 0,
+        height: 0,
+        setAttribute: noop,
+        getContext: () => fakeCtx,
+      }),
+      addEventListener: noop,
+    },
+  });
+
+  vm.runInContext(sceneJs, ctx);
+  assert.equal(rafCalls, 0);
+
+  // Stage becomes display:block; ResizeObserver fires + IntersectionObserver delivers batched [false, true]
+  stageRect = { width: 800, height: 600, top: 80, left: 600, right: 1400, bottom: 680 };
+  resizeCb();
+  assert.ok(rafCalls >= 1, "resize from 0x0 to visible rect should schedule animation");
+
+  const rafBeforeIo = rafCalls;
+  ioCb([{ isIntersecting: false }, { isIntersecting: true }]);
+  assert.ok(rafCalls > rafBeforeIo, "batched [false, true] should keep animating");
+
+  // Stale single [false] while rect is still visibly inside viewport must self-heal
+  const rafBeforeStale = rafCalls;
+  ioCb([{ isIntersecting: false }]);
+  assert.ok(
+    rafCalls > rafBeforeStale,
+    "stale false entry while visible in viewport should self-heal",
+  );
+
+  // Genuinely off-screen stage with isIntersecting:false must pause (no new rAF scheduled)
+  stageRect = { width: 800, height: 600, top: 2000, left: 600, right: 1400, bottom: 2600 };
+  const rafBeforeOffscreen = rafCalls;
+  const cancelsBefore = cancelCalls;
+  ioCb([{ isIntersecting: false }]);
+  assert.equal(rafCalls, rafBeforeOffscreen, "genuinely off-screen stage should not schedule rAF");
+  assert.ok(cancelCalls > cancelsBefore);
+});
+
 test("build-landing.mjs outputs complete static bundle with injected workspace URL", () => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "foliocrew-landing-test-"));
   const outDir = path.join(tempRoot, "dist");

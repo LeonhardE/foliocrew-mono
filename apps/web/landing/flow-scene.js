@@ -1472,10 +1472,24 @@
     frame = requestAnimationFrame(tick);
   }
 
+  function isStageVisible() {
+    if (typeof stage.getBoundingClientRect !== "function") return true;
+    const rect = stage.getBoundingClientRect();
+    return (
+      rect.width > 4 &&
+      rect.height > 4 &&
+      rect.bottom > 0 &&
+      rect.right > 0 &&
+      rect.top < innerHeight &&
+      rect.left < innerWidth
+    );
+  }
+
   function animate() {
     cancelAnimationFrame(frame);
     last = 0;
     frame = 0;
+    if (!visible && isStageVisible()) visible = true;
     render();
     if (ctx && visible && !paused && !reduceMotion.matches && !document.hidden)
       frame = requestAnimationFrame(tick);
@@ -1488,7 +1502,9 @@
     ratio = Math.min(devicePixelRatio || 1, 1.75);
     canvas.width = Math.round(cw * ratio);
     canvas.height = Math.round(ch * ratio);
-    render();
+    visible = isStageVisible();
+    if (!frame) animate();
+    else render();
   }
 
   function describe() {
@@ -1572,7 +1588,8 @@
   if (ctx) {
     new ResizeObserver(resize).observe(stage);
     new IntersectionObserver((entries) => {
-      visible = !!entries[0]?.isIntersecting;
+      const latest = entries[entries.length - 1];
+      visible = latest ? Boolean(latest.isIntersecting) || isStageVisible() : isStageVisible();
       animate();
     }).observe(stage);
     lightMode.addEventListener("change", () => {
@@ -1600,6 +1617,7 @@
       );
     }
     document.addEventListener("visibilitychange", animate);
+    window.addEventListener("pageshow", animate);
     if (reduceMotion.matches) phase = stillPhases[0];
     resize();
     animate();
