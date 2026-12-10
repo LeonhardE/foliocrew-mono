@@ -1742,6 +1742,7 @@
     },
     "workSubscriptionHelp": "In ChatGPT Work, send the message below and confirm the subscription. Return here and refresh to check it.",
     "workSubscriptionPrompt": "Use my connected Foliocrew app in ChatGPT Work. Subscribe to foliocrew.task_due. When it arrives, use my Foliocrew private client on this host for the event’s taskId and triggerId. For a manual request call pendingManual and beginManual with that requestId (once begun, the run window stays open for 2 hours). For a scheduled occurrence call dueAssigned and beginAssigned with that baseTriggerId. Next, call the local client's input operation with runId and every returned publicationId to decrypt and read the latest authorized inputs—do not skip input. Fulfill the task goal with real analysis and any requested external research rather than a receipt-only stub, submit the encrypted report on the original run with submit, and verify its Foliocrew receipt (keep raw holdings details out of chat replies). Skip duplicate events. Confirm the subscription and tell me if the private client cannot execute.",
+    "workSubscriptionPromptV4": "Use my connected Foliocrew app to subscribe to foliocrew.task_due. When notified or asked to \"Run my due Foliocrew tasks\", call list_due_runs, claim with begin_task_run, read latest inputs via read_task_inputs, complete the requested analysis and research, and deliver the encrypted report with submit_task_report (keep raw holdings out of chat replies). Confirm subscription status.",
     "claudeConnectHelp": "In Claude, open Settings → Connectors → Add custom connector, enter the address below, and authorize in one step.",
     "claudeConnectionPrompt": "Connect to Foliocrew using this MCP endpoint:\n{address}\nAuthorize the connection and help me run tasks in Foliocrew.",
     "geminiConnectHelp": "Connect Gemini with the address below, or start immediately using the built-in free platform trial or your own Google AI Studio API key directly on this card.",
@@ -1886,6 +1887,7 @@
     "copyPrompt": "Copy instruction",
     "selectToCopy": "The instruction is selected. Copy it using your device’s copy command.",
     "museManualPrompt": "Use my existing Foliocrew connection for task {task}. First check agent_connection; if the local client is older than its reviewed client version, download that exact version from the same Foliocrew issuer, verify its SHA-256, and reuse the existing profile without reauthorizing. Then find request {request} with pendingManual and start that exact request immediately with beginManual (once begun, the run window stays open for 2 hours). Next, call the local client's input operation with runId and every publicationId returned by beginManual to decrypt and read all authorized inputs locally—do not skip input. Fulfill the task goal and output requirements with real analysis and any requested external research (such as current news or followed-channel updates), using Markdown subheadings within the configured sections and including source citations; never submit a receipt-only or metadata-echo stub. Submit the completed encrypted report with submit on that same Foliocrew run and verify it with receipt. Keep raw holdings details out of chat replies and summarize only completion and receipt here. If it was already completed, return its receipt. If it expired or permission changed, tell me. A reply in this chat alone does not deliver the report.",
+    "museManualPromptV4": "Use my connected Foliocrew app for task {task}: send \"{phrase}\", then call list_due_runs, begin_task_run, read_task_inputs, and submit_task_report.",
     "museSchedulePrompt": "Use my existing Foliocrew connection for task {task}. Its saved schedule is {schedule}. Verify the current definition, then create or update a single recurring Muse schedule for this task and acknowledge it with reportPlanAssigned after it is installed. At each scheduled time, check dueAssigned for this task, use its baseTriggerId with beginAssigned, and call the local client's input operation with runId and every returned publicationId to decrypt and read the latest authorized inputs—do not skip input. Fulfill the task goal with real analysis and any requested external research rather than a receipt-only stub. Submit the encrypted report to that run with submit and verify its receipt (keep raw holdings details out of chat replies). Skip completed occurrences and stop if access is revoked or the task is paused. Tell me if scheduling or delivery requires my attention.",
     "planUnconfirmed": "Schedule saved. Waiting for the Agent to confirm setup.",
     "agentReportedPlan": "The Agent reports a schedule. Automatic runs are unverified.",
@@ -1894,7 +1896,7 @@
     "viewProgress": "View progress",
     "refreshStatus": "Refresh status",
     "requestRun": "Request a run",
-    "requestRunHint": "The request waits for the selected Agent to pick it up.",
+    "requestRunHint": "Personal API keys and Platform Trial run immediately in the cloud; MCP-connected agents queue a pending run that wakes automatically or picks up when you send \"Run my due Foliocrew tasks\" in chat.",
     "manualProcessing": "Processing the run request…",
     "manualReceiptPending": "This run request has no confirmed receipt yet. Check the original request before retrying.",
     "listTimeout": "Loading tasks timed out. Try again.",
@@ -2046,11 +2048,21 @@
       "inlineRoutinePlaceholder": "curl -X POST https://api.anthropic.com/... -H 'Authorization: Bearer ...'",
       "inlineRoutineSave": "Save trigger",
       "inlineRoutineSavedNotice": "Claude Routine auto-wake trigger saved.",
-      "openClaudeRoutines": "Open Claude Routines",
+      "openClaudeRoutines": "Open Claude Routines ↗",
+      "openClaudeChat": "Open Claude ↗",
+      "claudeAutoTitle": "Option 1: Scheduled auto-wake (Claude Pro / Max)",
+      "claudeAutoStep1": "Open Claude Routines, enable the Foliocrew connector, and set the routine prompt to: {phrase}",
+      "claudeAutoStep2": "Create an API Trigger inside that Routine, then paste its curl command below and save:",
+      "claudeManualTitle": "Option 2: Chat trigger / Claude schedule (Free plan works)",
+      "claudeManualTimingHint": "Note: Sending the pickup phrase before the daily schedule time (without a queued manual run) makes Claude report no due tasks. Click below to queue a test run first.",
+      "queueTestRunAndCopy": "Queue test run & copy phrase",
+      "testRunQueuedNotice": "Queued a test run for {provider} and copied \"{phrase}\". Paste it in your chat now.",
       "museConciseScheduledPrompt": "Schedule a recurring daily/weekly task in Muse for Foliocrew task {task} ({schedule}). Tell me once saved.",
       "museConciseLabel": "Quick setup instruction for Muse",
       "museLegacyToggle": "Show advanced legacy instruction (/mcp/v3)",
       "resyncKeysAction": "Sync server execution keys",
+      "syncConnectionAction": "Sync new connection",
+      "syncedConnectionNotice": "Synchronized {provider}’s updated connection to this task.",
       "actions": {
         "approve_consent": {
           "todo": "Approve private holdings access and sync encrypted inputs to {provider}.",
@@ -2071,6 +2083,10 @@
         "resync_server_keys": {
           "todo": "Synchronize server-sealed execution keys for unattended scheduled {provider} runs.",
           "skipped": "Closed-tab scheduled {provider} runs cannot decrypt authorized task inputs."
+        },
+        "sync_updated_connection": {
+          "todo": "{provider} was reconnected in Agents. Sync its new connection to restore execution on this task.",
+          "skipped": "This task will keep waiting on the superseded authorization and {provider} cannot run or submit reports here."
         },
         "enable_chatgpt_work": {
           "todo": "Set up ChatGPT Work background subscription in chatgpt.com so Foliocrew can wake it automatically.",

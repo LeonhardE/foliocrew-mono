@@ -237,3 +237,64 @@ test("useWorkSubscription skips duplicate work-events calls while summary is pre
   assert.equal(liveResult, "ready");
   h.close();
 });
+
+test("computeExecutorReadiness surfaces reconnected superseded assignments for 1-click sync or reconnect", () => {
+  const active = [makeAssignment("muse")];
+  const superseded = [
+    makeAssignment("chatgpt", {
+      assignment: {
+        assignmentId: "assign_chatgpt_old",
+        assignmentVersion: 9,
+        credential: { connectionId: "conn_chatgpt_old", clientId: "cli_chatgpt" },
+      },
+      plan: { currentAssignment: false },
+    }),
+    // Duplicate active provider should not produce a second entry.
+    makeAssignment("muse", {
+      assignment: { assignmentId: "assign_muse_old", assignmentVersion: 1 },
+      plan: { currentAssignment: false },
+    }),
+    // Disconnected slot with no active credential must emit reconnect_agent.
+    makeAssignment("claude", {
+      assignment: { assignmentId: "assign_claude_old", assignmentVersion: 2 },
+      plan: { currentAssignment: false },
+    }),
+  ];
+  const groups = {
+    muse: makeGroup("muse"),
+    chatgpt: makeGroup("chatgpt", {
+      current: {
+        connection: { connectionId: "conn_chatgpt_new", status: "active" },
+        credential: { status: "active" },
+      },
+    }),
+    claude: makeGroup("claude", {
+      current: {
+        connection: { connectionId: "conn_claude", status: "active" },
+        credential: { status: "revoked" },
+      },
+    }),
+  };
+
+  const items = helpers.computeExecutorReadiness({
+    currentAssignments: active,
+    supersededAssignments: superseded,
+    scheduled: true,
+    activeRuleVersion: 3,
+    groupByProvider: groups,
+    workState: "ready",
+    geminiTrial: null,
+    pendingConsentProviders: [],
+    readinessState: null,
+    connectionsPending: false,
+  });
+
+  assert.equal(items.length, 3);
+  const byProvider = Object.fromEntries(items.map((item) => [item.provider, item]));
+  assert.equal(byProvider.chatgpt.tone, "warning");
+  assert.equal(byProvider.chatgpt.actionKind, "sync_updated_connection");
+  assert.equal(byProvider.claude.tone, "negative");
+  assert.equal(byProvider.claude.actionKind, "reconnect_agent");
+  const summary = helpers.summarizeScheduleReadiness(items, true);
+  assert.equal(summary.needSetupCount, 3);
+});

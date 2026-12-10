@@ -958,7 +958,8 @@ export default function TasksPanel({
       runningAgents ||
       model.dirty ||
       (model.form && !model.selected) ||
-      center.currentAssignments?.length,
+      center.currentAssignments?.length ||
+      center.supersededAssignments?.length,
     );
   useEffect(() => {
     onAgentConnectionsNeeded?.(needsAgents);

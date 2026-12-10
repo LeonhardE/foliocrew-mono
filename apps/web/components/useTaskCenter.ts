@@ -19,7 +19,7 @@ import {
   isByokRunWrite,
   isManualPreflightRead,
 } from "@/lib/persistent-owner-routes";
-import { boundedJson, untilSignal } from "@/lib/workspace-cache";
+import { boundedJson, hasFreshWorkspaceDisplay, untilSignal } from "@/lib/workspace-cache";
 import type { TaskMetadata, Vault } from "@/lib/encrypted-types";
 import { readReportProviders } from "@/lib/report-provider-attribution";
 const CONTRACT = "folioview.agent-workspace.v2.0";
@@ -162,6 +162,27 @@ export function useTaskCenter(
     promise: Promise<J>;
   } | null>(null);
   const unsupportedControls = useRef<string | null>(null);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const tabReturnLoadRef = useRef(false);
+  const tabReturnHistoryRef = useRef(false);
+  useEffect(() => {
+    tabReturnLoadRef.current = false;
+    tabReturnHistoryRef.current = false;
+    if (typeof document === "undefined") return;
+    let wasHidden = document.visibilityState === "hidden";
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        wasHidden = true;
+      } else if (wasHidden) {
+        wasHidden = false;
+        tabReturnLoadRef.current = true;
+        tabReturnHistoryRef.current = true;
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, [scope]);
   const failedControls = useRef<symbol | null>(null);
   const recordHeads = useRef(new Map<string, { key: string; at: number }>());
   const lastMutationAtRef = useRef(new Map<string, number>());
@@ -345,7 +366,15 @@ export function useTaskCenter(
         key = start.selectedKey;
       const receipt = recordHeads.current.get(task);
       const age = receipt ? Date.now() - receipt.at : Infinity;
-      if (!force && receipt?.key === key && age >= 0 && age < 15000) return null;
+      const isTabReturn = tabReturnLoadRef.current;
+      if (isTabReturn) tabReturnLoadRef.current = false;
+      if (
+        !force &&
+        receipt?.key === key &&
+        ((age >= 0 && age < 15000) ||
+          (isTabReturn && hasFreshWorkspaceDisplay(receipt.at, Date.now())))
+      )
+        return null;
       const lastMutationAt = lastMutationAtRef.current.get(task) ?? -1;
       const source =
         !force &&
@@ -415,7 +444,20 @@ export function useTaskCenter(
         }
       };
       const promise = (async () => {
-        update({ detailLoading: key, detailFailure: null }, start.scope);
+        const existing =
+          !force && receipt?.key === key && stateRef.current.scope === start.scope
+            ? stateRef.current.records[task]
+            : undefined;
+        const hasWarmRecord = Boolean(
+          existing &&
+          existing.taskId === task &&
+          existing.taskVersion === meta.taskVersion &&
+          existing.executionEpoch === meta.executionEpoch,
+        );
+        update(
+          { ...(hasWarmRecord ? {} : { detailLoading: key }), detailFailure: null },
+          start.scope,
+        );
         try {
           const response = await read();
           const data = response.state;
@@ -1069,7 +1111,20 @@ export function useTaskCenter(
     const readHistory = async () => {
       const at = record && runReceipts.current.get(record);
       const age = at === undefined ? Infinity : Date.now() - at;
-      if (age >= 0 && age < 15000) return;
+      const isTabReturn = tabReturnHistoryRef.current;
+      if (isTabReturn) tabReturnHistoryRef.current = false;
+      const activeInState = Boolean(
+        stateRef.current.scope === scope &&
+        stateRef.current.manual[task]?.some((item) => item.aggregate?.hasActiveExecutors),
+      );
+      if (
+        (age >= 0 && age < 15000) ||
+        (isTabReturn &&
+          !activeInState &&
+          at !== undefined &&
+          hasFreshWorkspaceDisplay(at, Date.now()))
+      )
+        return;
       const early = queuedHistory.current;
       const queued =
         early?.visit === visit && early.generation === generation ? early.promise : undefined;
@@ -1277,6 +1332,35 @@ export function useTaskCenter(
           (row: J) => row.assignment.status === "active" && row.plan?.currentAssignment,
         )
       : [];
+  const activeAssignedProviders = new Set(
+    currentAssignments.map((row: J) => row.assignment.provider),
+  );
+  const supersededByProvider = new Map<string, J>();
+  if (
+    selected?.status === "active" &&
+    record?.rules?.definition.taskVersion === selected.taskVersion &&
+    record.rules.definition.executionEpoch === selected.executionEpoch
+  ) {
+    for (const row of record.assignments) {
+      const provider = row?.assignment?.provider;
+      if (
+        row?.assignment?.status === "active" &&
+        row.plan?.currentAssignment === false &&
+        provider &&
+        !activeAssignedProviders.has(provider)
+      ) {
+        const existing = supersededByProvider.get(provider);
+        if (
+          !existing ||
+          Number(row.assignment.assignmentVersion ?? 0) >
+            Number(existing.assignment.assignmentVersion ?? 0)
+        ) {
+          supersededByProvider.set(provider, row);
+        }
+      }
+    }
+  }
+  const supersededAssignments: J[] = [...supersededByProvider.values()];
   let executors: ExecutorDisplay = { status: "loading", providers: [] };
   if (current?.detailFailure === selectedKey) executors = { status: "error", providers: [] };
   else if (record && selected && current?.detailLoading !== selectedKey) {
@@ -1519,6 +1603,7 @@ export function useTaskCenter(
     selectedRecord: record,
     readiness: (task ? current?.readiness[task] : undefined) ?? null,
     currentAssignments,
+    supersededAssignments,
     hydrateBatchDetail,
     ackReadiness,
     revokeReadiness,

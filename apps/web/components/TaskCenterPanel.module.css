@@ -52,8 +52,29 @@
     border-color 0.16s,
     opacity 0.16s;
 }
-.panel button:hover {
+.panel button:hover,
+.panel .buttonLink:hover {
   border-color: var(--accent);
+}
+.panel .buttonLink {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 14px;
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: none;
+  transition:
+    background 0.16s,
+    border-color 0.16s,
+    opacity 0.16s;
 }
 .panel button:focus-visible,
 .panel input:focus-visible,
@@ -609,6 +630,34 @@ button.executorBadge {
   color: var(--warning);
   font-size: 12px;
   margin: 0;
+}
+.readinessOptionGrid {
+  display: grid;
+  gap: 10px;
+}
+.readinessOptionBox {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+}
+.readinessSteps {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.readinessStepRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
 }
 .inlineRoutineForm {
   display: grid;

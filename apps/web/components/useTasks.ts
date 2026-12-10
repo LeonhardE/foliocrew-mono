@@ -615,13 +615,21 @@ export function useTasks(
       const serial = ++readSerial.current[region];
       const loading = region === "tasks" ? "loading" : "catalogueLoading";
       const failure = region === "tasks" ? "listError" : "catalogueError";
-      setState((previous) => ({
-        ...(previous.owner === owner ? previous : initial),
-        owner,
-        [loading]: true,
-        [failure]: "",
-        notice: "",
-      }));
+      setState((previous) => {
+        const keepWarmTasks =
+          !force &&
+          region === "tasks" &&
+          previous.owner === owner &&
+          previous.privateScope === scope &&
+          previous.items.length > 0;
+        return {
+          ...(previous.owner === owner ? previous : initial),
+          owner,
+          [loading]: !keepWarmTasks,
+          [failure]: "",
+          notice: "",
+        };
+      });
       try {
         await operation(
           true,

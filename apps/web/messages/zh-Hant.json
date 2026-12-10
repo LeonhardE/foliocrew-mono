@@ -1742,6 +1742,7 @@
     },
     "workSubscriptionHelp": "在 ChatGPT Work 傳送下方指令並確認訂閱，回到此頁點選「重新整理」即可查看狀態。",
     "workSubscriptionPrompt": "請使用我已連線的 Foliocrew 應用程式，訂閱 foliocrew.task_due。收到事件後，使用此環境的 Foliocrew 私有用戶端，只處理事件指定的 taskId 與 triggerId。手動請求用 pendingManual 核對，再以該 requestId 呼叫 beginManual（啟動後有 2 小時執行視窗）。排程執行用 dueAssigned 核對，再以該 baseTriggerId 呼叫 beginAssigned。隨後必須對回傳的每一份輸入呼叫用戶端的 input 操作（傳入 runId 與 publicationId）解密讀取最新的已授權資料，不要跳過 input。嚴格依任務目標完成真實分析與必要的外部檢索，不要只提交回執佔位文字。完成後透過 submit 將加密報告寫回原執行記錄並用 receipt 核對回執（對話中不輸出具體持倉明細）。跳過重複事件。請確認訂閱成功，若私有用戶端無法執行，請告訴我。",
+    "workSubscriptionPromptV4": "請使用我已連線的 Foliocrew 應用程式訂閱 foliocrew.task_due 事件。收到通知或執行「執行我的 Foliocrew 待辦」時，依序呼叫 list_due_runs 查看待辦、begin_task_run 領單、read_task_inputs 解密讀取最新授權輸入，按要求完成真實分析與檢索後呼叫 submit_task_report 加密寫回任務報告（對話中不輸出持倉明細）。請確認訂閱狀態。",
     "claudeConnectHelp": "在 Claude 開啟「設定 → Connectors → 新增自訂 Connector」，填入下方位址即可一步完成授權。",
     "claudeConnectionPrompt": "請使用此 MCP 位址連線 Foliocrew：\n{address}\n完成授權後協助我在 Foliocrew 執行研究任務。",
     "geminiConnectHelp": "可使用下方位址連線 Gemini，也可直接在此卡片啟用內建免費試用額度，或儲存你自己的 Google AI Studio API 金鑰。",
@@ -1886,6 +1887,7 @@
     "copyPrompt": "複製指令",
     "selectToCopy": "已選取指令，請使用裝置的複製功能。",
     "museManualPrompt": "請使用我已連結的 Foliocrew，執行任務 {task} 的手動請求 {request}。先用 agent_connection 核對連線與最新版用戶端；若本機用戶端版本低於回傳的已審閱版本，請從同一 Foliocrew 位址下載該版本並校驗 SHA-256，沿用現有憑證升級（無需重新授權）。再用 pendingManual 找到這次請求，並立即用 beginManual 啟動它（啟動後有 2 小時執行視窗）。隨後必須對 beginManual 回傳的每一份輸入呼叫用戶端的 input 操作（傳入 runId 與 publicationId），在本機解密讀取最新的已授權資料，不要跳過 input。嚴格依任務目標與輸出要求完成真實分析與必要的外部檢索（如當日新聞、已關注頻道最新內容等），在既有章節內以 Markdown 小標題組織完整內容並附來源連結，不要僅提交「已收到／用戶端核驗」之類的回執佔位文字。將完整報告透過 submit 加密寫回 Foliocrew 的這次執行，並用 receipt 核對回執。對話回覆中只需說明完成狀態與回執，不要輸出具體持倉明細。若已完成，傳回原回執；若請求已過期或權限有變，請告訴我。僅在對話中回覆無法交付報告。",
+    "museManualPromptV4": "請使用已連線的 Foliocrew 執行任務 {task}：傳送「{phrase}」，依序呼叫 list_due_runs、begin_task_run、read_task_inputs 讀取授權輸入並提交加密報告（submit_task_report）。",
     "museSchedulePrompt": "請使用我已連結的 Foliocrew，為任務 {task} 設定定時執行。已儲存的時間為 {schedule}。先核對目前任務設定，在 Muse 中建立或更新此任務的唯一定時排程，設定成功後用 reportPlanAssigned 確認。每次到點，用 dueAssigned 查找此任務本次應執行的記錄，帶上其 baseTriggerId 呼叫 beginAssigned，並對回傳的每一份輸入呼叫用戶端的 input 操作（傳入 runId 與 publicationId）解密讀取最新已授權資料，不要跳過 input。依任務目標完成真實分析與必要的外部檢索，不要只提交回執佔位文字。完成後透過 submit 將加密報告寫回 Foliocrew 的這次執行並用 receipt 核對回執（對話中不輸出具體持倉明細）。已完成的時段跳過；任務暫停或權限撤銷時停止。若設定排程或交付報告需要我操作，請說明原因。",
     "planUnconfirmed": "已儲存排程，等待 Agent 確認啟用。",
     "agentReportedPlan": "Agent 已回報排程，自動執行仍待驗證。",
@@ -1894,7 +1896,7 @@
     "viewProgress": "檢視進度",
     "refreshStatus": "重新整理狀態",
     "requestRun": "請求執行",
-    "requestRunHint": "送出後，等待所選 Agent 領取執行請求。",
+    "requestRunHint": "個人 API 金鑰與平台試用將立即在雲端執行；MCP 連線的 Agent 會建立待領任務，可自動喚醒或在對應對話傳送「執行我的 Foliocrew 待辦」立即執行。",
     "manualProcessing": "正在處理執行要求…",
     "manualReceiptPending": "本次執行要求的回執尚未確認。請先查詢原要求的狀態。",
     "listTimeout": "任務清單載入逾時，請重試。",
@@ -2046,11 +2048,21 @@
       "inlineRoutinePlaceholder": "curl -X POST https://api.anthropic.com/... -H 'Authorization: Bearer ...'",
       "inlineRoutineSave": "儲存觸發器",
       "inlineRoutineSavedNotice": "Claude Routine 背景自動喚醒觸發器已儲存。",
-      "openClaudeRoutines": "開啟 Claude Routines",
+      "openClaudeRoutines": "開啟 Claude Routines ↗",
+      "openClaudeChat": "開啟 Claude ↗",
+      "claudeAutoTitle": "方式一：定時自動喚醒（Claude Pro / Max）",
+      "claudeAutoStep1": "點擊下方按鈕在 Claude 建立 Routine，開啟 Foliocrew 連線並寫入執行口令：{phrase}",
+      "claudeAutoStep2": "在該 Routine 中建立 API Trigger，將產生的 curl 指令貼到下方並儲存：",
+      "claudeManualTitle": "方式二：對話觸發 / Claude 內建定時（Free 版可用）",
+      "claudeManualTimingHint": "注意：若目前未到每日定時時間且尚未發起手動執行，直接貼上口令時 Claude 會提示「沒有待辦任務」。想立刻測試，請先點下方按鈕發起試跑。",
+      "queueTestRunAndCopy": "立即發起試跑並複製口令",
+      "testRunQueuedNotice": "已為 {provider} 發起試跑並複製口令「{phrase}」，請直接前往對話貼上發送。",
       "museConciseScheduledPrompt": "在 Muse 中為 Foliocrew 任務 {task} 建立定期任務（{schedule}），儲存後回覆確認即可。",
       "museConciseLabel": "Muse 快速設定指令",
       "museLegacyToggle": "檢視進階 / 相容舊版指令（/mcp/v3）",
       "resyncKeysAction": "同步伺服器執行金鑰",
+      "syncConnectionAction": "一鍵同步新連線",
+      "syncedConnectionNotice": "已將 {provider} 的最新授權連線同步到此任務。",
       "actions": {
         "approve_consent": {
           "todo": "核准私有持倉存取權限，並將加密輸入同步給 {provider}。",
@@ -2071,6 +2083,10 @@
         "resync_server_keys": {
           "todo": "同步伺服器端託管的執行金鑰，以便 {provider} 在閉窗定時時無人值守解密輸入。",
           "skipped": "閉窗定時到點時，{provider} 無法解密已授權的任務輸入。"
+        },
+        "sync_updated_connection": {
+          "todo": "{provider} 已在 Agent 管理重新授權，需點擊一鍵同步新連線以恢復到此任務。",
+          "skipped": "未同步前，此任務不會使用新連線，{provider} 無法在此任務接收或提交報告。"
         },
         "enable_chatgpt_work": {
           "todo": "在 chatgpt.com 完成 ChatGPT Work 背景任務訂閱，以支援定時到點自動喚醒。",

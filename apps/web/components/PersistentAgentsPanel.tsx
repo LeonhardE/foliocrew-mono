@@ -382,7 +382,8 @@ export function PersistentAgentsPanel({
     help === "muse" && !helpIsPairing && !helpIsRelink && connectorOrigin === BRANDED_AGENT_ORIGIN
       ? PUBLIC_MUSE_CLIENT_ID
       : null;
-  const workSubscriptionPrompt = t("workSubscriptionPrompt");
+  const workSubscriptionPromptLegacy = t("workSubscriptionPrompt");
+  const workSubscriptionPromptV4 = t("workSubscriptionPromptV4");
   const connectionPrompt =
     help && helpIsPairing
       ? t("pairingPrompt")
@@ -1000,46 +1001,52 @@ export function PersistentAgentsPanel({
                           {t("workSubscriptionHelp")}
                         </p>
                       )}
-                      {(work.state === "needs_subscription" || work.state === "ready") && (
-                        <>
-                          <label className={styles.drawerField}>
-                            {t("connectionMessage")}
-                            <textarea
-                              aria-describedby={
-                                work.state === "needs_subscription"
-                                  ? "chatgpt-work-instructions"
-                                  : undefined
-                              }
-                              className={styles.drawerPrompt}
-                              rows={6}
-                              value={workSubscriptionPrompt}
-                              readOnly
-                            />
-                          </label>
-                          <div className={styles.actions}>
-                            <button
-                              type="button"
-                              className={styles.secondary}
-                              onClick={() => void copyMessage(workSubscriptionPrompt)}
-                            >
-                              {t(
-                                copiedMessage === workSubscriptionPrompt
-                                  ? "copied"
-                                  : "copyConnectionMessage",
-                              )}
-                            </button>
-                            <a
-                              className={`${styles.secondary} ${styles.providerLink}`}
-                              href="https://chatgpt.com/"
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              onClick={model.expectProviderReturn}
-                            >
-                              {t("openProvider", { provider: providerName("chatgpt") })}
-                            </a>
-                          </div>
-                        </>
-                      )}
+                      {(work.state === "needs_subscription" || work.state === "ready") &&
+                        (() => {
+                          const drawerWorkPrompt = group.tracks.hasTokenSealedKeys
+                            ? workSubscriptionPromptV4
+                            : workSubscriptionPromptLegacy;
+                          return (
+                            <>
+                              <label className={styles.drawerField}>
+                                {t("connectionMessage")}
+                                <textarea
+                                  aria-describedby={
+                                    work.state === "needs_subscription"
+                                      ? "chatgpt-work-instructions"
+                                      : undefined
+                                  }
+                                  className={styles.drawerPrompt}
+                                  rows={6}
+                                  value={drawerWorkPrompt}
+                                  readOnly
+                                />
+                              </label>
+                              <div className={styles.actions}>
+                                <button
+                                  type="button"
+                                  className={styles.secondary}
+                                  onClick={() => void copyMessage(drawerWorkPrompt)}
+                                >
+                                  {t(
+                                    copiedMessage === drawerWorkPrompt
+                                      ? "copied"
+                                      : "copyConnectionMessage",
+                                  )}
+                                </button>
+                                <a
+                                  className={`${styles.secondary} ${styles.providerLink}`}
+                                  href="https://chatgpt.com/"
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={model.expectProviderReturn}
+                                >
+                                  {t("openProvider", { provider: providerName("chatgpt") })}
+                                </a>
+                              </div>
+                            </>
+                          );
+                        })()}
                       {work.state === "error" && (
                         <div className={styles.actions}>
                           <button type="button" className={styles.secondary} onClick={work.refresh}>
