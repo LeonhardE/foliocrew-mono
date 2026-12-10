@@ -69,7 +69,7 @@ export function resolveAvailableRoutes(
   if (group.tracks.apiKey) routes.push("api_key");
   if (
     group.provider === "gemini" &&
-    (group.tracks.platformTrial || (geminiTrial?.enabled === true && !group.tracks.apiKey))
+    (group.tracks.platformTrial || geminiTrial?.enabled === true)
   ) {
     routes.push("platform_trial");
   }
@@ -82,10 +82,27 @@ export function defaultExecutionRoute(
   configuredRoute?: ExecutionRoute | null,
 ): ExecutionRoute {
   const routes = resolveAvailableRoutes(group, geminiTrial);
+  const geminiTrialRemaining =
+    group.provider === "gemini" ? effectiveGeminiTrialRemaining(geminiTrial) : 0;
+  if (
+    group.provider === "gemini" &&
+    configuredRoute === "platform_trial" &&
+    geminiTrialRemaining <= 0 &&
+    routes.includes("api_key")
+  ) {
+    return "api_key";
+  }
   if (configuredRoute && routes.includes(configuredRoute)) return configuredRoute;
   if (!routes.length && configuredRoute) return configuredRoute;
   // Always pre-select MCP subscription by default when dual-track and no per-task route is configured.
   if (routes.includes("mcp")) return "mcp";
+  if (
+    group.provider === "gemini" &&
+    routes.includes("platform_trial") &&
+    geminiTrialRemaining > 0
+  ) {
+    return "platform_trial";
+  }
   if (routes.includes("api_key")) return "api_key";
   if (routes.includes("platform_trial")) return "platform_trial";
   return routes[0] ?? "mcp";

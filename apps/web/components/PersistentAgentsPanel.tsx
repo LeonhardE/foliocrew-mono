@@ -819,11 +819,15 @@ export function PersistentAgentsPanel({
             group.preferredRoute ??
             (group.tracks.mcp
               ? "mcp"
-              : group.tracks.platformTrial
+              : group.provider === "gemini" &&
+                  group.tracks.platformTrial &&
+                  effectiveTrialRemaining > 0
                 ? "platform_trial"
                 : group.tracks.apiKey
                   ? "api_key"
-                  : "mcp");
+                  : group.tracks.platformTrial
+                    ? "platform_trial"
+                    : "mcp");
           const showProviderDetails =
             ready && !readError && !confirmingLink && !returningToProvider && model.enabled;
           return (

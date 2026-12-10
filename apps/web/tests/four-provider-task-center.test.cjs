@@ -2671,3 +2671,51 @@ test("TaskCenterPanel renders Claude Option 1/Option 2, 1-click ChatGPT sync, an
   assert.ok(runDialog);
   assert.match(JSON.stringify(runDialog), /Personal API keys and Platform Trial run immediately/);
 });
+
+test("Gemini execution helpers prefer free platform_trial ahead of personal api_key until quota exhausted", () => {
+  const dualGeminiGroup = {
+    provider: "gemini",
+    current: { connection: { clientId: "direct_gemini" } },
+    tracks: {
+      mcp: false,
+      apiKey: true,
+      platformTrial: true,
+      hasTokenSealedKeys: false,
+      hasServerSealedKeys: true,
+    },
+    preferredRoute: null,
+  };
+  const availableTrial = {
+    enabled: true,
+    month: "2026-12",
+    model: "gemini-4-hydrogen",
+    userLimit: 5,
+    userUsed: 1,
+    globalLimit: 60,
+    globalUsed: 1,
+    remainingRuns: 4,
+    exhausted: false,
+    globalExhausted: false,
+  };
+  const exhaustedTrial = {
+    ...availableTrial,
+    userUsed: 5,
+    remainingRuns: 0,
+    exhausted: true,
+  };
+
+  assert.deepEqual(Array.from(helpers.resolveAvailableRoutes(dualGeminiGroup, availableTrial)), [
+    "api_key",
+    "platform_trial",
+  ]);
+  assert.equal(helpers.defaultExecutionRoute(dualGeminiGroup, availableTrial), "platform_trial");
+  assert.equal(
+    helpers.defaultExecutionRoute(dualGeminiGroup, availableTrial, "api_key"),
+    "api_key",
+  );
+  assert.equal(helpers.defaultExecutionRoute(dualGeminiGroup, exhaustedTrial), "api_key");
+  assert.equal(
+    helpers.defaultExecutionRoute(dualGeminiGroup, exhaustedTrial, "platform_trial"),
+    "api_key",
+  );
+});
