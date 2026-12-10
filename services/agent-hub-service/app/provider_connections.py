@@ -754,6 +754,8 @@ class ProviderConnectionService(AgentCredentialService):
         projection,
         conn,
         work_status,
+        *,
+        gemini_trial: dict | None = None,
     ):
         sealed_row = unit.get(sealed_keys_path(owner, vault, provider)) or {}
         api_key_row = unit.get(api_key_path(owner, vault, provider)) or {}
@@ -781,8 +783,17 @@ class ProviderConnectionService(AgentCredentialService):
             and conn.get("transportKind") in {"persistent_runtime", "mcp_v4"}
         )
         has_api_key = bool(api_key_row.get("configured"))
+        trial_enabled = bool(gemini_trial and gemini_trial.get("enabled"))
         has_platform_trial = bool(
-            provider == "gemini" and current is not None and not has_mcp and not has_api_key
+            provider == "gemini"
+            and current is not None
+            and not has_mcp
+            and (not has_api_key or trial_enabled)
+        )
+        has_trial_quota = bool(
+            has_platform_trial
+            and trial_enabled
+            and int(gemini_trial.get("remainingRuns", 0) or 0) > 0
         )
         webhook_active = bool(
             webhook_row.get("configured") and webhook_row.get("status") == "active"
@@ -813,10 +824,16 @@ class ProviderConnectionService(AgentCredentialService):
         elif explicit_pref == "api_key" and has_api_key:
             preferred_route = "api_key"
         elif explicit_pref == "platform_trial" and provider == "gemini" and current is not None:
-            preferred_route = "platform_trial"
+            if has_trial_quota or not has_api_key:
+                preferred_route = "platform_trial"
+            else:
+                preferred_route = "api_key"
         elif has_mcp:
             # Wallet-safe default: keep MCP active whenever both MCP and personal API key exist.
             preferred_route = "mcp"
+        elif has_trial_quota:
+            # Wallet-safe default: use free Gemini platform trial quota before personal API key.
+            preferred_route = "platform_trial"
         elif has_api_key:
             preferred_route = "api_key"
         elif has_platform_trial:
@@ -1064,9 +1081,11 @@ class ProviderConnectionService(AgentCredentialService):
                             "connectionId": chatgpt_cid,
                             "state": "ready" if ready else "needs_subscription",
                         }
+            gemini_trial_quota = None
             if version == 2:
                 from .gemini_trial_executor import quota_status
 
+                gemini_trial_quota = quota_status(unit, owner, now)
                 for provider in target_providers:
                     slot = providers[provider]["slot"]
                     ref = None if slot is None else slot["currentCredential"]
@@ -1079,6 +1098,7 @@ class ProviderConnectionService(AgentCredentialService):
                         providers[provider],
                         active_conn,
                         work_status,
+                        gemini_trial=gemini_trial_quota if provider == "gemini" else None,
                     )
             result = {
                 "contractVersion": CONTRACT_VERSION,
@@ -1091,7 +1111,7 @@ class ProviderConnectionService(AgentCredentialService):
             }
             if version == 2:
                 result["summaryVersion"] = 2
-                result["geminiTrial"] = quota_status(unit, owner, now)
+                result["geminiTrial"] = gemini_trial_quota
             check_read_response(result)
             if capabilities is None:
                 return result

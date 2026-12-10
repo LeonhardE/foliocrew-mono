@@ -53,6 +53,7 @@ from .gemini_trial_executor import (
     extract_gemini_text,
     gemini_generation_config,
     invoke_vertex_gemini,
+    quota_status,
     release_trial_run,
     reserve_trial_run,
     trial_enabled,
@@ -903,17 +904,35 @@ class ByokExecutor:
 
             api_row = unit.get(api_key_path(owner, vault, provider))
             pref_row = unit.get(route_pref_path(owner, vault, provider))
+            has_api = bool(api_row and api_row.get("configured"))
+            trial_has_quota = bool(
+                provider == "gemini"
+                and trial_enabled()
+                and quota_status(unit, owner, now)["remainingRuns"] > 0
+            )
             route = (
                 execution_route
                 or assignment.get("executionRoute")
                 or (pref_row.get("preferredRoute") if pref_row else None)
             )
             if route is None:
-                route = (
-                    "api_key"
-                    if (api_row and api_row.get("configured"))
-                    else ("platform_trial" if provider == "gemini" else "api_key")
-                )
+                if trial_has_quota:
+                    route = "platform_trial"
+                elif has_api:
+                    route = "api_key"
+                elif provider == "gemini":
+                    route = "platform_trial"
+                else:
+                    route = "api_key"
+            if (
+                execution_route is None
+                and route == "platform_trial"
+                and provider == "gemini"
+                and not trial_has_quota
+                and has_api
+                and byok_dispatch_enabled()
+            ):
+                route = "api_key"
             if route not in {"api_key", "platform_trial"}:
                 raise ContractError("malformed_request")
             if route == "platform_trial" and provider != "gemini":
@@ -928,7 +947,7 @@ class ByokExecutor:
                 if route == "platform_trial"
                 else resolve_model_id(model_id, assignment.get("modelId"), api_row)
             )
-            if route == "api_key" and (not api_row or not api_row.get("configured")):
+            if route == "api_key" and not has_api:
                 raise ContractError("key_authorization_required")
 
             sk_row = unit.get(sealed_keys_path(owner, vault, provider))

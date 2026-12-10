@@ -92,6 +92,7 @@ def resolve_execution_route(
     *,
     manual_route: str | None = None,
     manual_model_id: str | None = None,
+    now: int | None = None,
 ) -> tuple[str | None, str | None]:
     """Resolve route & modelId with manual -> task -> wallet-safe connection precedence."""
     if provider not in PROVIDERS:
@@ -113,6 +114,11 @@ def resolve_execution_route(
     slot_row = stored_slot(unit, owner, vault, provider)
     has_slot = slot_row is not None and slot_row["slot"].get("currentCredential") is not None
     has_trial = bool(provider == "gemini" and has_slot and gemini_trial_executor.trial_enabled())
+    effective_now = int(time.time()) if now is None else now
+    has_trial_quota = bool(
+        has_trial
+        and gemini_trial_executor.quota_status(unit, owner, effective_now)["remainingRuns"] > 0
+    )
 
     if manual_route is not None:
         route = manual_route
@@ -127,12 +133,25 @@ def resolve_execution_route(
     elif has_mcp:
         # Wallet-safe default: keep MCP active whenever both /mcp/v4 and API Key exist.
         route = "mcp"
+    elif has_trial_quota:
+        # Wallet-safe default: consume free Gemini platform trial quota before personal API key.
+        route = "platform_trial"
     elif has_api:
         route = "api_key"
     elif has_trial:
         route = "platform_trial"
     else:
         route = None
+
+    if (
+        manual_route is None
+        and route == "platform_trial"
+        and provider == "gemini"
+        and not has_trial_quota
+        and has_api
+        and byok_dispatch_enabled()
+    ):
+        route = "api_key"
 
     if route == "api_key":
         model_id = manual_model_id or assignment.get("modelId") or api_row.get("defaultModelId")
@@ -218,7 +237,7 @@ def schedule(unit, definition: dict, assignment: dict | None, now: int):
             unit.delete(path)
         return
     due = next_slot(definition, now)
-    route, model_id = resolve_execution_route(unit, owner, vault, provider, assignment)
+    route, model_id = resolve_execution_route(unit, owner, vault, provider, assignment, now=now)
     if due and _scheduled_dispatch_ready(unit, owner, vault, provider, route):
         stage(
             unit,
@@ -582,6 +601,7 @@ def authorized(unit, row: dict, now: int):
         assignment,
         manual_route=manual_route,
         manual_model_id=manual_model,
+        now=now,
     )
     return definition, assignment, conn, route, model_id
 
@@ -712,6 +732,26 @@ def dispatch(
                 return None
             quota = gemini_trial_executor.quota_status(unit, owner, now)
             if quota["remainingRuns"] <= 0:
+                api_row = unit.get(api_key_path(owner, vault, "gemini"))
+                if (
+                    row["kind"] == "scheduled"
+                    and byok_dispatch_enabled()
+                    and api_row
+                    and api_row.get("configured")
+                ):
+                    fallback_model = assignment.get("modelId") or api_row.get("defaultModelId")
+                    claimed = {**row, "dueAt": now + 120, "attempts": row["attempts"] + 1}
+                    unit.put(path, claimed)
+                    return (
+                        "byok_scheduled",
+                        claimed,
+                        "api_key",
+                        fallback_model,
+                        None,
+                        None,
+                        None,
+                        definition,
+                    )
                 _log_checkpoint(
                     row["kind"], row["triggerId"], row["attempts"] + 1, "gemini_trial_exhausted"
                 )
