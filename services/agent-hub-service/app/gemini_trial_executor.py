@@ -15,9 +15,19 @@ from .errors import HubDomainError
 from .store import document_path
 
 _LOCATION_PATTERN = re.compile(r"^[a-z0-9-]{4,40}\Z")
-_GROUNDED_TIMEOUT_SECONDS = 32
-_FALLBACK_TIMEOUT_SECONDS = 18
+_GROUNDED_TIMEOUT_SECONDS = 35
+_FALLBACK_TIMEOUT_SECONDS = 15
 logger = logging.getLogger(__name__)
+_UVICORN_LOGGER = logging.getLogger("uvicorn.error.hub_gemini_trial")
+
+
+def gemini_generation_config(model: str, *, max_output_tokens: int = 8192) -> dict:
+    """Build Gemini generationConfig while capping Gemini 3/4 thinking latency."""
+    cfg: dict[str, object] = {"maxOutputTokens": max_output_tokens}
+    lowered = (model or "").strip().lower()
+    if lowered.startswith(("gemini-4", "gemini-3")):
+        cfg["thinkingConfig"] = {"thinkingLevel": "LOW"}
+    return cfg
 
 
 def trial_enabled() -> bool:
@@ -231,29 +241,31 @@ def _log_vertex_issue(model: str, attempt: str, status: int, body: object) -> No
         usage = body.get("usageMetadata") if isinstance(body.get("usageMetadata"), dict) else {}
         err = body.get("error") if isinstance(body.get("error"), dict) else {}
         err_status = err.get("status") or err.get("code")
-        logger.warning(
-            "vertex_gemini_issue model=%s attempt=%s status=%s candidates=%s "
-            "finishReason=%s blockReason=%s promptTokens=%s candidatesTokens=%s "
-            "thoughtsTokens=%s errorStatus=%s",
-            model,
-            attempt,
-            status,
-            cand_count,
-            finish_reason,
-            block_reason,
-            usage.get("promptTokenCount"),
-            usage.get("candidatesTokenCount"),
-            usage.get("thoughtsTokenCount"),
-            err_status,
-        )
+        for log in (logger, _UVICORN_LOGGER):
+            log.warning(
+                "vertex_gemini_issue model=%s attempt=%s status=%s candidates=%s "
+                "finishReason=%s blockReason=%s promptTokens=%s candidatesTokens=%s "
+                "thoughtsTokens=%s errorStatus=%s",
+                model,
+                attempt,
+                status,
+                cand_count,
+                finish_reason,
+                block_reason,
+                usage.get("promptTokenCount"),
+                usage.get("candidatesTokenCount"),
+                usage.get("thoughtsTokenCount"),
+                err_status,
+            )
     else:
-        logger.warning(
-            "vertex_gemini_issue model=%s attempt=%s status=%s bodyType=%s",
-            model,
-            attempt,
-            status,
-            type(body).__name__,
-        )
+        for log in (logger, _UVICORN_LOGGER):
+            log.warning(
+                "vertex_gemini_issue model=%s attempt=%s status=%s bodyType=%s",
+                model,
+                attempt,
+                status,
+                type(body).__name__,
+            )
 
 
 def invoke_vertex_gemini(
@@ -278,7 +290,7 @@ def invoke_vertex_gemini(
     base_payload = {
         "systemInstruction": {"parts": [{"text": system_prompt}]},
         "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-        "generationConfig": {"maxOutputTokens": 8192},
+        "generationConfig": gemini_generation_config(model, max_output_tokens=8192),
     }
     retry_reason: str | None = None
     try:
@@ -305,10 +317,13 @@ def invoke_vertex_gemini(
 
     if retry_reason is not None:
         _log_vertex_issue(model, retry_reason, status, body)
-        fallback_payload = base_payload
+        fallback_gen_cfg = dict(base_payload["generationConfig"])
+        if status == 400 and "thinking" in str(body).lower():
+            fallback_gen_cfg.pop("thinkingConfig", None)
+        fallback_payload = {**base_payload, "generationConfig": fallback_gen_cfg}
         if retry_reason == "grounded_timeout":
             fallback_payload = {
-                **base_payload,
+                **fallback_payload,
                 "systemInstruction": {
                     "parts": [
                         {
@@ -323,15 +338,19 @@ def invoke_vertex_gemini(
                     ]
                 },
             }
-        status, body = pinned_json_request(
-            host,
-            "POST",
-            path,
-            headers,
-            fallback_payload,
-            timeout=_FALLBACK_TIMEOUT_SECONDS,
-            transport=transport,
-        )
+        try:
+            status, body = pinned_json_request(
+                host,
+                "POST",
+                path,
+                headers,
+                fallback_payload,
+                timeout=_FALLBACK_TIMEOUT_SECONDS,
+                transport=transport,
+            )
+        except (TimeoutError, OSError) as err:
+            _log_vertex_issue(model, "final_timeout", 504, type(err).__name__)
+            raise ContractError("source_unavailable") from None
 
     if status == 429:
         raise HubDomainError("rate_limited")
