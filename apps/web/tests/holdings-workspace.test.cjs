@@ -5294,3 +5294,147 @@ test("save succeeds when its own authority-sync advances authorityVersion, while
   assert.ok(h.render().preview);
   h.unmount();
 });
+
+test("save uses combined view/query and cached snapshot when complete, enforces fence/conflict, and falls back on sync_required or hidden outbox", async () => {
+  const h = harness({ viewMode: "complete" });
+  h.useCoherentSnapshot();
+  await unlocked(h);
+  await h.render().importFile(file);
+  await h.render().save();
+
+  // 1. Steady-state cash edit uses 4 serial requests and reuses the cached snapshot pre-write.
+  const model = h.render();
+  const current = model.content;
+  assert.ok(current);
+  const accountId = current.data.accounts[0].accountId;
+  assert.equal(
+    model.stageCashEdit(
+      { accountId, balances: [{ currency: "CAD", cashBalance: "321.00" }] },
+      current.data.snapshotId,
+      undefined,
+      model.editScope,
+    ),
+    true,
+  );
+  const fastStart = h.requests.length;
+  const opensBefore = h.counts().opens;
+  const commitsBefore = h.commits.length;
+  await h.render().save();
+  assert.equal(h.render().error, "");
+  assert.equal(h.render().notice, "saved");
+  assert.equal(h.commits.length, commitsBefore + 1);
+  assert.equal(h.counts().opens, opensBefore + 1);
+  const committedSnapshotId = h.render().content.data.snapshotId;
+  assert.deepEqual(
+    h.requests.slice(fastStart).map((r) => `${r.options.method ?? "GET"} ${r.route}`),
+    [
+      "GET /api/v2/vaults/current",
+      "POST /api/v3/holdings/sources/holdings_a/view/query",
+      `PUT /api/v2/holdings/sources/holdings_a/snapshots/${committedSnapshotId}`,
+      "POST /api/v3/holdings/sources/holdings_a/view/query",
+    ],
+  );
+  assert.equal(
+    h.requests
+      .slice(fastStart)
+      .filter((r) => r.route.includes("authority-token") || r.route.includes("authority-sync"))
+      .length,
+    0,
+  );
+
+  // 2. Server returning sync_required on view/query falls back cleanly to GET /sources + authority-sync.
+  const aligned = h.render();
+  assert.ok(aligned.content);
+  assert.equal(
+    aligned.stageCashEdit(
+      { accountId, balances: [{ currency: "CAD", cashBalance: "777.00" }] },
+      aligned.content.data.snapshotId,
+      undefined,
+      aligned.editScope,
+    ),
+    true,
+  );
+  h.setViewReply(() =>
+    Response.json({
+      contractVersion: CONTRACT,
+      profile: "folioview.owner-holdings-view.v1",
+      vaultId: "vault_a",
+      sourceId: "holdings_a",
+      mode: "sync_required",
+      metadata: null,
+      snapshot: null,
+    }),
+  );
+  const fallbackStart = h.requests.length;
+  const fallbackCommitsBefore = h.commits.length;
+  await h.render().save();
+  assert.equal(h.render().error, "");
+  assert.equal(h.commits.length, fallbackCommitsBefore + 1);
+  assert.ok(h.requests.slice(fallbackStart).some((r) => r.route.endsWith("/authority-sync")));
+
+  // 3. A hidden Worker outbox skips pre-write view/query and completes via authority-sync + upload.
+  h.setViewReply(null);
+  const beforeOutbox = h.render();
+  assert.ok(beforeOutbox.content);
+  assert.equal(
+    beforeOutbox.stageCashEdit(
+      { accountId, balances: [{ currency: "CAD", cashBalance: "888.00" }] },
+      beforeOutbox.content.data.snapshotId,
+      undefined,
+      beforeOutbox.editScope,
+    ),
+    true,
+  );
+  h.failCommit(true);
+  await h.render().save();
+  const savedOutbox = structuredClone(h.outboxes.get("owner_a"));
+  assert.ok(savedOutbox);
+  h.outboxes.delete("owner_a");
+  h.failCommit(false);
+  await h.render().lock();
+  await unlocked(h);
+  assert.equal(h.render().hasPending, false);
+  h.outboxes.set("owner_a", savedOutbox);
+  const outboxStart = h.requests.length;
+  const outboxCommitsBefore = h.commits.length;
+  await h.render().save();
+  assert.equal(h.render().error, "");
+  assert.equal(h.commits.length, outboxCommitsBefore + 1);
+  assert.equal(h.outboxes.size, 0);
+  const outboxRequests = h.requests.slice(outboxStart);
+  const putIndex = outboxRequests.findIndex((r) => r.options.method === "PUT");
+  assert.ok(putIndex > 0);
+  assert.equal(
+    outboxRequests.slice(0, putIndex).some((r) => r.route.endsWith("/view/query")),
+    false,
+  );
+  assert.ok(outboxRequests.slice(0, putIndex).some((r) => r.route.endsWith("/authority-sync")));
+
+  // 4. Scope changes still fail closed with scope_change_requires_fence on the fast path.
+  h.previewAccounts(["masked_b"]);
+  await h.render().importFile(file);
+  const fenceCommitsBefore = h.commits.length;
+  await h.render().save();
+  assert.equal(h.render().error, "scope_change_requires_fence");
+  assert.equal(h.commits.length, fenceCommitsBefore);
+
+  // 5. Stale authorityVersion on the server still fails closed with version_conflict.
+  await h.render().lock();
+  await unlocked(h);
+  const refreshedModel = h.render();
+  const refreshedContent = refreshedModel.content;
+  assert.ok(refreshedContent);
+  assert.equal(
+    refreshedModel.stageCashEdit(
+      { accountId, balances: [{ currency: "CAD", cashBalance: "654.00" }] },
+      refreshedContent.data.snapshotId,
+      undefined,
+      refreshedModel.editScope,
+    ),
+    true,
+  );
+  h.sourceState(refreshedModel.selectedSourceId).authorityVersion++;
+  await h.render().save();
+  assert.equal(h.render().error, "version_conflict");
+  h.unmount();
+});

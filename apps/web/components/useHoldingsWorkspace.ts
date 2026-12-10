@@ -1296,6 +1296,83 @@ export function useHoldingsWorkspace(
     metadata: SourceMetadata;
     proof: NonNullable<typeof verifiedSnapshot.current>;
   };
+  const queryHoldingsView = useCallback(
+    async (
+      instance: EncryptedVaultSession,
+      source: Source,
+      vault: Vault,
+      signal: AbortSignal,
+      assertActive: () => void,
+    ): Promise<HoldingsView> => {
+      const authority = await instance.taskAuthority(null);
+      assertActive();
+      const expected = holdingsViewExpectation(vault, source, authority);
+      const value = await api(
+        "portfolio",
+        holdingsViewPath(source.resourceRef.resourceId),
+        signal,
+        {
+          method: "POST",
+          json: { contractVersion: CONTRACT, expected },
+        },
+      );
+      assertActive();
+      try {
+        return parseHoldingsView(value, expected);
+      } catch {
+        throw new WorkspaceError("invalid_response");
+      }
+    },
+    [api],
+  );
+  const openVerifiedSnapshot = useCallback(
+    async (
+      instance: EncryptedVaultSession,
+      source: Source,
+      vault: Vault,
+      metadata: SourceMetadata,
+      stored: unknown,
+      assertActive: () => void,
+    ): Promise<{ content: SavedHoldings; sourceEpoch: number }> => {
+      const receipt = record(stored) && record(stored.receipt) ? stored.receipt : null;
+      const expectedPath = `/api/v2/holdings/sources/${source.resourceRef.resourceId}/snapshots/${metadata.snapshotId}`;
+      if (
+        !metadata.snapshotId ||
+        !record(stored) ||
+        stored.contractVersion !== CONTRACT ||
+        !receipt ||
+        receipt.snapshotId !== metadata.snapshotId ||
+        receipt.revision !== metadata.revision ||
+        receipt.snapshotPath !== expectedPath ||
+        !sameSource(receipt.resourceRef, source.resourceRef) ||
+        !positive(receipt.sourceEpoch) ||
+        receipt.sourceEpoch > metadata.source.sourceEpoch ||
+        (metadata.snapshotSourceEpoch !== null &&
+          receipt.sourceEpoch !== metadata.snapshotSourceEpoch)
+      )
+        throw new WorkspaceError("invalid_response");
+      const content = await instance.openSnapshot(stored as SnapshotResponse, metadata.source);
+      assertActive();
+      const sourceEpoch = receipt.sourceEpoch as number;
+      const proof = {
+        sourceId: source.resourceRef.resourceId,
+        snapshotId: metadata.snapshotId,
+        sourceEpoch,
+        revision: metadata.revision,
+        currentEpoch: metadata.source.sourceEpoch,
+        authorityVersion: metadata.authorityVersion,
+        state: metadata.state,
+      };
+      verifiedSnapshot.current = proof;
+      displayCache.current.holdings.set(holdingKey(source, vault), {
+        content,
+        metadata,
+        proof,
+      });
+      return { content: content as SavedHoldings, sourceEpoch };
+    },
+    [],
+  );
   const readSaved = useCallback(
     async (
       source: Source,
@@ -1337,22 +1414,7 @@ export function useHoldingsWorkspace(
         ]);
         assertActive();
         if (!mutation && !outbox) {
-          const authority = await instance.taskAuthority(null);
-          assertActive();
-          const expected = holdingsViewExpectation(freshVault, source, authority);
-          const value = await api(
-            "portfolio",
-            holdingsViewPath(source.resourceRef.resourceId),
-            signal,
-            { method: "POST", json: { contractVersion: CONTRACT, expected } },
-          );
-          assertActive();
-          let view: HoldingsView;
-          try {
-            view = parseHoldingsView(value, expected);
-          } catch {
-            throw new WorkspaceError("invalid_response");
-          }
+          const view = await queryHoldingsView(instance, source, freshVault, signal, assertActive);
           if (view.mode === "complete") prepared = view;
         }
       }
@@ -1511,41 +1573,17 @@ export function useHoldingsWorkspace(
             signal,
           );
       assertActive();
-      const receipt = record(stored) && record(stored.receipt) ? stored.receipt : null;
-      const expectedPath = `/api/v2/holdings/sources/${source.resourceRef.resourceId}/snapshots/${metadata.snapshotId}`;
-      if (
-        !record(stored) ||
-        stored.contractVersion !== CONTRACT ||
-        !receipt ||
-        receipt.snapshotId !== metadata.snapshotId ||
-        receipt.revision !== metadata.revision ||
-        receipt.snapshotPath !== expectedPath ||
-        !sameSource(receipt.resourceRef, source.resourceRef) ||
-        !positive(receipt.sourceEpoch) ||
-        receipt.sourceEpoch > metadata.source.sourceEpoch ||
-        (metadata.snapshotSourceEpoch !== null &&
-          receipt.sourceEpoch !== metadata.snapshotSourceEpoch)
-      )
-        throw new WorkspaceError("invalid_response");
-      const content = await instance.openSnapshot(stored as SnapshotResponse, metadata.source);
-      assertActive();
-      verifiedSnapshot.current = {
-        sourceId: source.resourceRef.resourceId,
-        snapshotId: metadata.snapshotId,
-        sourceEpoch: receipt.sourceEpoch as number,
-        revision: metadata.revision,
-        currentEpoch: metadata.source.sourceEpoch,
-        authorityVersion: metadata.authorityVersion,
-        state: metadata.state,
-      };
-      displayCache.current.holdings.set(key, {
-        content,
+      const opened = await openVerifiedSnapshot(
+        instance,
+        source,
+        vault,
         metadata,
-        proof: verifiedSnapshot.current,
-      });
+        stored,
+        assertActive,
+      );
       setState((previous) => ({
         ...previous,
-        content: content as SavedHoldings,
+        content: opened.content,
         ...(prepared
           ? {
               selectedSourceId: source.resourceRef.resourceId,
@@ -1554,11 +1592,11 @@ export function useHoldingsWorkspace(
               hasPending: false,
             }
           : {}),
-        sourceMetadata: { ...metadata, snapshotSourceEpoch: receipt.sourceEpoch as number },
+        sourceMetadata: { ...metadata, snapshotSourceEpoch: opened.sourceEpoch },
       }));
-      return content as SavedHoldings;
+      return opened.content;
     },
-    [api, liveSession, sync],
+    [api, liveSession, openVerifiedSnapshot, queryHoldingsView, sync],
   );
 
   const archiveRemovalRequest = useCallback(
@@ -2541,6 +2579,7 @@ export function useHoldingsWorkspace(
           vault: refreshed.vault,
           sources: refreshed.sources,
         }));
+        let activeVault = refreshed.vault;
         let source = currentState.newSource
           ? undefined
           : selectedSource(refreshed.sources, currentState.selectedSourceId);
@@ -2567,6 +2606,7 @@ export function useHoldingsWorkspace(
           await instance.acceptVault(updated.vault);
           source = updated.sources.find((item) => item.resourceRef.resourceId === packet.sourceId);
           if (!source) throw new WorkspaceError("invalid_response");
+          activeVault = updated.vault;
           creationPacket = packet;
           created = true;
           setState((previous) => ({
@@ -2577,55 +2617,98 @@ export function useHoldingsWorkspace(
             newSource: false,
           }));
         }
+        const canUseFastView =
+          currentState.canWriteState &&
+          !currentState.needsDeviceApproval &&
+          !currentState.sourceMutation &&
+          !currentState.staleSourceMutation;
+        let preparedView: HoldingsView | null = null;
         let beforeAuthorityVersion: number | null = null;
-        if (!created) {
-          const before = sourceMetadata(
-            await api(
-              "portfolio",
-              `/api/v2/holdings/sources/${source.resourceRef.resourceId}`,
+        let syncedAuthorityVersion: number | null = null;
+        let currentMetadata: SourceMetadata | null = null;
+        if (!created && canUseFastView && !currentState.hasPending && !pending.current) {
+          const [savedMutation, savedOutbox] = await Promise.all([
+            instance.loadSourceMutation(source.resourceRef.resourceId),
+            instance.loadOutbox(source.resourceRef.resourceId),
+          ]);
+          assertActive();
+          if (!savedMutation && !savedOutbox) {
+            const view = await queryHoldingsView(
+              instance,
+              source,
+              activeVault,
               signal,
-            ),
-            source,
-            refreshed.vault,
-          );
-          assertActive();
-          if (before.state !== "active") throw new WorkspaceError("source_change_blocked");
-          if (await instance.loadSourceMutation(source.resourceRef.resourceId))
-            throw new WorkspaceError("source_mutation_pending");
-          assertActive();
-          beforeAuthorityVersion = before.authorityVersion;
+              assertActive,
+            );
+            if (view.mode === "complete") {
+              const viewMeta = sourceMetadata(view.metadata, source, activeVault);
+              if (viewMeta.state !== "active") throw new WorkspaceError("source_change_blocked");
+              if (!viewMeta.pendingMutationId) {
+                preparedView = view;
+                beforeAuthorityVersion = viewMeta.authorityVersion;
+                syncedAuthorityVersion = viewMeta.authorityVersion;
+                currentMetadata = viewMeta;
+              }
+            }
+          }
         }
-        const synced = await sync(source, signal, refreshed.vault);
-        assertActive();
-        if (creationPacket) {
-          await instance.finishSourceCreation(creationPacket, source, signal);
+        if (!preparedView) {
+          if (!created) {
+            const before = sourceMetadata(
+              await api(
+                "portfolio",
+                `/api/v2/holdings/sources/${source.resourceRef.resourceId}`,
+                signal,
+              ),
+              source,
+              activeVault,
+            );
+            assertActive();
+            if (before.state !== "active") throw new WorkspaceError("source_change_blocked");
+            if (await instance.loadSourceMutation(source.resourceRef.resourceId))
+              throw new WorkspaceError("source_mutation_pending");
+            assertActive();
+            beforeAuthorityVersion = before.authorityVersion;
+          }
+          const synced = await sync(source, signal, activeVault);
           assertActive();
-          setState((previous) => ({ ...previous, sourceCreationId: null }));
+          syncedAuthorityVersion = synced.authorityVersion;
+          if (creationPacket) {
+            await instance.finishSourceCreation(creationPacket, source, signal);
+            assertActive();
+            setState((previous) => ({ ...previous, sourceCreationId: null }));
+          }
         }
         if (onSourceReady) {
           await onSourceReady(source);
           assertActive();
         }
-        let upload = pending.current ?? (await instance.loadOutbox(source.resourceRef.resourceId));
+        let upload =
+          pending.current ??
+          (preparedView && !onSourceReady
+            ? null
+            : await instance.loadOutbox(source.resourceRef.resourceId));
         assertActive();
         if (!upload) {
           const preview = stateRef.current.preview;
           if (!preview) throw new WorkspaceError("choose_file");
-          const metadata = await api(
-            "portfolio",
-            `/api/v2/holdings/sources/${source.resourceRef.resourceId}`,
-            signal,
-          );
-          if (
-            !record(metadata) ||
-            metadata.contractVersion !== CONTRACT ||
-            !sameSource(metadata.resourceRef, source.resourceRef) ||
-            metadata.sourceEpoch !== source.sourceEpoch ||
-            !Number.isSafeInteger(metadata.revision) ||
-            (metadata.revision as number) < 0
-          )
-            throw new WorkspaceError("invalid_response");
-          const currentMetadata = sourceMetadata(metadata, source, refreshed.vault);
+          if (!currentMetadata) {
+            const metadata = await api(
+              "portfolio",
+              `/api/v2/holdings/sources/${source.resourceRef.resourceId}`,
+              signal,
+            );
+            if (
+              !record(metadata) ||
+              metadata.contractVersion !== CONTRACT ||
+              !sameSource(metadata.resourceRef, source.resourceRef) ||
+              metadata.sourceEpoch !== source.sourceEpoch ||
+              !Number.isSafeInteger(metadata.revision) ||
+              (metadata.revision as number) < 0
+            )
+              throw new WorkspaceError("invalid_response");
+            currentMetadata = sourceMetadata(metadata, source, activeVault);
+          }
           if (currentMetadata.state !== "active") throw new WorkspaceError("source_change_blocked");
           if (preview.intent) {
             const base = preview.base;
@@ -2635,8 +2718,9 @@ export function useHoldingsWorkspace(
                   base.incarnation !== source.resourceRef.incarnation ||
                   base.sourceEpoch !== source.sourceEpoch ||
                   beforeAuthorityVersion !== base.authorityVersion ||
-                  synced.authorityVersion < base.authorityVersion ||
-                  currentMetadata.authorityVersion !== synced.authorityVersion ||
+                  syncedAuthorityVersion === null ||
+                  syncedAuthorityVersion < base.authorityVersion ||
+                  currentMetadata.authorityVersion !== syncedAuthorityVersion ||
                   base.snapshotId !== currentMetadata.snapshotId ||
                   base.sourceRevision !== currentMetadata.revision
                 : currentMetadata.revision !== 0
@@ -2654,13 +2738,49 @@ export function useHoldingsWorkspace(
             (currentMetadata.snapshotSourceEpoch === null ||
               currentMetadata.snapshotSourceEpoch === source.sourceEpoch)
           ) {
-            const stored = await readSaved(source, signal, assertActive);
-            assertActive();
             const accounts = (value: SavedHoldings) =>
               value.data.accounts
                 .map((account) => account.accountId)
                 .sort()
                 .join("|");
+            let stored: SavedHoldings | null = null;
+            if (preparedView) {
+              const verified = verifiedSnapshot.current;
+              const cached = displayCache.current.holdings.get(holdingKey(source, activeVault)) as
+                CachedHolding | undefined;
+              if (
+                cached &&
+                verified &&
+                verified.sourceId === source.resourceRef.resourceId &&
+                verified.snapshotId === currentMetadata.snapshotId &&
+                verified.revision === currentMetadata.revision &&
+                verified.state === "active" &&
+                verified.currentEpoch === source.sourceEpoch &&
+                verified.authorityVersion === currentMetadata.authorityVersion &&
+                cached.metadata.snapshotId === currentMetadata.snapshotId &&
+                cached.metadata.revision === currentMetadata.revision &&
+                cached.metadata.authorityVersion === currentMetadata.authorityVersion &&
+                cached.metadata.state === "active" &&
+                cached.metadata.source.sourceEpoch === source.sourceEpoch
+              ) {
+                stored = cached.content;
+              } else {
+                if (!preparedView.snapshot) throw new WorkspaceError("invalid_response");
+                stored = (
+                  await openVerifiedSnapshot(
+                    instance,
+                    source,
+                    activeVault,
+                    currentMetadata,
+                    preparedView.snapshot,
+                    assertActive,
+                  )
+                ).content;
+              }
+            } else {
+              stored = await readSaved(source, signal, assertActive);
+              assertActive();
+            }
             const verified = verifiedSnapshot.current;
             if (
               !stored ||
@@ -2683,12 +2803,12 @@ export function useHoldingsWorkspace(
             content: factsContent(preview.resourceContent)
               ? bindFacts(
                   preview.resourceContent,
-                  (metadata.revision as number) + 1,
+                  currentMetadata.revision + 1,
                   preview.base ?? null,
                 )
               : preview.resourceContent,
             source,
-            expectedRevision: metadata.revision as number,
+            expectedRevision: currentMetadata.revision,
             snapshotId: preview.resourceContent.data.snapshotId,
           });
           assertActive();
@@ -2763,15 +2883,26 @@ export function useHoldingsWorkspace(
           discardOperationId: null,
           notice: "saved",
         }));
-        await readSaved(source, signal, assertActive);
+        await readSaved(
+          source,
+          signal,
+          assertActive,
+          false,
+          activeVault,
+          false,
+          undefined,
+          canUseFastView,
+        );
         setState((previous) => ({ ...previous, notice: "saved" }));
       }),
     [
       api,
       finishHoldingsSave,
       liveSession,
+      openVerifiedSnapshot,
       owner,
       perform,
+      queryHoldingsView,
       readCurrent,
       readSaved,
       recordSavedHoldings,
