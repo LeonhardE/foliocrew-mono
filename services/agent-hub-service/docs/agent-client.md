@@ -36,6 +36,14 @@ The original 1.0.0 download remains byte-identical at its existing versioned URL
 Upgrades require an explicit reviewed version/pin and reuse the same private profile;
 downloading a newer client does not grant authority or require new authorization.
 
+### Registry capability compatibility in 1.3.4
+
+Client 1.3.4 bundles the current shared workspace contract schema (including
+`task_orchestrate` key certificates and four-provider registry entries) while reusing
+the same private profile and retry state. Existing hosts explicitly adopt the reviewed
+version and SHA-256 without reauthorization. The pinned 1.3.3 download remains
+byte-identical at its archived versioned URL.
+
 ### Saved task inputs in 1.3.3
 
 Every scheduled or manual Run starts with the current authorized, published

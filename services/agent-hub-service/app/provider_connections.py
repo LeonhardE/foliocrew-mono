@@ -771,6 +771,7 @@ class ProviderConnectionService(AgentCredentialService):
         has_server_keys = (
             current is not None
             and isinstance(sealed_row.get("serverSealedAgentKeys"), dict)
+            and bool(sealed_row.get("kmsWrappedServerKey"))
             and sealed_row.get("credentialFingerprint") == current_fp
         )
         has_mcp = (

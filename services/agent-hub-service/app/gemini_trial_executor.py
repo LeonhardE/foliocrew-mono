@@ -15,6 +15,8 @@ from .errors import HubDomainError
 from .store import document_path
 
 _LOCATION_PATTERN = re.compile(r"^[a-z0-9-]{4,40}\Z")
+_GROUNDED_TIMEOUT_SECONDS = 32
+_FALLBACK_TIMEOUT_SECONDS = 18
 logger = logging.getLogger(__name__)
 
 
@@ -278,28 +280,57 @@ def invoke_vertex_gemini(
         "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
         "generationConfig": {"maxOutputTokens": 8192},
     }
-    status, body = pinned_json_request(
-        host,
-        "POST",
-        path,
-        headers,
-        {**base_payload, "tools": [{"google_search": {}}]},
-        timeout=45,
-        transport=transport,
-    )
     retry_reason: str | None = None
-    if status == 200:
-        try:
-            return extract_gemini_text(body), model
-        except ContractError:
-            retry_reason = "grounded_empty"
-    elif status in {400, 500, 502, 503}:
-        retry_reason = "grounded_retry"
+    try:
+        status, body = pinned_json_request(
+            host,
+            "POST",
+            path,
+            headers,
+            {**base_payload, "tools": [{"google_search": {}}]},
+            timeout=_GROUNDED_TIMEOUT_SECONDS,
+            transport=transport,
+        )
+    except (TimeoutError, OSError) as err:
+        retry_reason = "grounded_timeout"
+        status, body = 504, type(err).__name__
+    else:
+        if status == 200:
+            try:
+                return extract_gemini_text(body), model
+            except ContractError:
+                retry_reason = "grounded_empty"
+        elif status in {400, 500, 502, 503}:
+            retry_reason = "grounded_retry"
 
     if retry_reason is not None:
         _log_vertex_issue(model, retry_reason, status, body)
+        fallback_payload = base_payload
+        if retry_reason == "grounded_timeout":
+            fallback_payload = {
+                **base_payload,
+                "systemInstruction": {
+                    "parts": [
+                        {
+                            "text": (
+                                system_prompt
+                                + "\n\nNote: Live web search timed out during this run. "
+                                "State clearly in Limitations that real-time web search was "
+                                "unavailable, and analyze strictly from the provided inputs "
+                                "without fabricating current prices or news."
+                            )
+                        }
+                    ]
+                },
+            }
         status, body = pinned_json_request(
-            host, "POST", path, headers, base_payload, timeout=45, transport=transport
+            host,
+            "POST",
+            path,
+            headers,
+            fallback_payload,
+            timeout=_FALLBACK_TIMEOUT_SECONDS,
+            transport=transport,
         )
 
     if status == 429:

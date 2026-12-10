@@ -690,7 +690,7 @@ def dispatch(
             ):
                 complete(unit, path, row, definition, assignment, now)
                 return None
-            claimed = {**row, "dueAt": now + 45, "attempts": row["attempts"] + 1}
+            claimed = {**row, "dueAt": now + 120, "attempts": row["attempts"] + 1}
             unit.put(path, claimed)
             return ("byok_scheduled", claimed, route, model_id, None, None, None, definition)
 
@@ -717,7 +717,7 @@ def dispatch(
                 )
                 complete(unit, path, row, definition, assignment, now)
                 return None
-            claimed = {**row, "dueAt": now + 45, "attempts": row["attempts"] + 1}
+            claimed = {**row, "dueAt": now + 120, "attempts": row["attempts"] + 1}
             unit.put(path, claimed)
             return ("byok_scheduled", claimed, route, model_id, None, None, None, definition)
 

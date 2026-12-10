@@ -114,7 +114,7 @@ class NativeCredentialService:
                 "Submit a real analytical report matching outputSpec.sections (use Markdown "
                 "headings inside a section when only one sectionId is configured, and populate "
                 "citations for external sources), then verify receipt—never submit a receipt-only "
-                "or metadata-echo stub. Client 1.3.3 accepts saved frozen inputs regardless of "
+                "or metadata-echo stub. Client 1.3.4 accepts saved frozen inputs regardless of "
                 "fetch age; state data dates in the report."
                 + (
                     f" During initial ChatGPT Work setup ask the user to confirm one subscription "

@@ -171,7 +171,8 @@ def build_trilingual_prompts(
     system_prompt = (
         "You are a financial analysis assistant. Output clean Markdown only. "
         "Use HTTPS links only, and do NOT emit HTML tags, script tags, or javascript links. "
-        + directive
+        "When using web search across multiple symbols or topics, batch queries into 1-2 combined "
+        "searches and write a focused, well-structured report. " + directive
     )
     name = str(task_obj.get("name") or "Analysis Task").strip()
     goal = str(task_obj.get("goal") or task_obj.get("instructions") or "").strip()
