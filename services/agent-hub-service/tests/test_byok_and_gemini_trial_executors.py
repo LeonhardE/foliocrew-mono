@@ -1670,3 +1670,48 @@ class ByokAndGeminiTrialExecutorTests(unittest.TestCase):
             q = self.store.transact(lambda u: quota_status(u, owner_key(UID), self.fx.now))
             self.assertEqual(q["userLimit"], 5)
             self.assertEqual(q["remainingRuns"], 5)
+
+    def test_gemini_trial_grounded_timeout_logs_and_completes_via_ungrounded_fallback(self):
+        calls = []
+
+        def timeout_once_transport(host, method, path, headers, body_bytes, timeout):
+            payload = json.loads(body_bytes.decode("utf-8"))
+            calls.append((timeout, payload))
+            if len(calls) == 1:
+                raise TimeoutError("timed out")
+            return 200, {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": (
+                                        "## Watchlist Summary\n"
+                                        "- Limitations: real-time web search unavailable."
+                                    )
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+
+        with self.assertLogs("app.gemini_trial_executor", level="WARNING") as logs:
+            text, used_model = invoke_vertex_gemini(
+                system_prompt="Analyze watchlist symbols.",
+                user_prompt="Symbols: AMD, AAPL",
+                transport=timeout_once_transport,
+                token_provider=lambda: "synthetic_vertex_token",
+            )
+        self.assertEqual(used_model, "gemini-4-hydrogen")
+        self.assertIn("Watchlist Summary", text)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][0], 32)
+        self.assertIn("tools", calls[0][1])
+        self.assertEqual(calls[1][0], 18)
+        self.assertNotIn("tools", calls[1][1])
+        self.assertIn(
+            "Live web search timed out",
+            calls[1][1]["systemInstruction"]["parts"][0]["text"],
+        )
+        self.assertTrue(any("grounded_timeout" in line for line in logs.output))

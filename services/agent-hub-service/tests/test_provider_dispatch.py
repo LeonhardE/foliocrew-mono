@@ -469,6 +469,62 @@ class ProviderDispatchTests(unittest.TestCase):
             self.assertEqual(len(self.exec_fx.calls), calls_before)
             self.assertNotIn(g_job, self.store.due_work(self.fx.now))
 
+    def test_scheduled_byok_and_trial_claims_hold_120s_lease_against_overlap(self):
+        g_info = self.exec_fx.enroll_slot("gemini", with_kms_server_keys=True)
+        task_id = "task_dispatch_lease_01"
+        self.exec_fx.create_owner_task(task_id, resources=[])
+        planned_def, rules_ctrl, g_assign, g_ctrl, g_aid = self._sign_schedule_and_assignment(
+            task_id,
+            "gemini",
+            g_info,
+            op_prefix="lease",
+            execution_route="platform_trial",
+        )
+
+        def seed(unit):
+            unit.put(authority_path(self.f.owner, self.f.vault, task_id), {"taskCenter": True})
+            unit.put(
+                task_path(self.f.owner, self.f.vault, task_id),
+                {
+                    "definition": planned_def,
+                    "control": rules_ctrl,
+                    "assignmentIds": [g_aid],
+                    "legacyHead": None,
+                },
+            )
+            unit.put(
+                assignment_path(self.f.owner, self.f.vault, task_id, g_aid),
+                {"assignment": g_assign, "control": g_ctrl},
+            )
+            provider_dispatch.schedule_task(
+                unit, self.f.owner, self.f.vault, task_id, planned_def, [g_aid], self.fx.now
+            )
+
+        self.store.transact(seed)
+        self.fx.now = 1510
+        g_job = provider_dispatch.job_path(
+            self.f.owner,
+            self.f.vault,
+            task_id,
+            provider_dispatch.job_key("scheduled", "", "gemini"),
+        )
+        observed_lease = {}
+
+        class SlowExecutor:
+            def execute_scheduled(self_inner, *args, **kwargs):
+                row = self.store.transact(lambda u: u.get(g_job))
+                observed_lease["dueAt"] = row["dueAt"]
+                raise OSError("transient")
+
+        out = provider_dispatch.dispatch(
+            self.store,
+            g_job,
+            clock=lambda: self.fx.now,
+            byok_executor_factory=lambda: SlowExecutor(),
+        )
+        self.assertEqual(out["outcome"], "transient_error")
+        self.assertEqual(observed_lease["dueAt"], 1510 + 120)
+
     def test_internal_scheduler_gate_uses_unified_scheduler_enabled(self):
         aud = "https://hub.example"
         with (

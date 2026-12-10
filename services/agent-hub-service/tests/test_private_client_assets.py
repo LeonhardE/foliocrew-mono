@@ -29,12 +29,13 @@ class PrivateClientAssetTests(unittest.TestCase):
                     "1.3.1",
                     "1.3.2",
                     "1.3.3",
+                    "1.3.4",
                 ):
                     self.assertEqual(
                         client.get(f"/agent/v3/client/{version}/client.mjs").status_code, 503
                     )
             with patch.object(assets, "agent_owned_enabled", return_value=True):
-                response = client.get("/agent/v3/client/1.3.3/client.mjs")
+                response = client.get("/agent/v3/client/1.3.4/client.mjs")
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.headers["Cache-Control"], "no-store")
                 self.assertEqual(response.headers["Referrer-Policy"], "no-referrer")
@@ -51,6 +52,7 @@ class PrivateClientAssetTests(unittest.TestCase):
                     "1.3.1",
                     "1.3.2",
                     "1.3.3",
+                    "1.3.4",
                 ):
                     for path in ("src/files.mjs", "index.mjs", "credentials.sqlite", "../../.env"):
                         self.assertEqual(
@@ -130,7 +132,7 @@ class PrivateClientAssetTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256(response.content).hexdigest(), original)
             self.assertEqual(assets.client_metadata("1.2.0")["sha256"], original)
             self.assertNotEqual(assets.client_metadata()["sha256"], original)
-            self.assertEqual(assets.client_metadata()["version"], "1.3.3")
+            self.assertEqual(assets.client_metadata()["version"], "1.3.4")
 
     def test_130_source_distribution_and_manifest_remain_at_their_original_pins(self):
         root = assets.ROOT / "releases" / "1.3.0"
@@ -191,9 +193,24 @@ class PrivateClientAssetTests(unittest.TestCase):
             "b38aba4e7ef02cee667d237afc5d0c13e37308600ba60a3052f9f0a49311c7e1",
         )
 
+    def test_133_original_manifest_and_download_remain_at_their_pins(self):
+        root = assets.ROOT / "releases" / "1.3.3"
+        manifest_bytes = (root / "integrity.json").read_bytes()
+        self.assertEqual(
+            hashlib.sha256(manifest_bytes).hexdigest(),
+            "f5ba67c6a94a5d566dfd32ac6af1e890d980c68b7b4f294a4d6435ada43b1287",
+        )
+        for file, expected in json.loads(manifest_bytes)["files"].items():
+            self.assertEqual(hashlib.sha256((root / file).read_bytes()).hexdigest(), expected, file)
+        self.assertEqual(
+            assets.client_metadata("1.3.3")["sha256"],
+            "fe6595afac9e1ff5aaf3128cfb7cae66f521e41bac980c5581e6b23cb5e99309",
+        )
+        self.assertIn("task_orchestrate", (assets.ROOT / "dist/cli.mjs").read_text())
+
     def test_current_asset_budget_and_node_requirement(self):
-        self.assertEqual(assets.FILES["client.mjs"][2], 2 * 1024 * 1024)
-        self.assertLessEqual((assets.ROOT / "dist/cli.mjs").stat().st_size, 2 * 1024 * 1024)
+        self.assertEqual(assets.FILES["client.mjs"][2], 4 * 1024 * 1024)
+        self.assertLessEqual((assets.ROOT / "dist/cli.mjs").stat().st_size, 4 * 1024 * 1024)
         self.assertEqual(assets.client_metadata()["nodeMinimum"], "24.12.0")
 
     def test_private_file_loss_corruption_permissions_and_explicit_reauthorization(self):

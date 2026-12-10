@@ -138,7 +138,7 @@ class NativeMCPTests(unittest.IsolatedAsyncioTestCase):
                 "continue onboarding after account linking",
                 result.structured_content["hostInstructions"],
             )
-            self.assertEqual(result.structured_content["client"]["version"], "1.3.3")
+            self.assertEqual(result.structured_content["client"]["version"], "1.3.4")
             for snippet in (
                 "client.version",
                 "client.sha256",
