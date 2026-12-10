@@ -15,7 +15,7 @@ Fixes two backend blockers observed in production telemetry and agent activation
 - Added search-batching guidance in `services/agent-hub-service/app/byok_executor.py` for multi-symbol tasks.
 - Raised `byok_scheduled` claim leases in `services/agent-hub-service/app/provider_dispatch.py` from `45s` to `120s` to prevent overlapping scheduler minutes from preempting in-flight executions.
 - Required `kmsWrappedServerKey` presence when reporting `hasServerSealedKeys` in `services/agent-hub-service/app/provider_connections.py`.
-- Archived `1.3.3` byte-for-byte under `services/agent-hub-service/agent-client/releases/1.3.3/`, rebuilt and released `agent-client` `1.3.4` against current `packages/encrypted-workspace` schemas (`4 MiB` asset cap in `agent_client_assets.py`), and updated `native_credentials.py`, `docs/agent-client.md`, and backend regression tests.
+- Archived `1.3.3` byte-for-byte under `services/agent-hub-service/agent-client/releases/1.3.3/`, rebuilt and released `agent-client` `1.3.4` against current `packages/encrypted-workspace` schemas (`4 MiB` asset cap in `agent_client_assets.py`), admitted `1.3.4` in `native_origin.py` for branded edge downloads, and updated `native_credentials.py`, `docs/agent-client.md`, and backend regression tests.
 
 ## Validation
 
