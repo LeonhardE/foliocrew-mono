@@ -13,11 +13,195 @@ function readLanding(name) {
   return fs.readFileSync(path.join(landingDir, name), "utf8");
 }
 
-test("landing index.html preserves build placeholder, 6 slides, 4 providers, original title, and strict CSP hygiene", () => {
+function makeEl(initial = {}) {
+  return {
+    textContent: initial.textContent || "",
+    value: initial.value || "",
+    checked: initial.checked ?? true,
+    hidden: Boolean(initial.hidden),
+    disabled: Boolean(initial.disabled),
+    tabIndex: initial.tabIndex ?? 0,
+    id: initial.id || "",
+    content: initial.content || "",
+    dataset: { ...(initial.dataset || {}) },
+    attrs: { ...(initial.attrs || {}) },
+    listeners: {},
+    setAttribute(name, val) {
+      this.attrs[name] = String(val);
+    },
+    getAttribute(name) {
+      return Object.hasOwn(this.attrs, name) ? this.attrs[name] : null;
+    },
+    addEventListener(type, fn) {
+      this.listeners[type] = this.listeners[type] || [];
+      this.listeners[type].push(fn);
+    },
+    dispatch(type, event = {}) {
+      for (const fn of this.listeners[type] || []) fn(event);
+    },
+    focus() {},
+  };
+}
+
+function createLandingHarness({ href = "https://foliocrew.app/", browserLang = "en-US" } = {}) {
+  const html = readLanding("index.html");
+  const landingJs = readLanding("landing.js");
+
+  const dataTextKeys = [...html.matchAll(/data-text="([^"]+)"/g)].map((m) => m[1]);
+  const dataLabelKeys = [...html.matchAll(/data-label="([^"]+)"/g)].map((m) => m[1]);
+
+  const textEls = dataTextKeys.map((k) => makeEl({ dataset: { text: k }, textContent: k }));
+  const labelEls = dataLabelKeys.map((k) => makeEl({ dataset: { label: k } }));
+  const mirrorLinks = [makeEl({ attrs: { href: "#top" } }), makeEl({ attrs: { href: "#top" } })];
+  const primaryLink = makeEl({ attrs: { href: "https://workspace.foliocrew.app/market" } });
+  const languageSelect = makeEl({ value: "en" });
+  const metaDesc = makeEl();
+  const docEl = { lang: "en" };
+
+  const scenarios = ["ai-brief", "decision", "creators", "portfolio"];
+  const tabButtons = scenarios.map((id, i) =>
+    makeEl({
+      id: `tab-${id}`,
+      dataset: { scenario: id },
+      tabIndex: i === 0 ? 0 : -1,
+      attrs: { "aria-selected": String(i === 0) },
+    }),
+  );
+
+  const contextRows = Object.fromEntries(
+    ["holdings", "watchlist", "creators"].map((key) => {
+      const input = makeEl({ checked: true });
+      const row = makeEl({ hidden: key !== "creators" });
+      row.querySelector = (sel) => (sel === "input" ? input : null);
+      return [key, { row, input }];
+    }),
+  );
+
+  const wbContextControls = makeEl({ hidden: false });
+  wbContextControls.querySelector = (sel) => {
+    const m = sel.match(/^\[data-context-row="([^"]+)"\]$/);
+    return m && contextRows[m[1]] ? contextRows[m[1]].row : null;
+  };
+
+  const agentInputs = Object.fromEntries(
+    ["chatgpt", "claude", "gemini", "muse"].map((id) => [id, makeEl({ checked: true })]),
+  );
+
+  const reportCards = Object.fromEntries(
+    ["chatgpt", "claude", "gemini", "muse"].map((id) => {
+      const route = makeEl();
+      const status = makeEl({ hidden: true });
+      const summary = makeEl();
+      const nextWrap = makeEl();
+      const next = makeEl();
+      const card = makeEl({ dataset: { reportAgent: id, state: "done" } });
+      card.querySelector = (sel) => {
+        if (sel === "[data-report-route]") return route;
+        if (sel === "[data-report-status]") return status;
+        if (sel === "[data-report-summary]") return summary;
+        if (sel === ".report-next") return nextWrap;
+        if (sel === "[data-report-next]") return next;
+        return null;
+      };
+      return [id, { card, route, status, summary, nextWrap, next }];
+    }),
+  );
+
+  const wbPanel = makeEl();
+  const wbTitle = makeEl();
+  const wbSchedule = makeEl();
+  const wbBuiltinNote = makeEl({ hidden: true });
+  const wbPrompt = makeEl();
+  const wbContextNone = makeEl({ hidden: true });
+  const wbScopeNote = makeEl();
+  const wbRun = makeEl();
+  const wbCount = makeEl();
+  const wbEmpty = makeEl({ hidden: true });
+  const wbReports = makeEl({ dataset: { single: "false" } });
+  const wbLiveNote = makeEl();
+
+  const win = {};
+  const ctx = vm.createContext({
+    URL,
+    window: win,
+    navigator: { language: browserLang },
+    location: { href, protocol: "https:" },
+    history: { replaceState() {} },
+    matchMedia: () => ({ matches: false }),
+    setTimeout,
+    clearTimeout,
+    document: {
+      documentElement: docEl,
+      title: "",
+      querySelectorAll(sel) {
+        if (sel === "[data-text]") return textEls;
+        if (sel === "[data-label]") return labelEls;
+        if (sel === "[data-workspace-mirror]") return mirrorLinks;
+        if (sel === ".wb-tab[data-scenario]") return tabButtons;
+        return [];
+      },
+      querySelector(sel) {
+        if (sel === "#language") return languageSelect;
+        if (sel === "[data-workspace-primary]") return primaryLink;
+        if (sel === 'meta[name="description"]') return metaDesc;
+        if (sel === "#wb-panel") return wbPanel;
+        if (sel === "#wb-title") return wbTitle;
+        if (sel === "#wb-schedule") return wbSchedule;
+        if (sel === "#wb-builtin-note") return wbBuiltinNote;
+        if (sel === "#wb-prompt") return wbPrompt;
+        if (sel === "#wb-context-none") return wbContextNone;
+        if (sel === "#wb-context-controls") return wbContextControls;
+        if (sel === "#wb-scope-note") return wbScopeNote;
+        if (sel === "#wb-run") return wbRun;
+        if (sel === "#wb-count") return wbCount;
+        if (sel === "#wb-empty") return wbEmpty;
+        if (sel === "#wb-reports") return wbReports;
+        if (sel === "#wb-live-note") return wbLiveNote;
+        const ctxMatch = sel.match(/^input\[name="ctx-([^"]+)"\]$/);
+        if (ctxMatch && contextRows[ctxMatch[1]]) return contextRows[ctxMatch[1]].input;
+        const agentMatch = sel.match(/^input\[name="agent-([^"]+)"\]$/);
+        if (agentMatch && agentInputs[agentMatch[1]]) return agentInputs[agentMatch[1]];
+        const cardMatch = sel.match(/^\.report-card\[data-report-agent="([^"]+)"\]$/);
+        if (cardMatch && reportCards[cardMatch[1]]) return reportCards[cardMatch[1]].card;
+        return null;
+      },
+    },
+  });
+
+  vm.runInContext(landingJs, ctx);
+  return {
+    win,
+    docEl,
+    document: ctx.document,
+    metaDesc,
+    textEls,
+    labelEls,
+    mirrorLinks,
+    primaryLink,
+    languageSelect,
+    tabButtons,
+    contextRows,
+    agentInputs,
+    reportCards,
+    wbTitle,
+    wbPrompt,
+    wbBuiltinNote,
+    wbContextNone,
+    wbScopeNote,
+    wbCount,
+    wbEmpty,
+    wbReports,
+    wbRun,
+    dataTextKeys,
+    dataLabelKeys,
+  };
+}
+
+test("landing index.html preserves build placeholder, general-purpose positioning, 4 providers, 4 scenarios, and strict CSP hygiene", () => {
   const html = readLanding("index.html");
   assert.equal(html.split("__FOLIOCREW_WORKSPACE_URL__").length, 2);
-  assert.ok(html.includes("<title>Foliocrew · Agent hub for investment research</title>"));
-  assert.equal(/<title>[^<]*4 providers[^<]*<\/title>/i.test(html), false);
+  assert.ok(html.includes("<title>Foliocrew — Your own AI agents, one private workspace</title>"));
+  assert.equal(/<title>[^<]*(4 providers|investment research)[^<]*<\/title>/i.test(html), false);
 
   // Zero inline script bodies, zero inline event handlers, zero inline styles, zero remote assets
   assert.equal(/<script(?![^>]*\bsrc=)[^>]*>/i.test(html), false);
@@ -25,356 +209,139 @@ test("landing index.html preserves build placeholder, 6 slides, 4 providers, ori
   assert.equal(/\sstyle\s*=/i.test(html), false);
   assert.equal(/(?:src|href)\s*=\s*["']https?:\/\//i.test(html), false);
 
-  const chapterMatches = html.match(/<section class="chapter"/g) || [];
-  const jumpMatches = html.match(/data-jump="\d+"/g) || [];
-  assert.equal(chapterMatches.length, 6);
-  assert.equal(jumpMatches.length, 6);
-
   for (const provider of ["ChatGPT", "Claude", "Gemini", "Muse"]) {
     assert.ok(html.includes(provider), `missing provider ${provider} in index.html`);
   }
-});
 
-test("landing scripts compile cleanly and preserve zero external network URLs", () => {
-  for (const file of ["landing.js", "flow-scene.js", "sample-dialog.js"]) {
-    const code = readLanding(file);
-    assert.doesNotThrow(() => new vm.Script(code, { filename: file }));
-    assert.equal(/https?:\/\//i.test(code), false, `${file} must not reference remote URLs`);
+  for (const scenario of ["ai-brief", "decision", "creators", "portfolio"]) {
+    assert.ok(
+      html.includes(`data-scenario="${scenario}"`),
+      `missing scenario tab ${scenario} in index.html`,
+    );
   }
 });
 
-test("landing.js and sample-dialog.js cover all HTML data-text, data-label, and data-word keys in en, zh-Hans, and zh-Hant", () => {
-  const html = readLanding("index.html");
-  const landingJs = readLanding("landing.js");
-  const sampleJs = readLanding("sample-dialog.js");
-
-  const dataTextKeys = [...html.matchAll(/data-text="([^"]+)"/g)].map((m) => m[1]);
-  const dataLabelKeys = [...html.matchAll(/data-label="([^"]+)"/g)].map((m) => m[1]);
-  assert.ok(dataTextKeys.length >= 25);
-  assert.ok(dataLabelKeys.length >= 4);
-
-  // Extract dictionaries from landing.js by evaluating with a minimal DOM stub
-  const textEls = dataTextKeys.map((k) => ({ dataset: { text: k }, textContent: k }));
-  const labelEls = dataLabelKeys.map((k) => ({
-    dataset: { label: k },
-    tagName: "DIV",
-    attrs: {},
-    setAttribute(name, val) {
-      this.attrs[name] = val;
-    },
-  }));
-  const jumpEls = Array.from({ length: 6 }, () => ({
-    attrs: {},
-    setAttribute(name, val) {
-      this.attrs[name] = val;
-    },
-    removeAttribute(name) {
-      delete this.attrs[name];
-    },
-    querySelector: () => ({
-      style: {},
-      getBoundingClientRect: () => ({}),
-    }),
-  }));
-  const chapters = Array.from({ length: 6 }, (_, i) => ({
-    id: ["overview", "resources", "routes", "dispatch", "reports", "privacy"][i],
-    hidden: i !== 0,
-    classList: { toggle() {} },
-  }));
-
-  const capturedLangs = {};
-  const deckEl = {
-    dataset: {},
-    offsetHeight: 800,
-    attrs: {},
-    setAttribute(k, v) {
-      this.attrs[k] = v;
-    },
-    querySelectorAll(sel) {
-      if (sel === ".chapter") return chapters;
-      if (sel === "[data-jump]") return jumpEls;
-      if (sel === "[data-text]") return textEls;
-      if (sel === "[data-label]") return labelEls;
-      return [];
-    },
-    querySelector() {
-      return { click() {} };
-    },
-    addEventListener() {},
-  };
-  const pauseBtn = { setAttribute() {}, onclick: null };
-  const langSelect = { value: "en", addEventListener() {} };
-  const metaDesc = { content: "" };
-  const ordinal = { textContent: "" };
-  const total = { textContent: "" };
-  const announcement = { textContent: "" };
-  const docEl = { lang: "en", classList: { add() {} } };
-
-  const flowCalls = [];
-  const ctx = vm.createContext({
-    URL,
-    CustomEvent: function CustomEvent(type, init) {
-      this.type = type;
-      this.detail = init?.detail;
-    },
-    performance: { now: () => 0 },
-    setTimeout: () => 1,
-    clearTimeout() {},
-    innerHeight: 900,
-    location: { href: "https://foliocrew.app/", hash: "", protocol: "https:" },
-    history: { replaceState() {} },
-    matchMedia: () => ({ matches: false, addEventListener() {} }),
-    window: {
-      FolioFlow: {
-        show: (i) => flowCalls.push(["show", i]),
-        setPaused: (v) => flowCalls.push(["paused", v]),
-        setLanguage: (l) => flowCalls.push(["lang", l]),
-        setRecipients: (s) => flowCalls.push(["scope", s]),
-      },
-      addEventListener() {},
-    },
-    document: {
-      hidden: false,
-      documentElement: docEl,
-      title: "",
-      querySelector(sel) {
-        if (sel === "#deck") return deckEl;
-        if (sel === "#language") return langSelect;
-        if (sel === "#pause") return pauseBtn;
-        if (sel === "#prev" || sel === "#next") return { onclick: null };
-        if (sel === 'meta[name="description"]') return metaDesc;
-        if (sel === "#ordinal") return ordinal;
-        if (sel === "#total") return total;
-        if (sel === "#announcement") return announcement;
-        return null;
-      },
-      addEventListener() {},
-      dispatchEvent(ev) {
-        if (ev?.type === "folio-language") {
-          capturedLangs[ev.detail.lang] = textEls.map((e) => [e.dataset.text, e.textContent]);
-        }
-      },
-    },
-  });
-
-  vm.runInContext(landingJs, ctx);
-  assert.equal(total.textContent, "06");
-  assert.ok(flowCalls.some(([kind, val]) => kind === "show" && val === 0));
-
-  for (const lang of ["en", "zh-Hans", "zh-Hant"]) {
-    langSelect.value = lang;
-    // Trigger language switcher by re-running with ?lang=...
-    const langCtx = vm.createContext({
-      ...ctx,
-      location: { href: `https://foliocrew.app/?lang=${lang}`, hash: "", protocol: "https:" },
-      document: {
-        ...ctx.document,
-        dispatchEvent(ev) {
-          if (ev?.type === "folio-language") {
-            capturedLangs[ev.detail.lang] = Object.fromEntries(
-              textEls.map((e) => [e.dataset.text, e.textContent]),
-            );
-          }
-        },
-      },
-    });
-    vm.runInContext(landingJs, langCtx);
-    assert.ok(capturedLangs[lang], `expected language ${lang} to render`);
-    for (const key of dataTextKeys) {
-      assert.equal(
-        typeof capturedLangs[lang][key],
-        "string",
-        `missing ${lang} translation for data-text="${key}"`,
-      );
-      assert.ok(capturedLangs[lang][key].length > 0, `empty ${lang} copy for "${key}"`);
-    }
-  }
-
-  // Verify sample-dialog.js covers all 4 providers and route/report keys in all 3 languages
-  for (const key of [
-    "chatgptRoute",
-    "claudeRoute",
-    "geminiRoute",
-    "museRoute",
-    "chatgptReason",
-    "claudeReason",
-    "geminiReason",
-    "museReason",
+test("landing assets compile cleanly, omit obsolete cyber-deck files, and contain zero external URLs", () => {
+  for (const removed of [
+    "flow-scene.js",
+    "flow-scene.css",
+    "sample-dialog.js",
+    "sample-dialog.css",
   ]) {
-    assert.equal(sampleJs.match(new RegExp(`\\b${key}:`, "g"))?.length, 3, `missing ${key}`);
+    assert.equal(
+      fs.existsSync(path.join(landingDir, removed)),
+      false,
+      `${removed} should be removed`,
+    );
   }
+
+  const landingJs = readLanding("landing.js");
+  const landingCss = readLanding("landing.css");
+  assert.doesNotThrow(() => new vm.Script(landingJs, { filename: "landing.js" }));
+  assert.equal(/https?:\/\//i.test(landingJs), false, "landing.js must not reference remote URLs");
+  assert.equal(
+    /https?:\/\//i.test(landingCss),
+    false,
+    "landing.css must not reference remote URLs",
+  );
 });
 
-test("flow-scene.js registers window.FolioFlow and handles all 6 scenes and 4 providers without throwing", () => {
-  const sceneJs = readLanding("flow-scene.js");
-  const stageEl = {
-    attrs: {},
-    children: [],
-    setAttribute(k, v) {
-      this.attrs[k] = v;
-    },
-    append(...nodes) {
-      this.children.push(...nodes);
-    },
-    replaceChildren(...nodes) {
-      this.children = nodes;
-    },
-  };
-  const win = { addEventListener() {} };
-  const ctx = vm.createContext({
-    window: win,
-    innerWidth: 1440,
-    innerHeight: 900,
-    devicePixelRatio: 1,
-    matchMedia: () => ({ matches: false, addEventListener() {} }),
-    performance: { now: () => 0 },
-    requestAnimationFrame: () => 1,
-    cancelAnimationFrame() {},
-    document: {
-      hidden: false,
-      getElementById: (id) => (id === "flow-stage" ? stageEl : null),
-      createElement: () => ({
-        className: "",
-        children: [],
-        setAttribute() {},
-        append(...nodes) {
-          this.children.push(...nodes);
-        },
-        getContext: () => null,
-        textContent: "",
-      }),
-      addEventListener() {},
-    },
-  });
+test("landing.js covers all HTML data-text and data-label keys in en, zh-Hans, and zh-Hant and auto-detects language", () => {
+  const harness = createLandingHarness({ href: "https://foliocrew.app/", browserLang: "zh-TW" });
+  assert.equal(harness.docEl.lang, "zh-Hant");
+  assert.equal(harness.languageSelect.value, "zh-Hant");
 
-  vm.runInContext(sceneJs, ctx);
-  assert.ok(win.FolioFlow);
+  // Query parameter overrides navigator.language
+  const overrideHarness = createLandingHarness({
+    href: "https://foliocrew.app/?lang=zh-Hans",
+    browserLang: "en-US",
+  });
+  assert.equal(overrideHarness.docEl.lang, "zh-Hans");
+  assert.equal(overrideHarness.languageSelect.value, "zh-Hans");
+
   for (const lang of ["en", "zh-Hans", "zh-Hant"]) {
-    win.FolioFlow.setLanguage(lang);
-    for (let i = 0; i < 6; i++) {
-      win.FolioFlow.show(i);
-      assert.ok(stageEl.attrs["aria-label"] && stageEl.attrs["aria-label"].length > 20);
+    harness.win.FolioLanding.setLanguage(lang);
+    assert.equal(harness.docEl.lang, lang);
+    assert.ok(harness.document.title.length > 0);
+    assert.ok(harness.metaDesc.content.length > 0);
+
+    const textMap = Object.fromEntries(
+      harness.textEls.map((el) => [el.dataset.text, el.textContent]),
+    );
+    for (const key of harness.dataTextKeys) {
+      assert.equal(typeof textMap[key], "string", `missing ${lang} copy for data-text="${key}"`);
+      assert.ok(textMap[key].trim().length > 0, `empty ${lang} copy for data-text="${key}"`);
+    }
+
+    const labelMap = Object.fromEntries(
+      harness.labelEls.map((el) => [el.dataset.label, el.getAttribute("aria-label")]),
+    );
+    for (const key of harness.dataLabelKeys) {
+      assert.equal(typeof labelMap[key], "string", `missing ${lang} label for data-label="${key}"`);
+      assert.ok(labelMap[key].trim().length > 0, `empty ${lang} label for data-label="${key}"`);
     }
   }
-  win.FolioFlow.setRecipients({
-    shared: true,
-    watchlist: false,
-    youtube: true,
-    chatgpt: true,
-    claude: true,
-    gemini: false,
-    muse: true,
-  });
-  win.FolioFlow.setPaused(true);
 });
 
-test("flow-scene.js recovers from display:none 0x0 startup and batched/stale IntersectionObserver entries", () => {
-  const sceneJs = readLanding("flow-scene.js");
-  let stageRect = { width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 };
-  let resizeCb = null;
-  let ioCb = null;
-  let rafCalls = 0;
-  let cancelCalls = 0;
-  let nextRafId = 1;
+test("interactive workbench defaults to non-investing scenario, mirrors workspace links, and respects agent & scope toggles", () => {
+  const harness = createLandingHarness({ href: "https://foliocrew.app/?lang=en" });
 
-  const noop = () => {};
-  const grad = { addColorStop: noop };
-  const fakeCtx = {
-    save: noop,
-    restore: noop,
-    setTransform: noop,
-    clearRect: noop,
-    transform: noop,
-    translate: noop,
-    scale: noop,
-    rotate: noop,
-    beginPath: noop,
-    closePath: noop,
-    moveTo: noop,
-    lineTo: noop,
-    arc: noop,
-    ellipse: noop,
-    roundRect: noop,
-    fill: noop,
-    stroke: noop,
-    fillRect: noop,
-    fillText: noop,
-    setLineDash: noop,
-    measureText: () => ({ width: 50 }),
-    createLinearGradient: () => grad,
-    createRadialGradient: () => grad,
-  };
+  // Mirror links synchronize from the single primary CTA
+  for (const link of harness.mirrorLinks) {
+    assert.equal(link.getAttribute("href"), "https://workspace.foliocrew.app/market");
+  }
 
-  const stageEl = {
-    setAttribute: noop,
-    append: noop,
-    getBoundingClientRect: () => stageRect,
-  };
+  // Default scenario is ai-brief (general purpose)
+  assert.equal(harness.win.FolioLanding.getState().scenario, "ai-brief");
+  assert.equal(harness.wbBuiltinNote.hidden, true);
+  assert.equal(harness.wbCount.textContent, "4 of 4");
 
-  const ctx = vm.createContext({
-    window: { addEventListener: noop },
-    innerWidth: 1440,
-    innerHeight: 900,
-    devicePixelRatio: 1,
-    Path2D: function Path2D() {},
-    matchMedia: () => ({ matches: false, addEventListener: noop }),
-    performance: { now: () => 0 },
-    requestAnimationFrame: () => {
-      rafCalls += 1;
-      return nextRafId++;
-    },
-    cancelAnimationFrame: () => {
-      cancelCalls += 1;
-    },
-    ResizeObserver: function ResizeObserver(cb) {
-      resizeCb = cb;
-      return { observe: noop };
-    },
-    IntersectionObserver: function IntersectionObserver(cb) {
-      ioCb = cb;
-      return { observe: noop };
-    },
-    document: {
-      hidden: false,
-      getElementById: (id) => (id === "flow-stage" ? stageEl : null),
-      createElement: () => ({
-        className: "",
-        width: 0,
-        height: 0,
-        setAttribute: noop,
-        getContext: () => fakeCtx,
-      }),
-      addEventListener: noop,
-    },
-  });
+  // Unchecking creators on ai-brief updates scope note without blocking prompt-only execution
+  harness.contextRows.creators.input.checked = false;
+  harness.contextRows.creators.input.dispatch("change");
+  assert.equal(harness.wbEmpty.hidden, true);
+  assert.equal(harness.wbReports.hidden, false);
+  assert.ok(harness.wbScopeNote.textContent.includes("without reading your saved channels"));
 
-  vm.runInContext(sceneJs, ctx);
-  assert.equal(rafCalls, 0);
+  // Switching to decision hides context controls (prompt-only)
+  harness.win.FolioLanding.selectScenario("decision");
+  assert.equal(harness.wbContextNone.hidden, false);
+  assert.equal(harness.wbBuiltinNote.hidden, true);
 
-  // Stage becomes display:block; ResizeObserver fires + IntersectionObserver delivers batched [false, true]
-  stageRect = { width: 800, height: 600, top: 80, left: 600, right: 1400, bottom: 680 };
-  resizeCb();
-  assert.ok(rafCalls >= 1, "resize from 0x0 to visible rect should schedule animation");
+  // Switching through creators and portfolio updates prompts and reports across languages
+  for (const lang of ["en", "zh-Hans", "zh-Hant"]) {
+    harness.win.FolioLanding.setLanguage(lang);
+    for (const scenario of ["ai-brief", "decision", "creators", "portfolio"]) {
+      harness.win.FolioLanding.selectScenario(scenario);
+      assert.ok(harness.wbPrompt.textContent.trim().length > 20);
+      assert.ok(harness.reportCards.chatgpt.summary.textContent.trim().length > 10);
+      assert.ok(harness.reportCards.claude.next.textContent.trim().length > 5);
+    }
+  }
 
-  const rafBeforeIo = rafCalls;
-  ioCb([{ isIntersecting: false }, { isIntersecting: true }]);
-  assert.ok(rafCalls > rafBeforeIo, "batched [false, true] should keep animating");
+  // Portfolio scenario enforces encrypted holdings scope boundary
+  harness.win.FolioLanding.setLanguage("en");
+  harness.win.FolioLanding.selectScenario("portfolio");
+  assert.equal(harness.wbBuiltinNote.hidden, false);
+  harness.contextRows.holdings.input.checked = false;
+  harness.contextRows.holdings.input.dispatch("change");
+  assert.equal(harness.wbEmpty.hidden, false);
+  assert.equal(harness.wbReports.hidden, true);
+  assert.equal(harness.wbRun.disabled, true);
+  assert.ok(harness.wbEmpty.textContent.includes("Encrypted holdings CSV"));
 
-  // Stale single [false] while rect is still visibly inside viewport must self-heal
-  const rafBeforeStale = rafCalls;
-  ioCb([{ isIntersecting: false }]);
-  assert.ok(
-    rafCalls > rafBeforeStale,
-    "stale false entry while visible in viewport should self-heal",
-  );
+  // Re-enabling holdings restores runnable state; unchecking all agents blocks cleanly
+  harness.contextRows.holdings.input.checked = true;
+  harness.contextRows.holdings.input.dispatch("change");
+  assert.equal(harness.wbReports.hidden, false);
 
-  // Genuinely off-screen stage with isIntersecting:false must pause (no new rAF scheduled)
-  stageRect = { width: 800, height: 600, top: 2000, left: 600, right: 1400, bottom: 2600 };
-  const rafBeforeOffscreen = rafCalls;
-  const cancelsBefore = cancelCalls;
-  ioCb([{ isIntersecting: false }]);
-  assert.equal(rafCalls, rafBeforeOffscreen, "genuinely off-screen stage should not schedule rAF");
-  assert.ok(cancelCalls > cancelsBefore);
+  for (const id of ["chatgpt", "claude", "gemini", "muse"]) {
+    harness.agentInputs[id].checked = false;
+    harness.agentInputs[id].dispatch("change");
+  }
+  assert.equal(harness.wbEmpty.hidden, false);
+  assert.equal(harness.wbReports.hidden, true);
+  assert.equal(harness.wbCount.textContent, "0 of 0");
 });
 
 test("build-landing.mjs outputs complete static bundle with injected workspace URL", () => {
@@ -391,10 +358,6 @@ test("build-landing.mjs outputs complete static bundle with injected workspace U
     for (const file of [
       "landing.css",
       "landing.js",
-      "flow-scene.css",
-      "flow-scene.js",
-      "sample-dialog.css",
-      "sample-dialog.js",
       "brand-mark.svg",
       "instrument-sans.woff",
       "privacy/index.html",
