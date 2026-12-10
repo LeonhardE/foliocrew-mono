@@ -22,10 +22,12 @@ function makeEl(initial = {}) {
     disabled: Boolean(initial.disabled),
     tabIndex: initial.tabIndex ?? 0,
     id: initial.id || "",
+    className: "",
     content: initial.content || "",
     dataset: { ...(initial.dataset || {}) },
     attrs: { ...(initial.attrs || {}) },
     listeners: {},
+    children: [],
     setAttribute(name, val) {
       this.attrs[name] = String(val);
     },
@@ -39,12 +41,22 @@ function makeEl(initial = {}) {
     dispatch(type, event = {}) {
       for (const fn of this.listeners[type] || []) fn(event);
     },
+    append(...nodes) {
+      this.children.push(...nodes);
+    },
+    replaceChildren(...nodes) {
+      this.children = [...nodes];
+    },
+    getContext() {
+      return null;
+    },
     focus() {},
   };
 }
 
 function createLandingHarness({ href = "https://foliocrew.app/", browserLang = "en-US" } = {}) {
   const html = readLanding("index.html");
+  const flowStageJs = readLanding("flow-stage.js");
   const landingJs = readLanding("landing.js");
 
   const dataTextKeys = [...html.matchAll(/data-text="([^"]+)"/g)].map((m) => m[1]);
@@ -53,7 +65,7 @@ function createLandingHarness({ href = "https://foliocrew.app/", browserLang = "
   const textEls = dataTextKeys.map((k) => makeEl({ dataset: { text: k }, textContent: k }));
   const labelEls = dataLabelKeys.map((k) => makeEl({ dataset: { label: k } }));
   const mirrorLinks = [makeEl({ attrs: { href: "#top" } }), makeEl({ attrs: { href: "#top" } })];
-  const primaryLink = makeEl({ attrs: { href: "https://workspace.foliocrew.app/market" } });
+  const primaryLink = makeEl({ attrs: { href: "https://hub.foliocrew.app/" } });
   const languageSelect = makeEl({ value: "en" });
   const metaDesc = makeEl();
   const docEl = { lang: "en" };
@@ -92,29 +104,26 @@ function createLandingHarness({ href = "https://foliocrew.app/", browserLang = "
       const route = makeEl();
       const status = makeEl({ hidden: true });
       const summary = makeEl();
-      const nextWrap = makeEl();
-      const next = makeEl();
       const card = makeEl({ dataset: { reportAgent: id, state: "done" } });
       card.querySelector = (sel) => {
         if (sel === "[data-report-route]") return route;
         if (sel === "[data-report-status]") return status;
         if (sel === "[data-report-summary]") return summary;
-        if (sel === ".report-next") return nextWrap;
-        if (sel === "[data-report-next]") return next;
         return null;
       };
-      return [id, { card, route, status, summary, nextWrap, next }];
+      return [id, { card, route, status, summary }];
     }),
   );
 
+  const flowStage = makeEl({ id: "flow-stage" });
   const wbPanel = makeEl();
-  const wbTitle = makeEl();
   const wbSchedule = makeEl();
   const wbBuiltinNote = makeEl({ hidden: true });
   const wbPrompt = makeEl();
   const wbContextNone = makeEl({ hidden: true });
   const wbScopeNote = makeEl();
   const wbRun = makeEl();
+  const wbPause = makeEl({ attrs: { "aria-pressed": "false" } });
   const wbCount = makeEl();
   const wbEmpty = makeEl({ hidden: true });
   const wbReports = makeEl({ dataset: { single: "false" } });
@@ -127,12 +136,21 @@ function createLandingHarness({ href = "https://foliocrew.app/", browserLang = "
     navigator: { language: browserLang },
     location: { href, protocol: "https:" },
     history: { replaceState() {} },
-    matchMedia: () => ({ matches: false }),
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
     setTimeout,
     clearTimeout,
     document: {
       documentElement: docEl,
       title: "",
+      hidden: false,
+      createElement() {
+        return makeEl();
+      },
+      addEventListener() {},
+      getElementById(id) {
+        if (id === "flow-stage") return flowStage;
+        return null;
+      },
       querySelectorAll(sel) {
         if (sel === "[data-text]") return textEls;
         if (sel === "[data-label]") return labelEls;
@@ -145,7 +163,6 @@ function createLandingHarness({ href = "https://foliocrew.app/", browserLang = "
         if (sel === "[data-workspace-primary]") return primaryLink;
         if (sel === 'meta[name="description"]') return metaDesc;
         if (sel === "#wb-panel") return wbPanel;
-        if (sel === "#wb-title") return wbTitle;
         if (sel === "#wb-schedule") return wbSchedule;
         if (sel === "#wb-builtin-note") return wbBuiltinNote;
         if (sel === "#wb-prompt") return wbPrompt;
@@ -153,6 +170,7 @@ function createLandingHarness({ href = "https://foliocrew.app/", browserLang = "
         if (sel === "#wb-context-controls") return wbContextControls;
         if (sel === "#wb-scope-note") return wbScopeNote;
         if (sel === "#wb-run") return wbRun;
+        if (sel === "#wb-pause") return wbPause;
         if (sel === "#wb-count") return wbCount;
         if (sel === "#wb-empty") return wbEmpty;
         if (sel === "#wb-reports") return wbReports;
@@ -168,11 +186,13 @@ function createLandingHarness({ href = "https://foliocrew.app/", browserLang = "
     },
   });
 
+  vm.runInContext(flowStageJs, ctx);
   vm.runInContext(landingJs, ctx);
   return {
     win,
     docEl,
     document: ctx.document,
+    flowStage,
     metaDesc,
     textEls,
     labelEls,
@@ -183,7 +203,6 @@ function createLandingHarness({ href = "https://foliocrew.app/", browserLang = "
     contextRows,
     agentInputs,
     reportCards,
-    wbTitle,
     wbPrompt,
     wbBuiltinNote,
     wbContextNone,
@@ -192,6 +211,7 @@ function createLandingHarness({ href = "https://foliocrew.app/", browserLang = "
     wbEmpty,
     wbReports,
     wbRun,
+    wbPause,
     dataTextKeys,
     dataLabelKeys,
   };
@@ -202,6 +222,9 @@ test("landing index.html preserves build placeholder, general-purpose positionin
   assert.equal(html.split("__FOLIOCREW_WORKSPACE_URL__").length, 2);
   assert.ok(html.includes("<title>Foliocrew — Your own AI agents, one private workspace</title>"));
   assert.equal(/<title>[^<]*(4 providers|investment research)[^<]*<\/title>/i.test(html), false);
+  assert.ok(html.includes("./landing.css?v=14"));
+  assert.ok(html.includes("./flow-stage.js?v=14"));
+  assert.ok(html.includes("./landing.js?v=14"));
 
   // Zero inline script bodies, zero inline event handlers, zero inline styles, zero remote assets
   assert.equal(/<script(?![^>]*\bsrc=)[^>]*>/i.test(html), false);
@@ -235,10 +258,13 @@ test("landing assets compile cleanly, omit obsolete cyber-deck files, and contai
     );
   }
 
-  const landingJs = readLanding("landing.js");
+  for (const scriptName of ["flow-stage.js", "landing.js"]) {
+    const code = readLanding(scriptName);
+    assert.doesNotThrow(() => new vm.Script(code, { filename: scriptName }));
+    assert.equal(/https?:\/\//i.test(code), false, `${scriptName} must not reference remote URLs`);
+  }
+
   const landingCss = readLanding("landing.css");
-  assert.doesNotThrow(() => new vm.Script(landingJs, { filename: "landing.js" }));
-  assert.equal(/https?:\/\//i.test(landingJs), false, "landing.js must not reference remote URLs");
   assert.equal(
     /https?:\/\//i.test(landingCss),
     false,
@@ -250,6 +276,7 @@ test("landing.js covers all HTML data-text and data-label keys in en, zh-Hans, a
   const harness = createLandingHarness({ href: "https://foliocrew.app/", browserLang: "zh-TW" });
   assert.equal(harness.docEl.lang, "zh-Hant");
   assert.equal(harness.languageSelect.value, "zh-Hant");
+  assert.equal(harness.win.FolioStage.getState().language, "zh-Hant");
 
   // Query parameter overrides navigator.language
   const overrideHarness = createLandingHarness({
@@ -262,8 +289,9 @@ test("landing.js covers all HTML data-text and data-label keys in en, zh-Hans, a
   for (const lang of ["en", "zh-Hans", "zh-Hant"]) {
     harness.win.FolioLanding.setLanguage(lang);
     assert.equal(harness.docEl.lang, lang);
+    assert.equal(harness.win.FolioStage.getState().language, lang);
     assert.ok(harness.document.title.length > 0);
-    assert.ok(harness.metaDesc.content.length > 0);
+    assert.ok((harness.metaDesc.getAttribute("content") || "").length > 0);
 
     const textMap = Object.fromEntries(
       harness.textEls.map((el) => [el.dataset.text, el.textContent]),
@@ -283,39 +311,49 @@ test("landing.js covers all HTML data-text and data-label keys in en, zh-Hans, a
   }
 });
 
-test("interactive workbench defaults to non-investing scenario, mirrors workspace links, and respects agent & scope toggles", () => {
+test("interactive showcase defaults to non-investing scenario, syncs FolioStage, mirrors links, and enforces scope toggles", () => {
   const harness = createLandingHarness({ href: "https://foliocrew.app/?lang=en" });
 
   // Mirror links synchronize from the single primary CTA
   for (const link of harness.mirrorLinks) {
-    assert.equal(link.getAttribute("href"), "https://workspace.foliocrew.app/market");
+    assert.equal(link.getAttribute("href"), "https://hub.foliocrew.app/");
   }
 
   // Default scenario is ai-brief (general purpose)
   assert.equal(harness.win.FolioLanding.getState().scenario, "ai-brief");
+  assert.equal(harness.win.FolioStage.getState().scenario, "ai-brief");
   assert.equal(harness.wbBuiltinNote.hidden, true);
-  assert.equal(harness.wbCount.textContent, "4 of 4");
+  assert.equal(harness.wbCount.textContent, "4/4");
 
-  // Unchecking creators on ai-brief updates scope note without blocking prompt-only execution
+  // Unchecking creators keeps prompt-only execution alive and updates stage context
   harness.contextRows.creators.input.checked = false;
   harness.contextRows.creators.input.dispatch("change");
   assert.equal(harness.wbEmpty.hidden, true);
   assert.equal(harness.wbReports.hidden, false);
-  assert.ok(harness.wbScopeNote.textContent.includes("without reading your saved channels"));
+  assert.equal(harness.win.FolioStage.getState().context.creators, false);
+  assert.ok(harness.wbScopeNote.textContent.includes("creators list unchecked"));
 
   // Switching to decision hides context controls (prompt-only)
   harness.win.FolioLanding.selectScenario("decision");
   assert.equal(harness.wbContextNone.hidden, false);
   assert.equal(harness.wbBuiltinNote.hidden, true);
+  assert.equal(harness.win.FolioStage.getState().scenario, "decision");
 
-  // Switching through creators and portfolio updates prompts and reports across languages
+  // Pause & Replay toggle stage animation state cleanly
+  harness.wbPause.dispatch("click");
+  assert.equal(harness.win.FolioLanding.getState().paused, true);
+  assert.equal(harness.win.FolioStage.getState().paused, true);
+  harness.wbRun.dispatch("click");
+  assert.equal(harness.win.FolioLanding.getState().paused, false);
+  assert.equal(harness.win.FolioStage.getState().paused, false);
+
+  // Switching through all scenarios across languages yields concise non-empty copy
   for (const lang of ["en", "zh-Hans", "zh-Hant"]) {
     harness.win.FolioLanding.setLanguage(lang);
     for (const scenario of ["ai-brief", "decision", "creators", "portfolio"]) {
       harness.win.FolioLanding.selectScenario(scenario);
-      assert.ok(harness.wbPrompt.textContent.trim().length > 20);
+      assert.ok(harness.wbPrompt.textContent.trim().length > 15);
       assert.ok(harness.reportCards.chatgpt.summary.textContent.trim().length > 10);
-      assert.ok(harness.reportCards.claude.next.textContent.trim().length > 5);
     }
   }
 
@@ -328,12 +366,13 @@ test("interactive workbench defaults to non-investing scenario, mirrors workspac
   assert.equal(harness.wbEmpty.hidden, false);
   assert.equal(harness.wbReports.hidden, true);
   assert.equal(harness.wbRun.disabled, true);
-  assert.ok(harness.wbEmpty.textContent.includes("Encrypted holdings CSV"));
+  assert.ok(harness.wbEmpty.textContent.includes("Encrypted holdings unchecked"));
 
-  // Re-enabling holdings restores runnable state; unchecking all agents blocks cleanly
+  // Re-enabling holdings restores runnable state; unchecking all agents disables Replay cleanly
   harness.contextRows.holdings.input.checked = true;
   harness.contextRows.holdings.input.dispatch("change");
   assert.equal(harness.wbReports.hidden, false);
+  assert.equal(harness.wbRun.disabled, false);
 
   for (const id of ["chatgpt", "claude", "gemini", "muse"]) {
     harness.agentInputs[id].checked = false;
@@ -341,7 +380,8 @@ test("interactive workbench defaults to non-investing scenario, mirrors workspac
   }
   assert.equal(harness.wbEmpty.hidden, false);
   assert.equal(harness.wbReports.hidden, true);
-  assert.equal(harness.wbCount.textContent, "0 of 0");
+  assert.equal(harness.wbCount.textContent, "0/4");
+  assert.equal(harness.win.FolioStage.getState().agents.chatgpt, false);
 });
 
 test("build-landing.mjs outputs complete static bundle with injected workspace URL", () => {
@@ -357,6 +397,7 @@ test("build-landing.mjs outputs complete static bundle with injected workspace U
     assert.equal(builtHtml.includes("__FOLIOCREW_WORKSPACE_URL__"), false);
     for (const file of [
       "landing.css",
+      "flow-stage.js",
       "landing.js",
       "brand-mark.svg",
       "instrument-sans.woff",
