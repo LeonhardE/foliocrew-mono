@@ -36,7 +36,7 @@ hash, never only a key ID or latest checkpoint. Failed history verification cann
 entry or turn into a partial result.
 
 The eight-entry/4 MiB logical LRU limit only determines whether proof verification repeats.
-There is no cache TTL or cached authorization time: every request still checks current time. They do not reject requests, cache current permission, change a read or
+There is no cache TTL or cached authorization time: every request still checks current time. Transferred User-authority rows also participate using the complete Root, transition, start checkpoint, head, and canonical history hash in the cache key while retaining identical per-request row and time validation. They do not reject requests, cache current permission, change a read or
 response budget, or alter platform resources. Fully verified immutable signed-directory facts
 may outlive a request; current source state and transaction rows never do. The original owner
 snapshot/view/receipt and all authority installation/write paths do not opt in.

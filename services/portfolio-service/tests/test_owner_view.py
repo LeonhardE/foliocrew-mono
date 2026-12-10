@@ -2,6 +2,7 @@
 
 import copy
 import json
+import os
 import sqlite3
 import unittest
 from unittest.mock import patch
@@ -10,6 +11,7 @@ import test_routes as route_fixtures
 from fixtures import OTHER_UID, SOURCE, UID, HoldingsFixture
 from google.auth.credentials import AnonymousCredentials
 from google.cloud import firestore
+from test_authority_sync import transferred_projection
 from test_firestore_store import MemoryRpc
 
 from app.holdings import PortfolioService, verify_registry
@@ -420,3 +422,33 @@ class OwnerViewTests(unittest.TestCase):
                 ),
                 413,
             )
+
+    def test_cutover_owner_requires_transferred_replica_before_returning_complete(self):
+        env = {
+            "PORTFOLIO_HUB_AUTHORITY_ORIGIN": "https://agent-hub-api-123456.northamerica-northeast2.run.app",
+            "PORTFOLIO_USER_AUTHORITY_ORIGIN": "https://user-api-123456.northamerica-northeast2.run.app",
+            "PORTFOLIO_USER_AUTHORITY_OWNER": owner_key(UID),
+        }
+        with patch.dict(os.environ, env):
+            pre_transfer = self.read()
+            self.assert_private(pre_transfer, 200)
+            self.assertEqual(
+                (
+                    pre_transfer.json()["mode"],
+                    pre_transfer.json()["metadata"],
+                    pre_transfer.json()["snapshot"],
+                ),
+                ("sync_required", None, None),
+            )
+            transferred, registry = transferred_projection(self.fixture, bundles=2)
+            self.service.synchronize_authority(UID, SOURCE, transferred)
+            expected = {
+                **self.expected(),
+                "registrySequence": registry.registry_sequence,
+                "checkpointDigest": registry.checkpoint_digest,
+                "keyEpoch": registry.key_epoch,
+                "recipientKeyIds": _owner_selection(registry, 1000)[1],
+            }
+            post_transfer = self.read({"contractVersion": CONTRACT_VERSION, "expected": expected})
+            self.assert_private(post_transfer, 200)
+            self.assertEqual(post_transfer.json()["mode"], "complete")

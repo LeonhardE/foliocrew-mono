@@ -15,6 +15,10 @@ from folioview_shared.encrypted.authority import (
 from folioview_shared.encrypted.constants import MAX_SAFE_INTEGER
 from folioview_shared.encrypted.errors import ContractError
 from folioview_shared.encrypted.jsonutil import canonical_json
+from folioview_shared.encrypted.private_resources import (
+    PrivateRegistryCursor,
+    verify_private_registry_transition,
+)
 
 _MAX_ENTRIES = 8
 _MAX_LOGICAL_BYTES = 4 * 1024 * 1024
@@ -104,14 +108,28 @@ def _owned_inputs():
             self._check()
             if self.__key is None:
                 row = self.__row
-                key = (
-                    "portfolio-metadata-history.v1",
-                    row["ownerSubject"],
-                    row["vaultId"],
-                    row["rootKeyId"],
-                    canonical_json(row["rootJwk"]),
-                    hashlib.sha256(canonical_json(row["registryHistory"])).digest(),
-                )
+                history_digest = hashlib.sha256(canonical_json(row["registryHistory"])).digest()
+                if "registryStart" in row:
+                    key = (
+                        "portfolio-metadata-history.v2-transferred",
+                        row["ownerSubject"],
+                        row["vaultId"],
+                        row["rootKeyId"],
+                        canonical_json(row["rootJwk"]),
+                        canonical_json(row["registryStart"]),
+                        canonical_json(row["signedTransition"]),
+                        canonical_json(row["registry"]),
+                        history_digest,
+                    )
+                else:
+                    key = (
+                        "portfolio-metadata-history.v1",
+                        row["ownerSubject"],
+                        row["vaultId"],
+                        row["rootKeyId"],
+                        canonical_json(row["rootJwk"]),
+                        history_digest,
+                    )
                 object.__setattr__(self, "_OwnedAuthority__key", key)
             return self.__key
 
@@ -119,6 +137,36 @@ def _owned_inputs():
             self._check()
             row = self.__row
             history = row["registryHistory"]
+            if "registryStart" in row:
+                if type(history) is not list or not 1 <= len(history) <= 128:
+                    raise ContractError("malformed_request")
+                cursor = verify_private_registry_transition(
+                    row["signedTransition"],
+                    first_bundle=history[0],
+                    root_jwk=row["rootJwk"],
+                    owner_subject=row["ownerSubject"],
+                    vault_id=row["vaultId"],
+                    pinned_root_key_id=row["rootKeyId"],
+                    authenticated_start=row["registryStart"],
+                    previous=None,
+                    now=now,
+                )
+                signatures = RegistryCertificateMemo()
+                registry = cursor.registry
+                for bundle in history[1:]:
+                    registry = verify_registry(
+                        bundle,
+                        root_jwk=row["rootJwk"],
+                        pinned_root_key_id=row["rootKeyId"],
+                        owner_subject=row["ownerSubject"],
+                        vault_id=row["vaultId"],
+                        previous=registry,
+                        now=now,
+                        signature_memo=signatures,
+                    )
+                if PrivateRegistryCursor(registry, cursor.registry_epoch).head() != row["registry"]:
+                    raise ContractError("registry_conflict")
+                return registry
             if type(history) is not list or not 1 <= len(history) <= 32:
                 raise ContractError("malformed_request")
             registry = None

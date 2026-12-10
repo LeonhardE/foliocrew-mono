@@ -211,7 +211,6 @@ def _authority(
         raise StoreUnavailable
     if transferred:
         _positive(document["vaultVersion"])
-        return Authority(document, _transferred_registry(document, owner, now))
     # Reuse only identical public signature history within one read attempt.
     # Each source still validates its own current row, root, epoch and lifecycle.
     if (
@@ -228,6 +227,8 @@ def _authority(
             raise ContractError("malformed_request")
         registry = registry_cache._resolve(metadata_history_proofs, owned_authority, now)
         return Authority(document, registry)
+    if transferred:
+        return Authority(document, _transferred_registry(document, owner, now))
     key = None
     registry = None
     if registry_cache is not None:
