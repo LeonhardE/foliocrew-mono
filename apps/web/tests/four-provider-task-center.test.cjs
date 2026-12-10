@@ -2602,7 +2602,7 @@ test("TaskCenterPanel renders Claude Option 1/Option 2, 1-click ChatGPT sync, an
         };
       },
     },
-    workState: "needs_subscription",
+    workState: "checking",
     navigator: {
       clipboard: {
         writeText: async (text) => {
@@ -2641,6 +2641,7 @@ test("TaskCenterPanel renders Claude Option 1/Option 2, 1-click ChatGPT sync, an
           n.props.children === messages.taskCenter.readiness.syncConnectionAction,
       )[0];
       assert.ok(syncBtn);
+      assert.equal(syncBtn.props.disabled, false);
       syncBtn.props.onClick();
 
       const reqBtn = all(

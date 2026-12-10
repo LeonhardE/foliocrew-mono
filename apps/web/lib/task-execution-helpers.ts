@@ -415,7 +415,7 @@ export function computeExecutorReadiness({
         confirmationKind: null,
       });
     }
-    if (g && isGeminiTrialBlocked(provider, route, g, geminiTrial)) {
+    if (!connectionsPending && g && isGeminiTrialBlocked(provider, route, g, geminiTrial)) {
       return make({
         tone: "negative",
         source: null,
@@ -482,7 +482,8 @@ export function computeExecutorReadiness({
     }
 
     if (provider === "gemini" && route === "platform_trial") {
-      const remaining = effectiveGeminiTrialRemaining(geminiTrial);
+      const remaining =
+        connectionsPending && !geminiTrial ? undefined : effectiveGeminiTrialRemaining(geminiTrial);
       if (!connectionsPending && scheduled && g && !g.tracks.hasServerSealedKeys) {
         return make({
           tone: "warning",
