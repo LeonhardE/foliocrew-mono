@@ -833,7 +833,7 @@ class ByokExecutor:
                 "context": row["context"],
                 "envelope": blob["jwe"],
                 "rootJwk": vault_row["rootJwk"],
-                "registryHistory": vault_row["registryHistory"],
+                "registryHistory": [],
             }
             check_read_response(response)
             return response

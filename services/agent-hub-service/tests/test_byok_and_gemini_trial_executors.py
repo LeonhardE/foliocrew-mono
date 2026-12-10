@@ -1779,3 +1779,71 @@ class ByokAndGeminiTrialExecutorTests(unittest.TestCase):
         q = self.store.transact(lambda u: quota_status(u, owner, self.fx.now))
         self.assertEqual(q["userUsed"], 0)
         self.assertEqual(q["globalUsed"], 0)
+
+    def test_get_byok_result_omits_oversized_registry_history_within_read_budget(self):
+        self.enroll_slot("gemini", with_kms_server_keys=False)
+        self.create_owner_task("task_byok_large_history")
+        owner = owner_key(UID)
+        fence = {"state": "transferred", "epoch": 2}
+        self.store.transact(lambda u: u.put(private_resource_writer_fence_path(owner), fence))
+
+        def ok_vertex(host, method, path, headers, payload_bytes, timeout):
+            return 200, json.dumps(
+                {"candidates": [{"content": {"parts": [{"text": "## Watchlist OK\nAMD clean."}]}}]}
+            ).encode("utf-8")
+
+        base_vault_row, registry = self.store.transact(
+            lambda u: _current(u, owner, self.fx.now, self.f.vault)
+        )
+        oversized_history = list(base_vault_row["registryHistory"]) + [
+            {"syntheticPadding": "x" * 600_000},
+            {"syntheticPadding": "y" * 600_000},
+        ]
+
+        class OversizedHistoryUserVaults:
+            def read(vault_self, uid, vault, **kwargs):
+                row = {**base_vault_row, "registryHistory": oversized_history}
+                return CurrentUserVault(
+                    row,
+                    SimpleNamespace(registry=registry),
+                    dict(fence),
+                    self.fx.now + 30.0,
+                )
+
+        executor = ByokExecutor(
+            self.store,
+            transport=ok_vertex,
+            clock=lambda: self.fx.now,
+            token_provider=lambda: "synthetic-vertex-token",
+            catalogue_factory=lambda: self.catalogue,
+            user_vaults=OversizedHistoryUserVaults(),
+        )
+        with patch.dict(
+            os.environ,
+            {
+                "HUB_BYOK_DISPATCH_ENABLED": "1",
+                "HUB_GEMINI_TRIAL_ENABLED": "1",
+                "HUB_VERTEX_AI_PROJECT": "test-project",
+                "HUB_VERTEX_AI_LOCATION": "global",
+            },
+            clear=False,
+        ):
+            receipt = executor.execute_manual_live(
+                UID,
+                self.f.vault,
+                "task_byok_large_history",
+                "gemini",
+                "op_large_hist_123456789012345678",
+                execution_route="platform_trial",
+                locale="zh",
+                task_plaintext={"name": "Large History", "goal": "Verify read budget"},
+            )
+        record = executor.get_byok_result(
+            UID, self.f.vault, "task_byok_large_history", receipt["resultId"]
+        )
+        self.assertEqual(record["registryHistory"], [])
+        msg = jwe.JWE(algs=["ECDH-ES+A256KW", "A256GCM"])
+        msg.deserialize(json.dumps(record["envelope"]))
+        msg.decrypt(_private_key(self.f.keys["device_enc"]))
+        decrypted = json.loads(msg.payload.decode("utf-8"))
+        self.assertIn("AMD clean.", decrypted["sections"][0]["markdown"])
