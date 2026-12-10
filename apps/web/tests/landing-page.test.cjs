@@ -222,10 +222,13 @@ test("landing index.html preserves build placeholder, general-purpose positionin
   assert.equal(html.split("__FOLIOCREW_WORKSPACE_URL__").length, 2);
   assert.ok(html.includes("<title>Foliocrew — Your own AI agents, one private workspace</title>"));
   assert.equal(/<title>[^<]*(4 providers|investment research)[^<]*<\/title>/i.test(html), false);
-  assert.ok(html.includes("./landing.css?v=15"));
-  assert.ok(html.includes("./flow-stage.js?v=15"));
-  assert.ok(html.includes("./landing.js?v=15"));
+  assert.ok(html.includes("./landing.css?v=16"));
+  assert.ok(html.includes("./flow-stage.js?v=16"));
+  assert.ok(html.includes("./landing.js?v=16"));
   assert.equal(html.includes('class="header-cta"'), false);
+  assert.equal(html.includes('class="section-kicker"'), false);
+  assert.equal(html.includes('class="agent-routes"'), false);
+  assert.equal(html.includes('class="agent-desc"'), false);
 
   // Zero inline script bodies, zero inline event handlers, zero inline styles, zero remote assets
   assert.equal(/<script(?![^>]*\bsrc=)[^>]*>/i.test(html), false);
@@ -309,6 +312,16 @@ test("landing.js covers all HTML data-text and data-label keys in en, zh-Hans, a
       assert.equal(typeof labelMap[key], "string", `missing ${lang} label for data-label="${key}"`);
       assert.ok(labelMap[key].trim().length > 0, `empty ${lang} label for data-label="${key}"`);
     }
+
+    if (lang === "zh-Hans") {
+      assert.equal(textMap.stepsTitle, "三步上手");
+      assert.equal(textMap.connectTitle, "支持接入");
+      assert.equal(textMap.privacyTitle, "隐私与边界");
+      assert.equal(textMap.priv1Title, "本地加密");
+      assert.equal(textMap.priv2Title, "限制权限");
+      assert.equal(textMap.priv3Title, "密钥封存");
+      assert.equal(textMap.priv4Title, "外部边界");
+    }
   }
 });
 
@@ -334,11 +347,15 @@ test("interactive showcase defaults to non-investing scenario, syncs FolioStage,
   assert.equal(harness.win.FolioStage.getState().context.creators, false);
   assert.ok(harness.wbScopeNote.textContent.includes("creators list unchecked"));
 
-  // Switching to decision hides context controls (prompt-only)
+  // Switching to decision hides context controls (prompt-only) and shows Muse BYOK support
   harness.win.FolioLanding.selectScenario("decision");
   assert.equal(harness.wbContextNone.hidden, false);
   assert.equal(harness.wbBuiltinNote.hidden, true);
   assert.equal(harness.win.FolioStage.getState().scenario, "decision");
+  assert.equal(harness.reportCards.muse.route.textContent, "BYOK");
+  harness.win.FolioLanding.setLanguage("zh-Hans");
+  assert.equal(harness.reportCards.muse.route.textContent, "自带 Key");
+  harness.win.FolioLanding.setLanguage("en");
 
   // Pause & Replay toggle stage animation state cleanly
   harness.wbPause.dispatch("click");

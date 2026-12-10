@@ -11,9 +11,9 @@
     />
     <title>Foliocrew — Your own AI agents, one private workspace</title>
     <link rel="icon" type="image/svg+xml" href="./brand-mark.svg" />
-    <link rel="stylesheet" href="./landing.css?v=15" />
-    <script defer src="./flow-stage.js?v=15"></script>
-    <script defer src="./landing.js?v=15"></script>
+    <link rel="stylesheet" href="./landing.css?v=16" />
+    <script defer src="./flow-stage.js?v=16"></script>
+    <script defer src="./landing.js?v=16"></script>
   </head>
   <body id="top">
     <a class="skip-link" href="#main-content" data-text="skip">Skip to content</a>
@@ -240,7 +240,7 @@
                         <span class="provider-dot" aria-hidden="true"></span>
                         <strong>ChatGPT</strong>
                       </span>
-                      <span class="report-route" data-report-route>MCP · Work</span>
+                      <span class="report-route" data-report-route>MCP</span>
                     </header>
                     <p class="report-status" data-report-status hidden>Dispatching…</p>
                     <p class="report-summary" data-report-summary>
@@ -254,7 +254,7 @@
                         <span class="provider-dot" aria-hidden="true"></span>
                         <strong>Claude</strong>
                       </span>
-                      <span class="report-route" data-report-route>MCP · Routine</span>
+                      <span class="report-route" data-report-route>MCP</span>
                     </header>
                     <p class="report-status" data-report-status hidden>Dispatching…</p>
                     <p class="report-summary" data-report-summary>
@@ -269,7 +269,7 @@
                         <span class="provider-dot" aria-hidden="true"></span>
                         <strong>Gemini</strong>
                       </span>
-                      <span class="report-route" data-report-route>Vertex trial</span>
+                      <span class="report-route" data-report-route>Free trial</span>
                     </header>
                     <p class="report-status" data-report-status hidden>Dispatching…</p>
                     <p class="report-summary" data-report-summary>
@@ -306,32 +306,31 @@
       <section id="how-it-works" class="section" aria-labelledby="steps-heading">
         <div class="container">
           <div class="section-head">
-            <span class="section-kicker" data-text="stepsKicker">Workflow</span>
-            <h2 id="steps-heading" data-text="stepsTitle">Three steps, no lock-in</h2>
+            <h2 id="steps-heading" data-text="stepsTitle">Three steps</h2>
+            <p class="section-sub" data-text="stepsSub">Simple workflow, no vendor lock-in</p>
           </div>
 
           <ol class="steps-grid">
             <li class="step-item">
               <span class="step-num" aria-hidden="true">01</span>
-              <h3 data-text="step1Title">Connect your existing agents</h3>
+              <h3 data-text="step1Title">Connect your agents</h3>
               <p data-text="step1Body">
-                Link ChatGPT, Claude, Gemini, or Muse via MCP, BYOK keys, or the free Gemini trial.
+                Use existing subscriptions, your own API keys, or start with the built-in free
+                trial.
               </p>
             </li>
             <li class="step-item">
               <span class="step-num" aria-hidden="true">02</span>
-              <h3 data-text="step2Title">Write once, set scope per task</h3>
+              <h3 data-text="step2Title">Set scope per task</h3>
               <p data-text="step2Body">
-                Run from a prompt alone or attach specific resources—your agents never get blanket
-                access.
+                Run from a prompt alone or attach specific files—agents never get blanket access.
               </p>
             </li>
             <li class="step-item">
               <span class="step-num" aria-hidden="true">03</span>
-              <h3 data-text="step3Title">Compare signed reports together</h3>
+              <h3 data-text="step3Title">Compare signed reports</h3>
               <p data-text="step3Body">
-                Every result returns stamped with its provider and model ID inside one encrypted
-                inbox.
+                Every answer returns under the same task, labeled with its agent and model.
               </p>
             </li>
           </ol>
@@ -341,80 +340,52 @@
       <section id="connect" class="section" aria-labelledby="connect-heading">
         <div class="container">
           <div class="section-head">
-            <span class="section-kicker" data-text="connectKicker">Agents &amp; flexibility</span>
-            <h2 id="connect-heading" data-text="connectTitle">
-              Use your subscriptions, API keys, or both
-            </h2>
+            <h2 id="connect-heading" data-text="connectTitle">Supported agents</h2>
+            <p class="section-sub" data-text="connectSub">
+              Use your existing subscriptions, your own API keys, or both
+            </p>
           </div>
 
           <div class="agents-grid">
-            <article class="agent-card" data-agent="chatgpt">
-              <div class="agent-title">
-                <span class="provider-dot" aria-hidden="true"></span>
-                <h3>ChatGPT</h3>
-              </div>
-              <p class="agent-routes" data-text="connChatgptRoutes">
-                MCP Work · Free local ($0) · BYOK
-              </p>
-              <p class="agent-desc" data-text="connChatgptDesc">
-                Scheduled background runs, chat pickup, or API key selection.
-              </p>
-            </article>
+            <div class="agent-card" data-agent="chatgpt">
+              <span class="provider-dot" aria-hidden="true"></span>
+              <h3>ChatGPT</h3>
+            </div>
 
-            <article class="agent-card" data-agent="claude">
-              <div class="agent-title">
-                <span class="provider-dot" aria-hidden="true"></span>
-                <h3>Claude</h3>
-              </div>
-              <p class="agent-routes" data-text="connClaudeRoutes">MCP Routine · Pickup · BYOK</p>
-              <p class="agent-desc" data-text="connClaudeDesc">
-                Pro/Max scheduled auto-wake or Anthropic API key per task.
-              </p>
-            </article>
+            <div class="agent-card" data-agent="claude">
+              <span class="provider-dot" aria-hidden="true"></span>
+              <h3>Claude</h3>
+            </div>
 
-            <article class="agent-card" data-agent="gemini">
-              <div class="agent-title">
-                <span class="provider-dot" aria-hidden="true"></span>
-                <h3>Gemini</h3>
-              </div>
-              <p class="agent-routes" data-text="connGeminiRoutes">Free trial (Vertex AI) · BYOK</p>
-              <p class="agent-desc" data-text="connGeminiDesc">
-                Monthly built-in trial included, or plug in your Gemini key.
-              </p>
-            </article>
+            <div class="agent-card" data-agent="gemini">
+              <span class="provider-dot" aria-hidden="true"></span>
+              <h3>Gemini</h3>
+            </div>
 
-            <article class="agent-card" data-agent="muse">
-              <div class="agent-title">
-                <span class="provider-dot" aria-hidden="true"></span>
-                <h3>Muse</h3>
-              </div>
-              <p class="agent-routes" data-text="connMuseRoutes">
-                MCP · Pickup · Scheduled prompts
-              </p>
-              <p class="agent-desc" data-text="connMuseDesc">
-                Picks up queued tasks on demand or on your schedule.
-              </p>
-            </article>
+            <div class="agent-card" data-agent="muse">
+              <span class="provider-dot" aria-hidden="true"></span>
+              <h3>Muse</h3>
+            </div>
           </div>
 
           <div class="scope-callout" id="use-cases">
             <div class="scope-col">
-              <h3 data-text="colGeneralTitle">Any recurring or ad-hoc task</h3>
+              <h3 data-text="colGeneralTitle">Everyday general tasks</h3>
               <ul>
-                <li data-text="colGeneral1">Daily news &amp; engineering briefings</li>
+                <li data-text="colGeneral1">Daily news &amp; engineering briefs</li>
                 <li data-text="colGeneral2">Multi-model second opinions</li>
-                <li data-text="colGeneral3">YouTube creator channel digests</li>
-                <li data-text="colGeneral4">Prompt-only or agent-drafted runs</li>
+                <li data-text="colGeneral3">Scheduled creator digests</li>
+                <li data-text="colGeneral4">On-demand or scheduled prompts</li>
               </ul>
             </div>
 
             <div class="scope-col scope-col-optional">
-              <h3 data-text="colInvestTitle">Built-in investing toolkit (optional)</h3>
+              <h3 data-text="colInvestTitle">Optional investing tools</h3>
               <ul>
-                <li data-text="colInvest1">Browser-encrypted brokerage CSV vault</li>
-                <li data-text="colInvest2">US market charts &amp; Bank of Canada FX</li>
-                <li data-text="colInvest3">Watchlists isolated from holdings files</li>
-                <li data-text="colInvest4">Zero-market-data tasks work completely alone</li>
+                <li data-text="colInvest1">Locally encrypted holdings vault</li>
+                <li data-text="colInvest2">Market charts &amp; FX reference</li>
+                <li data-text="colInvest3">Watchlists isolated from holdings</li>
+                <li data-text="colInvest4">Stays completely off unless enabled</li>
               </ul>
             </div>
           </div>
@@ -424,40 +395,40 @@
       <section id="privacy" class="section" aria-labelledby="privacy-heading">
         <div class="container">
           <div class="section-head">
-            <span class="section-kicker" data-text="privacyKicker">Privacy</span>
-            <h2 id="privacy-heading" data-text="privacyTitle">
-              Encrypted where it matters, clear about boundaries
-            </h2>
+            <h2 id="privacy-heading" data-text="privacyTitle">Privacy &amp; boundaries</h2>
+            <p class="section-sub" data-text="privacySub">
+              Encrypted where it matters, transparent about external boundaries
+            </p>
           </div>
 
           <div class="privacy-grid">
             <article class="privacy-card">
-              <h3 data-text="priv1Title">Browser Passkey E2EE</h3>
+              <h3 data-text="priv1Title">Local encryption</h3>
               <p data-text="priv1Body">
-                Prompts, holdings CSVs, and saved reports encrypt locally and unlock with your
+                Prompts, holdings files, and reports encrypt locally and unlock with your device
                 passkey.
               </p>
             </article>
 
             <article class="privacy-card">
-              <h3 data-text="priv2Title">Scoped per task</h3>
+              <h3 data-text="priv2Title">Scoped access</h3>
               <p data-text="priv2Body">
-                Agents only read the resources you attach to a specific task; revoke access in one
-                click.
+                Permissions apply per task—never across your whole vault—and revoke in one click.
               </p>
             </article>
 
             <article class="privacy-card">
-              <h3 data-text="priv3Title">Cloud KMS &amp; zero logs</h3>
+              <h3 data-text="priv3Title">Sealed keys</h3>
               <p data-text="priv3Body">
-                API keys stay KMS-wrapped; scheduled runs never log or persist plaintext holdings.
+                Your API keys stay encrypted in cloud key storage, with zero plaintext sensitive
+                logs.
               </p>
             </article>
 
             <article class="privacy-card">
-              <h3 data-text="priv4Title">Honest provider boundaries</h3>
+              <h3 data-text="priv4Title">External boundary</h3>
               <p data-text="priv4Body">
-                Authorized runs sent to an external provider follow that provider’s own privacy
+                Data you choose to send to an AI provider is governed by that provider’s own privacy
                 policy.
               </p>
             </article>
