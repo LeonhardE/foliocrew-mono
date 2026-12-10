@@ -1,1017 +1,852 @@
 (() => {
   "use strict";
 
-  const PROVIDER_ORDER = ["chatgpt", "claude", "gemini", "muse"];
-  const SCENARIO_ORDER = ["ai-brief", "decision", "creators", "portfolio"];
-  const CONTEXT_KEYS = ["holdings", "watchlist", "creators"];
+  const copy = {
+    en: {
+      title: "Foliocrew — Your own AI agents, one private workspace",
+      description:
+        "Connect your own ChatGPT, Claude, Gemini, and Muse accounts to one private workspace. Dispatch any task once and compare signed reports side by side.",
+      skip: "Skip to content",
+      navWorkflow: "Workflow",
+      navAgents: "Agents",
+      navPrivacy: "Privacy",
+      languageLabel: "Language",
+      openWorkspace: "Open workspace",
+      heroKicker: "Bring your own AI agents",
+      heroTitle: "Your own AI agents, one private workspace.",
+      heroLead:
+        "Send any task to ChatGPT, Claude, Gemini, or Muse—on demand or on a schedule—and compare signed reports side by side. Includes optional tools for markets and private portfolios.",
+      enterWorkspace: "Open workspace",
+      howItWorksCta: "How it works",
+      accessNote:
+        "Invite-only workspace · Public markets open to browse, or request access inside.",
+      tabAiBrief: "AI brief",
+      tabDecision: "Decision check",
+      tabCreators: "Creators",
+      tabPortfolio: "Portfolio (built-in)",
+      builtinNote: "Built-in",
+      wbPromptLabel: "Task",
+      ctxHoldings: "Holdings CSV",
+      ctxWatchlist: "Watchlist",
+      ctxCreators: "Creators",
+      wbReplayBtn: "↻ Replay",
+      wbPauseBtn: "❚❚ Pause",
+      wbResumeBtn: "▶ Play",
+      wbReportsTitle: "Signed outputs",
+      wbFooterLeft: "Sample outputs · Synthetic data",
+      wbDispatching: "Dispatching…",
+      wbNoAgents: "Turn on at least one agent above to see reports.",
+      wbCountTemplate: "{active}/{total}",
+      wbSingleLive: "Only {agent} receives this task.",
+      wbDispatchedLive: "Dispatched to {count} agents.",
+      wbHoldingsPausedNote:
+        "Encrypted holdings unchecked — private portfolio data stays locked in your vault.",
+      wbNoContextLabel: "Prompt only",
+      stepsKicker: "Workflow",
+      stepsTitle: "Three steps, no lock-in",
+      step1Title: "Connect your existing agents",
+      step1Body:
+        "Link ChatGPT, Claude, Gemini, or Muse via MCP, BYOK keys, or the free Gemini trial.",
+      step2Title: "Write once, set scope per task",
+      step2Body:
+        "Run from a prompt alone or attach specific resources—your agents never get blanket access.",
+      step3Title: "Compare signed reports together",
+      step3Body:
+        "Every result returns stamped with its provider and model ID inside one encrypted inbox.",
+      connectKicker: "Agents & flexibility",
+      connectTitle: "Use your subscriptions, API keys, or both",
+      connChatgptRoutes: "MCP Work · Free local ($0) · BYOK",
+      connChatgptDesc: "Scheduled background runs, chat pickup, or API key selection.",
+      connClaudeRoutes: "MCP Routine · Pickup · BYOK",
+      connClaudeDesc: "Pro/Max scheduled auto-wake or Anthropic API key per task.",
+      connGeminiRoutes: "Free trial (Vertex AI) · BYOK",
+      connGeminiDesc: "Monthly built-in trial included, or plug in your Gemini key.",
+      connMuseRoutes: "MCP · Pickup · Scheduled prompts",
+      connMuseDesc: "Picks up queued tasks on demand or on your schedule.",
+      colGeneralTitle: "Any recurring or ad-hoc task",
+      colGeneral1: "Daily news & engineering briefings",
+      colGeneral2: "Multi-model second opinions",
+      colGeneral3: "YouTube creator channel digests",
+      colGeneral4: "Prompt-only or agent-drafted runs",
+      colInvestTitle: "Built-in investing toolkit (optional)",
+      colInvest1: "Browser-encrypted brokerage CSV vault",
+      colInvest2: "US market charts & Bank of Canada FX",
+      colInvest3: "Watchlists isolated from holdings files",
+      colInvest4: "Zero-market-data tasks work completely alone",
+      privacyKicker: "Privacy",
+      privacyTitle: "Encrypted where it matters, clear about boundaries",
+      priv1Title: "Browser Passkey E2EE",
+      priv1Body:
+        "Prompts, holdings CSVs, and saved reports encrypt locally and unlock with your passkey.",
+      priv2Title: "Scoped per task",
+      priv2Body:
+        "Agents only read the resources you attach to a specific task; revoke access in one click.",
+      priv3Title: "Cloud KMS & zero logs",
+      priv3Body:
+        "API keys stay KMS-wrapped; scheduled runs never log or persist plaintext holdings.",
+      priv4Title: "Honest provider boundaries",
+      priv4Body:
+        "Authorized runs sent to an external provider follow that provider’s own privacy policy.",
+      closingTitle: "Bring your agents into one quiet workspace.",
+      closingNote: "Browse public markets free, or sign in to request an invite.",
+      enterWorkspaceClosing: "Open workspace",
+      privacyPolicy: "Privacy policy",
+      termsOfService: "Terms of service",
+    },
+    "zh-Hans": {
+      title: "Foliocrew — 接上你自己的 AI，一个私密工作台搞定",
+      description:
+        "把你常用的 ChatGPT、Claude、Gemini 和 Muse 接到同一个私密工作台，一次布置任务，并排看各家带署名的报告。",
+      skip: "跳到正文",
+      navWorkflow: "流程",
+      navAgents: "支持接入",
+      navPrivacy: "隐私",
+      languageLabel: "语言",
+      openWorkspace: "进入工作台",
+      heroKicker: "用你自己的 AI 账号",
+      heroTitle: "接上你自己的 AI，一个工作台搞定。",
+      heroLead:
+        "把任何日常或定时任务一次派给 ChatGPT、Claude、Gemini 或 Muse，并排对比各家的署名结果。另外自带可选的行情与加密持仓工具。",
+      enterWorkspace: "进入工作台",
+      howItWorksCta: "了解流程",
+      accessNote: "工作台目前为邀请制 · 公开行情可直接浏览，登录即可申请名额。",
+      tabAiBrief: "每日简报",
+      tabDecision: "决策参谋",
+      tabCreators: "频道摘要",
+      tabPortfolio: "持仓复盘（自带）",
+      builtinNote: "自带工具",
+      wbPromptLabel: "任务",
+      ctxHoldings: "加密持仓 CSV",
+      ctxWatchlist: "自选股",
+      ctxCreators: "关注频道",
+      wbReplayBtn: "↻ 重播",
+      wbPauseBtn: "❚❚ 暂停",
+      wbResumeBtn: "▶ 继续",
+      wbReportsTitle: "署名输出",
+      wbFooterLeft: "示例输出 · 虚构数据演示",
+      wbDispatching: "派发中…",
+      wbNoAgents: "请至少勾选上方一个 Agent 查看输出。",
+      wbCountTemplate: "{active}/{total}",
+      wbSingleLive: "当前仅派发给 {agent}。",
+      wbDispatchedLive: "已向 {count} 个 Agent 派发完毕。",
+      wbHoldingsPausedNote: "已取消勾选加密持仓——私有持仓文件保留在本地保险库中，不会外发。",
+      wbNoContextLabel: "仅提示词",
+      stepsKicker: "三步上手",
+      stepsTitle: "流程简单，不绑死任何一家",
+      step1Title: "接上你手头的 AI",
+      step1Body: "通过 MCP、自己的 API Key，或先用内置的 Gemini 免费试用额度即可开跑。",
+      step2Title: "任务和权限分开勾",
+      step2Body: "纯提示词就能跑；要附带私有资料时也只按单次任务授权，不开放整座库。",
+      step3Title: "署名报告放一起看",
+      step3Body: "每份结果都会写明模型与通道，回到同一条任务下面对照查看。",
+      connectKicker: "支持接入",
+      connectTitle: "用订阅、API Key，或混着来都行",
+      connChatgptRoutes: "MCP 后台唤醒 · 免费版本地导入 · BYOK",
+      connChatgptDesc: "支持闭页定时自动交差、对话接单或自带 API Key。",
+      connClaudeRoutes: "MCP Routine · 对话接单 · BYOK",
+      connClaudeDesc: "Pro/Max 可走定时自动唤醒，也能接 Anthropic API Key。",
+      connGeminiRoutes: "Vertex AI 试用额度 · BYOK",
+      connGeminiDesc: "自带每月免费试用额度，也随时可切回你自己的 Key。",
+      connMuseRoutes: "MCP 接入 · 手动或定时",
+      connMuseDesc: "按需或定时来领待办任务，报告直接回写对应任务。",
+      colGeneralTitle: "任何通用日常任务",
+      colGeneral1: "每日资讯、技术与开源早报",
+      colGeneral2: "重要决策让多模型交叉把关",
+      colGeneral3: "YouTube 关注频道定期汇总",
+      colGeneral4: "纯文本任务或让 AI 先起草再确认",
+      colInvestTitle: "附带理财能力（用不上可忽略）",
+      colInvest1: "券商 CSV 浏览器本地加密保存",
+      colInvest2: "美股行情走势与加拿大央行汇率",
+      colInvest3: "公开自选股与加密持仓严格隔离",
+      colInvest4: "不开启相关权限时绝不读取行情",
+      privacyKicker: "隐私与边界",
+      privacyTitle: "该加密的锁死，边界也讲明白",
+      priv1Title: "浏览器通行密钥端到端加密",
+      priv1Body: "任务内容、持仓文件和结果报告均在本地加密，凭设备 Passkey 解锁。",
+      priv2Title: "权限只跟单条任务走",
+      priv2Body: "绑定账号不等于交出全部资料，随用随关、一键撤销连接。",
+      priv3Title: "KMS 托管密钥，定时零日志",
+      priv3Body: "API Key 由云端 KMS 加密封存，后台定时运行绝不留存明文持仓日志。",
+      priv4Title: "写清外部平台边界",
+      priv4Body: "你确认发出的数据由对应 AI 厂商按各自隐私条款处理。",
+      closingTitle: "把常用 AI 接到一个安静的工作台里。",
+      closingNote: "公开行情随时免费浏览，登录即可申请工作台名额。",
+      enterWorkspaceClosing: "进入工作台",
+      privacyPolicy: "隐私政策",
+      termsOfService: "服务条款",
+    },
+    "zh-Hant": {
+      title: "Foliocrew — 接上你自己的 AI，在一個私密工作區完成",
+      description:
+        "把你常用的 ChatGPT、Claude、Gemini 與 Muse 接到同一個私密工作區，一次指派任務，並排檢視附帶署名的報告。",
+      skip: "跳至主內容",
+      navWorkflow: "運作流程",
+      navAgents: "支援接入",
+      navPrivacy: "隱私設計",
+      languageLabel: "語言",
+      openWorkspace: "開啟工作區",
+      heroKicker: "使用你自己的 AI 帳號",
+      heroTitle: "接上你自己的 AI，一個工作區搞定。",
+      heroLead:
+        "把任何日常或排程任務一次派給 ChatGPT、Claude、Gemini 或 Muse，並排比對署名結果。另外內建可選的市場行情與加密持股工具。",
+      enterWorkspace: "開啟工作區",
+      howItWorksCta: "查看流程",
+      accessNote: "私人工作區採邀請制 · 公開市場資訊可直接瀏覽，登入後即可申請名額。",
+      tabAiBrief: "每日簡報",
+      tabDecision: "決策參謀",
+      tabCreators: "創作者摘要",
+      tabPortfolio: "持股檢視（內建）",
+      builtinNote: "內建工具",
+      wbPromptLabel: "任務",
+      ctxHoldings: "加密持股 CSV",
+      ctxWatchlist: "追蹤清單",
+      ctxCreators: "追蹤頻道",
+      wbReplayBtn: "↻ 重播",
+      wbPauseBtn: "❚❚ 暫停",
+      wbResumeBtn: "▶ 繼續",
+      wbReportsTitle: "署名輸出",
+      wbFooterLeft: "範例輸出 · 虛擬資料示意",
+      wbDispatching: "派發中…",
+      wbNoAgents: "請在上方至少勾選一個 Agent 以查看輸出。",
+      wbCountTemplate: "{active}/{total}",
+      wbSingleLive: "目前僅派發給 {agent}。",
+      wbDispatchedLive: "已完成向 {count} 個 Agent 派發。",
+      wbHoldingsPausedNote: "已取消勾選加密持股——私密持股檔案將鎖在資料庫內，不會送出。",
+      wbNoContextLabel: "僅提示詞",
+      stepsKicker: "三步上手",
+      stepsTitle: "流程單純，不被單一平台綁住",
+      step1Title: "接上你既有的 AI",
+      step1Body: "透過 MCP、個人 API Key，或先使用內建的 Gemini 免費試用額度即可開始。",
+      step2Title: "任務與權限分開勾選",
+      step2Body: "單靠提示詞就能執行；要附帶私有資料也只依單次任務授權，不會整座打開。",
+      step3Title: "署名報告並排檢視",
+      step3Body: "每份結果都會清楚標註模型與連線方式，回到同一筆任務下方對照比較。",
+      connectKicker: "支援接入",
+      connectTitle: "用訂閱、API Key，或混搭都能接",
+      connChatgptRoutes: "MCP 背景喚醒 · 免費版本地匯入 · BYOK",
+      connChatgptDesc: "支援關閉網頁後的排程自動交差、對話接單或個人 API Key。",
+      connClaudeRoutes: "MCP Routine · 對話接單 · BYOK",
+      connClaudeDesc: "Pro/Max 可走排程自動喚醒，也可單獨設定 Anthropic API Key。",
+      connGeminiRoutes: "Vertex AI 試用額度 · BYOK",
+      connGeminiDesc: "內建每月免費試用額度，也可隨時切換為你的個人 Key。",
+      connMuseRoutes: "MCP 連線 · 手動或排程",
+      connMuseDesc: "依排程或隨選領取待辦任務，報告直接寫回原任務。",
+      colGeneralTitle: "各式通用日常任務",
+      colGeneral1: "每日新聞、工程與開源動態簡報",
+      colGeneral2: "重要決策讓多模型交叉覆核",
+      colGeneral3: "YouTube 追蹤創作者定期重點彙整",
+      colGeneral4: "純文字任務，或由 AI 先起草待你核准",
+      colInvestTitle: "內建投資工具組（可視需求略過）",
+      colInvest1: "瀏覽器端加密保存券商持股 CSV",
+      colInvest2: "美股行情瀏覽與加拿大央行匯率",
+      colInvest3: "公開追蹤清單與加密持股完全隔離",
+      colInvest4: "不開啟權限時絕不存取任何市場資料",
+      privacyKicker: "隱私與邊界",
+      privacyTitle: "該加密的鎖好，邊界也講明白",
+      priv1Title: "瀏覽器通行密鑰端對端加密",
+      priv1Body: "任務內容、持股 CSV 與儲存報告皆於本機加密，透過裝置 Passkey 解鎖。",
+      priv2Title: "依單一任務授權範圍",
+      priv2Body: "連結帳號不等於開放整個資料庫，可隨時調整或一鍵撤銷連線。",
+      priv3Title: "KMS 密封金鑰，排程零日誌",
+      priv3Body: "API Key 經 Cloud KMS 保護，排程運作絕不寫入或保留明文持股日誌。",
+      priv4Title: "誠實揭露平台邊界",
+      priv4Body: "你同意送出的任務資料，將依對應 AI 服務商的隱私條款處理。",
+      closingTitle: "把常用的 AI 帶進同一個安靜的工作區。",
+      closingNote: "公開市場頁面可隨時免費瀏覽，登入後即可申請工作區邀請。",
+      enterWorkspaceClosing: "開啟工作區",
+      privacyPolicy: "隱私權政策",
+      termsOfService: "服務條款",
+    },
+  };
 
+  const scenarios = {
+    "ai-brief": {
+      builtin: false,
+      contextOrder: ["creators"],
+      defaults: { creators: true, holdings: false, watchlist: false },
+      routes: {
+        chatgpt: { en: "MCP · Work", "zh-Hans": "MCP · 后台唤醒", "zh-Hant": "MCP · 背景喚醒" },
+        claude: { en: "MCP · Routine", "zh-Hans": "MCP · 定时", "zh-Hant": "MCP · 排程" },
+        gemini: { en: "Vertex trial", "zh-Hans": "Vertex 试用", "zh-Hant": "Vertex 試用" },
+        muse: { en: "MCP", "zh-Hans": "MCP", "zh-Hant": "MCP" },
+      },
+      copy: {
+        en: {
+          schedule: "Weekdays · 08:30",
+          prompt:
+            "Check major AI model releases and open-source tools from the past 24h; flag 3 takeaways.",
+          scope: "Creators list attached for this task",
+          scopeOff: "Prompt only — creators list unchecked",
+          reports: {
+            chatgpt:
+              "Upgrade the CLI runner for latency fixes; skip unverified social benchmark hype.",
+            claude:
+              "Two breaking config flags changed in the SDK release—check diffs before bumping.",
+            gemini:
+              "Local runner v0.9 gained steady commits; bookmark release notes for weekend testing.",
+            muse: "One 12-minute creator walkthrough covers the new API cleanly without filler.",
+          },
+        },
+        "zh-Hans": {
+          schedule: "工作日 · 08:30",
+          prompt: "梳理过去 24 小时大模型与开源工具重要更新，区分实测和传闻，挑出 3 条重点。",
+          scope: "已附带关注的频道列表",
+          scopeOff: "仅提示词 —— 未附带关注频道",
+          reports: {
+            chatgpt: "建议先升级本地 CLI 包修复延迟问题，社交平台未经证实的跑分先略过。",
+            claude: "某个主流构建插件在新版 SDK 改了两个配置字段，升级依赖前先看改动说明。",
+            gemini: "开源本地 runner v0.9 本周提交活跃，适合周末留出时间实测一下。",
+            muse: "关注列表里有一期 12 分钟实操视频讲透了新接口，其余搬运内容直接跳过。",
+          },
+        },
+        "zh-Hant": {
+          schedule: "週一至週五 · 08:30",
+          prompt: "整理過去 24 小時大型模型與開源工具重點更新，區分實測與傳聞，列出 3 項重點。",
+          scope: "已附帶追蹤的創作者清單",
+          scopeOff: "僅提示詞 —— 未附帶創作者清單",
+          reports: {
+            chatgpt: "可優先更新本機 CLI 修正延遲；社群轉傳但未驗證的跑分消息先略過。",
+            claude: "常用建置套件在新版 SDK 調整了兩個設定欄位，升級套件前先檢查差異。",
+            gemini: "開源本機 runner v0.9 這週提交穩定，值得留待週末動手實測。",
+            muse: "追蹤清單裡有一支 12 分鐘實測影片講解新 API，其餘重複剪輯已先過濾。",
+          },
+        },
+      },
+    },
+    decision: {
+      builtin: false,
+      contextOrder: [],
+      defaults: { creators: false, holdings: false, watchlist: false },
+      routes: {
+        chatgpt: { en: "BYOK", "zh-Hans": "自带 Key", "zh-Hant": "自備 Key" },
+        claude: { en: "MCP", "zh-Hans": "MCP", "zh-Hant": "MCP" },
+        gemini: { en: "Vertex trial", "zh-Hans": "Vertex 试用", "zh-Hant": "Vertex 試用" },
+        muse: { en: "MCP", "zh-Hans": "MCP", "zh-Hant": "MCP" },
+      },
+      copy: {
+        en: {
+          schedule: "On demand",
+          prompt:
+            "Two senior offers: profitable mid-stage SaaS vs. founding engineer at a pre-seed startup. Stress-test blind spots.",
+          scope: "Prompt only — private vault stays sealed",
+          scopeOff: "Prompt only — private vault stays sealed",
+          reports: {
+            chatgpt:
+              "Model realistic 3-year cash vs. secondary liquidity instead of paper equity marks.",
+            claude:
+              "Ask the startup explicitly about runway, IP ownership, and vesting cliffs before signing.",
+            gemini:
+              "Clarify what career upside each role buys over 18 months if the product pivots.",
+            muse: "Check whether founding autonomy actually fits your day-to-day energy and risk budget.",
+          },
+        },
+        "zh-Hans": {
+          schedule: "随时触发",
+          prompt:
+            "手上有两个机会：已盈利中型 SaaS 核心研发 vs 种子期创业团队早期工程。帮我挑刺并找盲区。",
+          scope: "仅凭提示词 —— 私有资料库保持关闭",
+          scopeOff: "仅凭提示词 —— 私有资料库保持关闭",
+          reports: {
+            chatgpt: "别只看账面期权倍数，先把未来三年现金总包和真实变现窗口摊开对比。",
+            claude: "签字前先问清这几件事：账上现金流周期、知识产权归属和归属悬崖期。",
+            gemini: "设想如果一年半后业务转向，两份履历分别能给你留下一张什么底牌。",
+            muse: "衡量自己这阶段更需要从零带队的空间，还是少些内耗、节奏更稳的环境。",
+          },
+        },
+        "zh-Hant": {
+          schedule: "隨選執行",
+          prompt:
+            "兩個工作機會二選一：已獲利中型 SaaS 資深職缺 vs 種子輪新創早期工程師。幫我壓力測試盲點。",
+          scope: "僅用提示詞 —— 私密資料庫保持關閉",
+          scopeOff: "僅用提示詞 —— 私密資料庫保持關閉",
+          reports: {
+            chatgpt: "別只比對紙上股權倍數，先把三年實際現金總包與二級變現條件算清楚。",
+            claude: "簽約前先逐條確認關鍵條款：公司現金跑道、智財權歸屬與股權歸屬門檻。",
+            gemini: "假設 18 個月後產品轉向，先比較兩邊各自累積下來的職涯選擇權。",
+            muse: "思考現階段真正能接受的風險與試錯成本，不要替自己粉飾不確定性。",
+          },
+        },
+      },
+    },
+    creators: {
+      builtin: false,
+      contextOrder: ["creators"],
+      defaults: { creators: true, holdings: false, watchlist: false },
+      routes: {
+        chatgpt: { en: "MCP · Work", "zh-Hans": "MCP · 后台", "zh-Hant": "MCP · 背景" },
+        claude: { en: "MCP · Routine", "zh-Hans": "MCP · 定时", "zh-Hant": "MCP · 排程" },
+        gemini: { en: "BYOK", "zh-Hans": "自带 Key", "zh-Hant": "自備 Key" },
+        muse: { en: "MCP", "zh-Hans": "MCP", "zh-Hant": "MCP" },
+      },
+      copy: {
+        en: {
+          schedule: "Sundays · 10:00",
+          prompt:
+            "Summarize this week’s uploads across saved channels; skip clickbait and pull direct demos.",
+          scope: "Creators list attached",
+          scopeOff: "Prompt only — creators list unchecked",
+          reports: {
+            chatgpt:
+              "2 of 6 uploads have concrete latency numbers; the rest recycle old announcement clips.",
+            claude:
+              "Notes where two hardware reviewers disagreed on battery life under local workloads.",
+            gemini: "Groups clips into three short chapters with the exact tool links mentioned.",
+            muse: "Queues just one 18-minute deep dive worth watching with coffee tonight.",
+          },
+        },
+        "zh-Hans": {
+          schedule: "每周日 · 10:00",
+          prompt: "总结我关注的几个技术频道本周更新，过滤标题党，只留真正做了实测的内容。",
+          scope: "已附带关注的频道列表",
+          scopeOff: "仅提示词 —— 未附带关注频道",
+          reports: {
+            chatgpt: "本周 6 期视频里只有 2 期给了实测耗时，其余大多是重复拼凑旧新闻。",
+            claude: "整理出两位评测博主在本地负载续航结论上的分歧，并附上各自测试前提。",
+            gemini: "按专题归为三小节，直接贴出视频里提到的项目和工具直达链接。",
+            muse: "挑出一期 18 分钟深度拆解留给今晚慢慢看，省下一小时刷时间线。",
+          },
+        },
+        "zh-Hant": {
+          schedule: "每週日 · 10:00",
+          prompt: "整理追蹤清單內頻道這週的新片重點，過濾標題黨，只留下真正有實測的片段。",
+          scope: "已附帶追蹤的創作者清單",
+          scopeOff: "僅提示詞 —— 未附帶創作者清單",
+          reports: {
+            chatgpt: "這週 6 支影片裡只有 2 支附上真實延遲數據，其餘多為舊素材重新剪輯。",
+            claude: "對比兩位硬體評測者在本地負載續航測試上的分歧，標出各自實驗條件。",
+            gemini: "幫你收斂成三個短章節，直接附上影片中提到的工具與專案連結。",
+            muse: "精選出 1 支 18 分鐘的深度拆解留給今晚慢慢看，其餘直接略過。",
+          },
+        },
+      },
+    },
+    portfolio: {
+      builtin: true,
+      contextOrder: ["holdings", "watchlist"],
+      defaults: { creators: false, holdings: true, watchlist: true },
+      routes: {
+        chatgpt: { en: "MCP · Work", "zh-Hans": "MCP · 后台", "zh-Hant": "MCP · 背景" },
+        claude: { en: "MCP · Routine", "zh-Hans": "MCP · 定时", "zh-Hant": "MCP · 排程" },
+        gemini: { en: "Vertex trial", "zh-Hans": "Vertex 试用", "zh-Hant": "Vertex 試用" },
+        muse: { en: "MCP", "zh-Hans": "MCP", "zh-Hant": "MCP" },
+      },
+      copy: {
+        en: {
+          schedule: "Weekly optional check",
+          prompt:
+            "Synthetic Cedar holding value dipped vs. last snapshot. Separate price drop from share count changes.",
+          scope: "Encrypted CSV + watchlist attached",
+          scopeOff: "Encrypted holdings unchecked — private CSV stays sealed",
+          reports: {
+            chatgpt: "Share count unchanged; lower closing quote accounts for the snapshot dip.",
+            claude: "Filings show no split or new issuance across the window—pure price move.",
+            gemini:
+              "Cedar trailed sector peers over the same 5 days, pointing to company specifics.",
+            muse: "Cross-check upcoming earnings date against saved creator notes before reacting.",
+          },
+        },
+        "zh-Hans": {
+          schedule: "每周复盘（可选模块）",
+          prompt:
+            "示例持仓 Cedar 本期市值较上次快照回落，请拆解是股数变动还是股价原因，并核对同业。",
+          scope: "已解锁本次任务的持仓快照与自选股",
+          scopeOff: "未授权加密持仓 —— 私密 CSV 保留在本地保险库",
+          reports: {
+            chatgpt: "持股数量未变，市值下降纯粹源于收市报价回落，可再核对估值时间点。",
+            claude: "核对快照区间的公司公告，无拆股或增发稀释，属于单纯的市场波动。",
+            gemini: "Cedar 同期跑输板块均值，显示个股层面正在出现明显分化。",
+            muse: "先翻一翻财报日历和已存观察笔记，不建议看单次快照就匆忙调仓。",
+          },
+        },
+        "zh-Hant": {
+          schedule: "每週檢視（可選模組）",
+          prompt: "範例持股 Cedar 本期市值較上次快照回落，請拆解是股數異動或報價下跌，並對比同業。",
+          scope: "已為本任務解鎖加密持股與追蹤清單",
+          scopeOff: "未授權加密持股 —— 私密 CSV 將留在資料庫內",
+          reports: {
+            chatgpt: "持有股數並未變動，市值下降純粹由收盤報價走低引起。",
+            claude: "核查期間公司申報紀錄，並無拆股或增發稀釋，屬於價格波動。",
+            gemini: "Cedar 同期表現落後產業均值，顯示資金正出現個股分化。",
+            muse: "先對照財報時間表與既有研究筆記，再評估是否需要調整部位。",
+          },
+        },
+      },
+    },
+  };
+
+  const agentOrder = ["chatgpt", "claude", "gemini", "muse"];
+  const agentNames = { chatgpt: "ChatGPT", claude: "Claude", gemini: "Gemini", muse: "Muse" };
+  const supported = Object.keys(copy);
+  const select = document.querySelector("#language");
+  const primary = document.querySelector("[data-workspace-primary]");
+  const mirrors = [...document.querySelectorAll("[data-workspace-mirror]")];
   const textEls = [...document.querySelectorAll("[data-text]")];
   const labelEls = [...document.querySelectorAll("[data-label]")];
-  const languageSelect = document.querySelector("#language");
-  const primaryWorkspaceLink = document.querySelector("[data-workspace-primary]");
-  const mirrorWorkspaceLinks = [...document.querySelectorAll("[data-workspace-mirror]")];
-  const metaDescription = document.querySelector('meta[name="description"]');
+  const metaDesc = document.querySelector('meta[name="description"]');
 
-  const tabButtons = [...document.querySelectorAll(".wb-tab[data-scenario]")];
+  const tabs = [...document.querySelectorAll(".wb-tab[data-scenario]")];
   const wbPanel = document.querySelector("#wb-panel");
-  const wbTitle = document.querySelector("#wb-title");
   const wbSchedule = document.querySelector("#wb-schedule");
   const wbBuiltinNote = document.querySelector("#wb-builtin-note");
   const wbPrompt = document.querySelector("#wb-prompt");
   const wbContextNone = document.querySelector("#wb-context-none");
   const wbContextControls = document.querySelector("#wb-context-controls");
   const wbScopeNote = document.querySelector("#wb-scope-note");
-  const wbRunBtn = document.querySelector("#wb-run");
+  const wbRun = document.querySelector("#wb-run");
+  const wbPause = document.querySelector("#wb-pause");
   const wbCount = document.querySelector("#wb-count");
   const wbEmpty = document.querySelector("#wb-empty");
   const wbReports = document.querySelector("#wb-reports");
   const wbLiveNote = document.querySelector("#wb-live-note");
 
-  const englishText = Object.fromEntries(
-    textEls.map((el) => [el.dataset.text, el.textContent.replace(/\s+/g, " ").trim()]),
-  );
+  const contextRows = {};
+  const contextInputs = {};
+  for (const key of ["holdings", "watchlist", "creators"]) {
+    contextRows[key] = wbContextControls
+      ? wbContextControls.querySelector(`[data-context-row="${key}"]`)
+      : null;
+    contextInputs[key] = document.querySelector(`input[name="ctx-${key}"]`);
+  }
 
-  const dictionaries = {
-    en: {
-      ...englishText,
-      pageTitle: "Foliocrew — Your own AI agents, one private workspace",
-      pageDescription:
-        "Connect your own ChatGPT, Claude, Gemini, and Muse accounts to one private, encrypted workspace. Write any task once, run on demand or on a schedule, and compare attributed reports side by side.",
-      nav: "Primary navigation",
-      language: "Language",
-      scenarioTabs: "Task scenarios",
-      policies: "Policies",
-    },
-    "zh-Hans": {
-      pageTitle: "Foliocrew — 连接你自己的 AI Agent，在一个工作台处理任何任务",
-      pageDescription:
-        "把你已经在用的 ChatGPT、Claude、Gemini、Muse 接进同一个私密工作台。任务写一次，按需或定时交给它们并行处理，在同一处对照各家结果；投资持仓与行情只是内置的一个场景。",
-      skip: "跳到正文",
-      navUseCases: "场景示例",
-      navConnect: "接入方式",
-      navPrivacy: "隐私说明",
-      languageLabel: "语言",
-      openWorkspace: "进入工作台",
-      heroKicker: "自带你的 AI Agent",
-      heroTitle: "把自己的 AI Agent 接进来，在一个私密工作台里跑各种任务。",
-      heroLead:
-        "连上你已经在用的 ChatGPT、Claude、Gemini 或 Muse，用现有订阅、MCP 或个人 API Key 都可以。写好一次任务，决定每次能看哪些资料，手动或定时交给它们一起处理，结果统一收在同一处对照。内置的行情与加密持仓工具只在你需要时启用，不做投资也完全好用。",
-      enterWorkspace: "进入工作台",
-      seeExamples: "看看能用来做什么",
-      accessNote: "私人工作台目前为邀请制；公开行情页可直接浏览，进入后也能直接申请邀请。",
-      demoKicker: "场景示例",
-      demoTitle: "想让 Agent 做什么，直接写成任务就行",
-      demoIntro:
-        "可以只写一段提示词，也可以附上自己整理的关注频道，或者用 Passkey 在本地加密的私人文件。点下面的标签切换不同用法，也可以勾选增减资料和参与的 Agent。",
-      tabAiBrief: "每日技术早报",
-      tabDecision: "重要决策多问几家",
-      tabCreators: "关注频道周报",
-      tabPortfolio: "持仓变动复盘（内置）",
-      builtinNote: "内置投资场景",
-      wbPromptLabel: "任务要求",
-      wbContextLabel: "允许本次任务读取的资料",
-      ctxHoldings: "本地加密的持仓 CSV",
-      ctxWatchlist: "自选股列表",
-      ctxCreators: "关注的 YouTube 频道",
-      wbAgentsLabel: "交给哪些 Agent 执行",
-      wbRunBtn: "试跑一次看看",
-      wbRunHint: "同时发给选中的 Agent，各自交一份结果",
-      wbReportsTitle: "收到的结果",
-      wbNextLabel: "结论",
-      wbFooterLeft: "交互示例 · 模拟数据",
-      stepsKicker: "怎么用",
-      stepsTitle: "三步就能用，不绑死任何一家平台",
-      step1Title: "接上你手头已有的 Agent",
-      step1Body:
-        "用 MCP v4 一键连上 ChatGPT、Claude、Muse，也可以填自己的 API Key（由 Cloud KMS 加密托管），或者直接用内置的 Gemini 免费试用额度、ChatGPT 免费版走本地导入。",
-      step2Title: "写好任务，手动跑或设好定时",
-      step2Body:
-        "每次任务能读哪些资料由你单独勾选，什么都不附、只靠提示词也能跑。连上的 Agent 还可以替你起草任务，不过必须等你确认后才会真正执行。",
-      step3Title: "在同一处对照各家结果",
-      step3Body:
-        "每份结果都会归档在原任务下面，清楚标出是哪家 Agent、哪个模型、通过哪种方式跑出来的，方便并排对比，也方便日后翻看。",
-      connectKicker: "支持的 Agent",
-      connectTitle: "用自己的订阅、自己的 API Key，或者混着用",
-      connectIntro:
-        "不用在这里重复买 AI 会员，也不必只用一家模型。每个任务都可以自由搭配不同的接入方式。",
-      connChatgptRoutes: "MCP v4 / ChatGPT Work · 对话领取 · 免费版($0)本地导入 · OpenAI API Key",
-      connChatgptDesc:
-        "支持 ChatGPT Work 后台定时运行（关掉网页也能跑）、在聊天里随时让它领任务、免费账号本地导入报告，也可以填自己的 OpenAI API Key 按任务选模型。",
-      connClaudeRoutes: "MCP v4 · Claude Routine /fire 定时 · 对话领取 · Anthropic API Key",
-      connClaudeDesc:
-        "通过 MCP 双向接入，可配合 Pro/Max 的 Claude Routine 实现自动定时运行，也支持对话领取或绑定自己的 Anthropic API Key。",
-      connGeminiRoutes: "内置免费试用（Vertex AI） · 个人 Gemini API Key",
-      connGeminiDesc:
-        "自带每月免费试用额度，进来就能直接跑；绑定自己的 Gemini API Key 后，每次运行还可以自由切换模型。",
-      connMuseRoutes: "MCP v4 · 对话领取 · 定时指令",
-      connMuseDesc: "通过 MCP 连上后，按你的指令或日程领取任务，跑完直接把加密结果写回原任务。",
-      originKicker: "为什么里面自带行情和持仓功能",
-      originTitle: "底子是通用任务台，顺手把投资复盘也做齐了。",
-      originIntro:
-        "这个项目最早是为了解决一个很具体的需求：想让几个 AI 一起帮我看看持仓，又不想把券商导出的 CSV 直接粘进聊天框。所以美股行情、加拿大央行汇率、自选股和本地加密持仓导入就一并做进了工作台。如果平时只拿它追技术动态、做多模型问答，完全不用碰这些投资模块。",
-      colGeneralTitle: "日常与通用用法",
-      colGeneral1: "每天自动汇总行业新闻、技术更新或论文动态，收进同一个收件箱",
-      colGeneral2: "拿不准的决定同时问几家模型，一眼看清谁的思路更靠谱",
-      colGeneral3: "整理自己关注的 YouTube 创作者列表，定期汇总最近讲了什么",
-      colGeneral4: "纯提示词自定义任务，也支持由 Agent 起草、经你点确认后再执行",
-      colInvestTitle: "内置的投资工具（按需启用）",
-      colInvest1: "浏览器本地读取并加密持仓 CSV，保留历史快照和每次修改备注",
-      colInvest2: "公开美股行情浏览、日线图表，以及加拿大央行参考汇率",
-      colInvest3: "个人自选股列表，与加密持仓文件分开存放",
-      colInvest4: "本地汇总持仓估值，股数和成本价不会传给行情接口",
-      privacyKicker: "隐私与边界",
-      privacyTitle: "哪些在本地加密，哪些授权后会发给模型，一次说清楚",
-      priv1Title: "浏览器本地加密",
-      priv1Body:
-        "私人持仓、任务内容和收到的报告在上传前都会先在浏览器里加密，由你的设备 Passkey 解锁。Google 登录只负责核验账号身份，拿不到你的资料密钥。",
-      priv2Title: "按任务单独授权",
-      priv2Body:
-        "连上一个 Agent 不代表能看你全部资料。每个任务都要单独勾选允许读取的范围和执行方，不想用了随时一键断开。",
-      priv3Title: "API Key 独立加密，定时运行不留明文",
-      priv3Body:
-        "你保存的 API Key 和定时触发凭据都由 Google Cloud KMS 单独加密存放。定时任务只在内存中短暂解密执行，不会记录或保存明文持仓。",
-      priv4Title: "把边界讲在前面",
-      priv4Body:
-        "一旦你授权某个 Agent 读取任务，对方就会按自家服务商的隐私政策处理收到的内容；之后撤销授权只会阻止后续访问，无法撤回已经发出去的副本。另外作为网页应用，前端代码仍由我们发布，这一点也坦诚说明。",
-      closingTitle: "把手头的 AI Agent 聚在一起，安安静静替你干活。",
-      closingNote: "公开行情页不用登录就能看，进入工作台即可申请邀请。",
-      enterWorkspaceClosing: "进入工作台",
-      privacyPolicy: "隐私政策",
-      termsOfService: "服务条款",
-      nav: "主导航",
-      language: "语言",
-      scenarioTabs: "任务场景示例",
-      policies: "网站政策",
-    },
-    "zh-Hant": {
-      pageTitle: "Foliocrew — 連結你自己的 AI Agent，在同一工作台處理各種任務",
-      pageDescription:
-        "把你已經在用的 ChatGPT、Claude、Gemini、Muse 接進同一個私密工作台。任務寫一次，需要時或按排程交給它們平行處理，在同一處對照各家結果；投資持倉與行情只是內建的其中一種用法。",
-      skip: "跳至主要內容",
-      navUseCases: "應用情境",
-      navConnect: "連結方式",
-      navPrivacy: "隱私說明",
-      languageLabel: "語言",
-      openWorkspace: "進入工作台",
-      heroKicker: "帶上你自己的 AI Agent",
-      heroTitle: "把自己的 AI Agent 接進來，在同一個私密工作台處理各種任務。",
-      heroLead:
-        "連上你平常就在用的 ChatGPT、Claude、Gemini 或 Muse，用現有訂閱、MCP 或個人 API 金鑰都可以。任務寫好一次，自己決定每次能讀取哪些資料，手動或排程交給它們一起處理，結果集中收在同一處對照。內建的行情與加密部位工具只在需要時開啟，不做投資也完全好用。",
-      enterWorkspace: "進入工作台",
-      seeExamples: "看看能用來做什麼",
-      accessNote: "私人工作台目前採邀請制；公開行情頁無須登入即可瀏覽，進入後也能直接申請邀請。",
-      demoKicker: "實際情境",
-      demoTitle: "想讓 Agent 做什麼，直接寫成任務就行",
-      demoIntro:
-        "可以只寫一段提示詞，也能附上自己整理的追蹤頻道，或是用 Passkey 在本機加密的私人檔案。點下方分頁切換不同情境，也可以勾選調整要提供的資料和參與的 Agent。",
-      tabAiBrief: "每日科技早報",
-      tabDecision: "重要決策多問幾家",
-      tabCreators: "追蹤頻道週報",
-      tabPortfolio: "持倉回顧（內建）",
-      builtinNote: "內建投資情境",
-      wbPromptLabel: "任務內容",
-      wbContextLabel: "允許這次任務讀取的資料",
-      ctxHoldings: "本機加密的持倉 CSV",
-      ctxWatchlist: "自選股清單",
-      ctxCreators: "追蹤的 YouTube 頻道",
-      wbAgentsLabel: "指派哪些 Agent 執行",
-      wbRunBtn: "試跑一次看看",
-      wbRunHint: "同時交給選取的 Agent，各自產出一份結果",
-      wbReportsTitle: "收到的結果",
-      wbNextLabel: "重點",
-      wbFooterLeft: "互動預覽 · 模擬範例",
-      stepsKicker: "使用方式",
-      stepsTitle: "三個步驟就上手，不被單一平台綁住",
-      step1Title: "接上你手邊已有的 Agent",
-      step1Body:
-        "透過 MCP v4 一鍵連結 ChatGPT、Claude、Muse，也能填入個人 API 金鑰（由 Cloud KMS 加密託管），或直接使用內建的 Gemini 免費試用額度、ChatGPT 免費方案本機匯入。",
-      step2Title: "寫好任務，手動執行或排程自動跑",
-      step2Body:
-        "每次任務能讀哪些資料都由你單獨勾選，不附任何檔案、只靠提示詞也能執行。已連結的 Agent 也能主動草擬任務，但一定要等你點確認後才會放行。",
-      step3Title: "在同一處對照各家結果",
-      step3Body:
-        "每份結果都會歸檔在原本的任務底下，清楚標示是哪家 Agent、哪個模型、透過哪條路徑產出的，方便並排比較，也方便日後回頭查閱。",
-      connectKicker: "支援的 Agent",
-      connectTitle: "用自己的訂閱、自己的 API 金鑰，或混著用",
-      connectIntro:
-        "不必在這裡重複買 AI 會員，也不用只守著單一模型。每個任務都能依需求自由搭配不同的執行方式。",
-      connChatgptRoutes:
-        "MCP v4 / ChatGPT Work · 對話領取 · 免費方案($0)本機匯入 · OpenAI API 金鑰",
-      connChatgptDesc:
-        "支援 ChatGPT Work 背景排程執行（關掉分頁也能跑）、在聊天中隨時請它領取任務、免費帳號本機匯入報告，或填入個人 OpenAI API 金鑰依任務切換模型。",
-      connClaudeRoutes: "MCP v4 · Claude Routine /fire 排程 · 對話領取 · Anthropic API 金鑰",
-      connClaudeDesc:
-        "透過 MCP 雙向整合，可搭配 Pro/Max 的 Claude Routine 自動排程觸發，也支援對話領取或綁定個人 Anthropic API 金鑰。",
-      connGeminiRoutes: "內建免費試用（Vertex AI） · 個人 Gemini API 金鑰",
-      connGeminiDesc:
-        "內建每月免費試用額度，一進來就能直接執行；綁定個人 Gemini API 金鑰後，每次任務還能自由挑選模型。",
-      connMuseRoutes: "MCP v4 · 對話領取 · 排程指令",
-      connMuseDesc: "透過 MCP 連結後，依你的指令或排程領取任務，完成後直接將加密結果寫回原任務。",
-      originKicker: "為什麼裡面內建行情和持倉功能",
-      originTitle: "底子是通用任務台，順手把投資回顧也做齊了。",
-      originIntro:
-        "這個專案最早源於一個很具體的需求：想請幾個 AI 一起幫忙檢視持股，但又不想把券商匯出的 CSV 直接貼進聊天視窗。於是美股行情、加拿大央行匯率、自選股和本機加密持倉匯入就一併做進了工作台。如果你平常只拿它追蹤科技動態、做多模型對照，完全不需要碰到這些金融模組。",
-      colGeneralTitle: "日常與通用情境",
-      colGeneral1: "每天自動整理產業新聞、技術更新或論文重點，集中收進同一個收件匣",
-      colGeneral2: "拿不定主意的決定同時問幾家模型，一眼看出哪種思路更周全",
-      colGeneral3: "整理自己追蹤的 YouTube 創作者清單，定期彙整近期聊了哪些主題",
-      colGeneral4: "純提示詞自訂任務，也支援由 Agent 草擬、經你點確認後再執行",
-      colInvestTitle: "內建的投資工具（依需要開啟）",
-      colInvest1: "瀏覽器本機解析並加密持倉 CSV，保留歷史快照與每次修改備註",
-      colInvest2: "公開美股行情瀏覽、日線圖表，以及加拿大央行參考匯率",
-      colInvest3: "個人自選股清單，與加密持倉檔案分開存放",
-      colInvest4: "本機彙算持倉估值，股數與成本價不會傳送給行情介面",
-      privacyKicker: "隱私與邊界",
-      privacyTitle: "哪些在本機加密，哪些授權後會送給模型，一次講清楚",
-      priv1Title: "瀏覽器本機加密",
-      priv1Body:
-        "私人持倉、任務說明和收到的報告在上傳前都會先於瀏覽器加密，並由裝置的 Passkey 解鎖。Google 登入只用來驗證帳號身分，無法還原你的資料金鑰。",
-      priv2Title: "依任務單獨授權",
-      priv2Body:
-        "連結了一個 Agent 不代表開放整個資料庫。每個任務都要個別勾選可讀取的範圍與執行者，不想用了隨時一鍵中斷連結。",
-      priv3Title: "API 金鑰獨立加密，排程執行不留明文",
-      priv3Body:
-        "儲存的 API 金鑰與排程觸發憑證都以 Google Cloud KMS 單獨加密。排程任務只在記憶體中短暫解密執行，絕不記錄或保存明文持倉。",
-      priv4Title: "把邊界說在前面",
-      priv4Body:
-        "一旦你授權某個 Agent 讀取任務，對方就會依各自服務商的隱私權條款處理收到的內容；事後撤銷授權只會停止後續存取，無法回收已送出的副本。另外身為網頁應用，前端程式碼仍由我們發布，這點也坦誠說明。",
-      closingTitle: "把手邊的 AI Agent 聚在一起，安安靜靜替你處理大小事。",
-      closingNote: "公開行情頁無須登入就能看，進入工作台即可申請邀請。",
-      enterWorkspaceClosing: "進入工作台",
-      privacyPolicy: "隱私權政策",
-      termsOfService: "服務條款",
-      nav: "主導覽",
-      language: "語言",
-      scenarioTabs: "任務情境範例",
-      policies: "網站政策",
-    },
-  };
+  const agentInputs = {};
+  const reportCards = {};
+  for (const id of agentOrder) {
+    agentInputs[id] = document.querySelector(`input[name="agent-${id}"]`);
+    reportCards[id] = document.querySelector(`.report-card[data-report-agent="${id}"]`);
+  }
 
-  const workbenchCopy = {
-    en: {
-      countFormat: "{done} of {total}",
-      running: "Running…",
-      simulatingNote: "Dispatching to {count} selected agents…",
-      completedNote: "Updated {count} attributed reports",
-      contextNone: "No attached resources — runs from your prompt alone.",
-      noAgent: "Select at least one agent to assign this task.",
-      holdingsSealed:
-        "Holdings stay sealed in your local browser vault. Check “Encrypted holdings CSV” above to run this portfolio review.",
-      scopeCreatorsOn: "Optional creator list shared for this task only.",
-      scopeCreatorsOff:
-        "Creator list is unchecked — agents will run from the prompt alone without reading your saved channels.",
-      scopePortfolioFull:
-        "Sharing encrypted holdings CSV plus optional watchlist and creator notes for this task.",
-      scopePortfolioHoldingsOnly:
-        "Only the encrypted holdings CSV is shared; watchlist and YouTube creators stay private in Resources.",
-      scopePortfolioPartial:
-        "Sharing encrypted holdings CSV with your selected optional reference list.",
-      scenarios: {
-        "ai-brief": {
-          title: "Daily AI & tech brief",
-          schedule: "Weekdays · 08:30 local time",
-          prompt:
-            "Check major model releases, developer tool updates, and notable open-source work from the past 24 hours. Separate verified releases from rumors, and surface three concrete takeaways worth reading today.",
-          context: ["creators"],
-          builtin: false,
-          reports: {
-            chatgpt: {
-              route: "MCP v4 · Work",
-              summary:
-                "Summarizes two confirmed SDK releases and a CLI latency fix, separating the official changelog items from benchmark claims on social threads.",
-              next: "Worth upgrading the local CLI package; skip unverified rumor links.",
-            },
-            claude: {
-              route: "MCP v4 · Routine",
-              summary:
-                "Reads the primary release notes and flags two breaking config changes in a popular build plugin that headline summaries omitted.",
-              next: "Check the migration diff before bumping dependencies this week.",
-            },
-            gemini: {
-              route: "Vertex trial",
-              summary:
-                "Cross-checks repo commit timestamps and highlights an open-source local runner update gaining steady maintainer traction.",
-              next: "Bookmark the runner v0.9 notes for weekend testing.",
-            },
-            muse: {
-              route: "MCP v4 · Pickup",
-              summary:
-                "Matches two new creator demos from your saved YouTube list against yesterday’s docs and filters out recycled sponsor clips.",
-              next: "One 12-minute walkthrough covers the new API without fluff.",
-            },
-          },
-        },
-        decision: {
-          title: "Decision second opinion",
-          schedule: "Manual · On demand",
-          prompt:
-            "I am debating whether to rewrite our billing worker in Rust or keep optimizing the Python service for another year. Stress-test my assumptions, list hidden migration costs, and say what evidence would settle the choice.",
-          context: [],
-          builtin: false,
-          reports: {
-            chatgpt: {
-              route: "OpenAI BYOK",
-              summary:
-                "Maps out team ramp-up time, CI build overhead, and FFI boundary risks, arguing that profiling the current worker comes before any rewrite.",
-              next: "Run a two-day CPU flamegraph on production-like payloads first.",
-            },
-            claude: {
-              route: "MCP v4 · Pickup",
-              summary:
-                "Breaks down operational blast radius during a partial migration and questions whether latency or memory predictability is the real bottleneck.",
-              next: "Write down a strict SLA target; if p99 is already met, defer the rewrite.",
-            },
-            gemini: {
-              route: "Gemini BYOK",
-              summary:
-                "Compares three incremental Python options (worker pooling, C-extension hotspots, async batching) with lower rollout risk over a 12-month horizon.",
-              next: "Benchmark one hotspot module before committing a full rewrite.",
-            },
-            muse: {
-              route: "MCP v4 · Pickup",
-              summary:
-                "Synthesizes the trade-off around on-call debugging speed and hiring familiarity, noting how long dual-stack maintenance usually drags on.",
-              next: "Set a hard 90-day review checkpoint with measurable throughput goals.",
-            },
-          },
-        },
-        creators: {
-          title: "Weekly creator digest",
-          schedule: "Sundays · 19:00 local time",
-          prompt:
-            "Review new uploads from the creators in my saved list over the last seven days. Group overlapping topics, flag genuinely original benchmarks or interviews, and give me a 5-minute Sunday reading sheet.",
-          context: ["creators"],
-          builtin: false,
-          reports: {
-            chatgpt: {
-              route: "MCP v4 · Work",
-              summary:
-                "Clusters 14 weekly uploads into three recurring themes and cuts six redundant reaction videos down to two primary source interviews.",
-              next: "Start with the 24-minute systems interview; skip the recap clips.",
-            },
-            claude: {
-              route: "MCP v4 · Routine",
-              summary:
-                "Extracts the core claims from each talk and points out where two channels disagree on local hardware memory bandwidth.",
-              next: "Compare both test setups before ordering new hardware.",
-            },
-            gemini: {
-              route: "Vertex trial",
-              summary:
-                "Pairs channel summaries with timestamps and pulls out the three tutorials that actually share reproducible starter code.",
-              next: "Jump straight to 08:40 in episode 42 for the config walkthrough.",
-            },
-            muse: {
-              route: "MCP v4 · Pickup",
-              summary:
-                "Ranks the week by signal-to-length ratio and builds a concise checklist of tools and papers mentioned across multiple channels.",
-              next: "Three links worth saving; everything else can safely wait.",
-            },
-          },
-        },
-        portfolio: {
-          title: "Portfolio review (built-in)",
-          schedule: "Manual or scheduled",
-          prompt:
-            "Cedar’s holding value dropped since my last snapshot while the rest of my portfolio stayed flat. Explain what moved, verify whether share count changed, and highlight what I should check next.",
-          context: ["holdings", "watchlist", "creators"],
-          builtin: true,
-          reports: {
-            chatgpt: {
-              route: "MCP v4 · Work",
-              summary:
-                "Confirms the share count is unchanged in the encrypted snapshot; the drop matches a lower closing quote rather than a trade or split.",
-              next: "Verify quote timestamps against the exchange close before acting.",
-            },
-            claude: {
-              route: "MCP v4 · Routine",
-              summary:
-                "Checks issuer filings across the snapshot window and finds no dilution or corporate action—pointing purely to market price movement.",
-              next: "Review the latest quarterly release for guidance or margin notes.",
-            },
-            gemini: {
-              route: "Vertex trial",
-              summary:
-                "Compares Cedar against peer sector averages over the same dates and flags company-specific dispersion rather than a broad sector drop.",
-              next: "Check sector ETF performance to isolate single-name risk.",
-            },
-            muse: {
-              route: "MCP v4 · BYOK",
-              summary:
-                "Checks your saved watchlist and creator notes; no dated item explains the dip yet, so primary company announcements remain the clean next check.",
-              next: "Scan official investor notices before adjusting position size.",
-            },
-          },
-        },
-      },
-    },
-    "zh-Hans": {
-      countFormat: "{done} / {total} 份",
-      running: "正在跑…",
-      simulatingNote: "正在发给选中的 {count} 个 Agent…",
-      completedNote: "已收到 {count} 份结果",
-      contextNone: "这个任务不附任何资料，直接按上面的要求执行。",
-      noAgent: "请至少勾选一个 Agent 来跑这个任务。",
-      holdingsSealed:
-        "持仓文件目前仍锁在本地，没有共享给这个任务。勾选上方的“本地加密的持仓 CSV”即可预览持仓复盘。",
-      scopeCreatorsOn: "只把你关注的频道列表授权给这一次任务。",
-      scopeCreatorsOff: "已取消勾选频道列表，这次只按任务要求运行，不读取你保存的创作者。",
-      scopePortfolioFull: "本次授权读取本地加密持仓 CSV，同时带上自选股和关注频道作参考。",
-      scopePortfolioHoldingsOnly: "这次只共享加密持仓 CSV，自选股和 YouTube 频道继续留在资源库里。",
-      scopePortfolioPartial: "本次只共享加密持仓 CSV 以及你勾选的参考列表。",
-      scenarios: {
-        "ai-brief": {
-          title: "每日技术早报",
-          schedule: "工作日 · 08:30",
-          prompt:
-            "整理过去 24 小时里真正值得关注的模型更新、开发工具动态和开源项目。把官方实锤的发布和社交平台传闻分开，最后只留三条今天值得花时间读的重点。",
-          context: ["creators"],
-          builtin: false,
-          reports: {
-            chatgpt: {
-              route: "MCP v4 · Work",
-              summary:
-                "汇总了两个刚发版的 SDK 更新和一个 CLI 延迟修复，把官方更新日志和社区没证实的跑分截图分开列了出来。",
-              next: "本地 CLI 值得先升一下，传闻帖直接跳过。",
-            },
-            claude: {
-              route: "MCP v4 · Routine",
-              summary:
-                "对着原始发布说明翻了一遍，挑出一个常用构建插件里两处不兼容的配置改动，多数快讯里都没提这段。",
-              next: "这周升依赖前，先扫一眼迁移说明。",
-            },
-            gemini: {
-              route: "免费试用",
-              summary:
-                "核对了仓库最近的提交记录，挑出一个还在持续迭代的本地运行工具更新，社区反馈很稳。",
-              next: "把 v0.9 的更新日志存着，周末试跑一下。",
-            },
-            muse: {
-              route: "MCP v4 · 对话领取",
-              summary:
-                "把你关注的频道昨天发的两条实操视频和官方文档对了一遍，筛掉了水时长的赞助片段。",
-              next: "那期 12 分钟的新 API 演示最实在，直接看这个就行。",
-            },
-          },
-        },
-        decision: {
-          title: "重要决策多问几家",
-          schedule: "手动 · 随时运行",
-          prompt:
-            "在纠结要不要把计费服务重写成 Rust，还是先接着优化现有 Python 服务撑一年。帮我挑挑想法里的盲区、容易漏掉的迁移成本，顺便说说补哪组实测数据最能帮我拍板。",
-          context: [],
-          builtin: false,
-          reports: {
-            chatgpt: {
-              route: "OpenAI API Key",
-              summary:
-                "把团队上手时间、CI 编译变慢和跨语言接口维护成本摊开算了一遍，建议先给现有服务做性能剖析，别急着整套重写。",
-              next: "先用接近线上的请求跑两天 CPU 火焰图，拿数据说话。",
-            },
-            claude: {
-              route: "MCP v4 · 对话领取",
-              summary:
-                "拆解了分步迁移中途出问题时的影响范围，同时反问了一句：眼下真正卡脖子的到底是延迟，还是内存抖动？",
-              next: "先写死硬性 SLA，如果 p99 已经达标，重写完全可以往后放。",
-            },
-            gemini: {
-              route: "Gemini API Key",
-              summary:
-                "对比了未来一年内三条渐进优化路线（进程池调优、热点用 C 扩展、异步批处理），改动小得多，上线风险也低。",
-              next: "先挑最吃资源的一个热点模块做压测，别一上来全推翻。",
-            },
-            muse: {
-              route: "MCP v4 · 对话领取",
-              summary:
-                "从值班排障速度和团队熟悉度角度提了个醒：两套技术栈并行维护，往往会比预想拖得久得多。",
-              next: "先定一个 90 天节点和明确的吞吐目标，到期再复盘。",
-            },
-          },
-        },
-        creators: {
-          title: "关注频道周报",
-          schedule: "每周日 · 19:00",
-          prompt:
-            "帮我过一遍关注列表里这些频道过去七天的新视频。撞题的合并掉，把真正有原创实测或深度访谈的标出来，整理成一份五分钟能扫完的周日清单。",
-          context: ["creators"],
-          builtin: false,
-          reports: {
-            chatgpt: {
-              route: "MCP v4 · Work",
-              summary:
-                "把本周 14 条更新归成了三个主要话题，六条重复蹭热度的评论视频直接缩成两场一手访谈。",
-              next: "优先看那期 24 分钟的系统工程访谈，其他的扫一眼摘要就行。",
-            },
-            claude: {
-              route: "MCP v4 · Routine",
-              summary:
-                "提炼了每期的核心观点，还顺手抓到一个有意思的分歧：有两个频道对同一款硬件的内存带宽测出了相反结论。",
-              next: "买新设备前先看看两边的测试条件差在哪。",
-            },
-            gemini: {
-              route: "免费试用",
-              summary: "给每条摘要补了关键时间点，并挑出三期真正附带可运行示例代码的教程。",
-              next: "第 42 期直接拖到 08:40 看配置步骤，最省时间。",
-            },
-            muse: {
-              route: "MCP v4 · 对话领取",
-              summary: "按干货密度排了个序，顺便把这周好几个频道都提到的工具和论文整理成了清单。",
-              next: "挑出来的三个链接值得收进待读，其余可以放心略过。",
-            },
-          },
-        },
-        portfolio: {
-          title: "持仓变动复盘（内置）",
-          schedule: "手动或定时",
-          prompt:
-            "Cedar 这笔持仓的市值比上次快照降了，其他持仓基本没动。帮我查清楚是股数变了还是股价跌了，顺便列出接下来最值得核对的几件事。",
-          context: ["holdings", "watchlist", "creators"],
-          builtin: true,
-          reports: {
-            chatgpt: {
-              route: "MCP v4 · Work",
-              summary:
-                "对照加密快照确认持股数完全没变，市值回落是因为收盘价走低，不是交易变动或拆股。",
-              next: "操作前先确认一下报价时间，看看有没有算进盘后波动。",
-            },
-            claude: {
-              route: "MCP v4 · Routine",
-              summary: "查了两次快照之间的公司公告，没有拆股、增发或分红除权记录，属于纯股价波动。",
-              next: "去翻一下最新一季财报里的业绩指引和毛利率变化。",
-            },
-            gemini: {
-              route: "免费试用",
-              summary:
-                "把 Cedar 和同期同行业均值做了对比，它明显跑输板块，更像是个股自身波动，而不是整个行业一起跌。",
-              next: "对照一下行业 ETF 走势，区分大盘回调和个股风险。",
-            },
-            muse: {
-              route: "MCP v4 · 个人 API Key",
-              summary:
-                "结合你的自选股和关注频道翻了一遍，暂时没看到能解释这次下跌的同期消息，建议直接看公司官方公告。",
-              next: "核实完官方公告，再考虑要不要动仓位。",
-            },
-          },
-        },
-      },
-    },
-    "zh-Hant": {
-      countFormat: "{done} / {total} 份",
-      running: "執行中…",
-      simulatingNote: "正在交給選取的 {count} 個 Agent…",
-      completedNote: "已收到 {count} 份結果",
-      contextNone: "這個任務不附任何檔案，直接依照上面的說明執行。",
-      noAgent: "請至少勾選一個 Agent 來執行這個任務。",
-      holdingsSealed:
-        "持倉檔案目前仍鎖在本機，尚未共享給這個任務。勾選上方的「本機加密的持倉 CSV」即可預覽持倉回顧。",
-      scopeCreatorsOn: "只把你追蹤的頻道清單授權給這一次任務。",
-      scopeCreatorsOff: "已取消勾選頻道清單，這次只會依照任務說明執行，不會讀取你儲存的創作者。",
-      scopePortfolioFull: "本次授權讀取本機加密持倉 CSV，並附上自選股與追蹤頻道作為參考。",
-      scopePortfolioHoldingsOnly: "這次只共享加密持倉 CSV，自選股和 YouTube 頻道繼續留在資源庫裡。",
-      scopePortfolioPartial: "本次只共享加密持倉 CSV 以及你勾選的參考清單。",
-      scenarios: {
-        "ai-brief": {
-          title: "每日科技早報",
-          schedule: "工作日 · 08:30",
-          prompt:
-            "整理過去 24 小時真正值得留意的模型更新、開發工具動態與開源專案。把官方正式發布和社群傳聞分開，最後只留三條今天最值得花時間讀的重點。",
-          context: ["creators"],
-          builtin: false,
-          reports: {
-            chatgpt: {
-              route: "MCP v4 · Work",
-              summary:
-                "彙整了兩個剛釋出的 SDK 更新與一項 CLI 延遲修正，並把官方更新日誌和社群尚未證實的跑分截圖分開列出。",
-              next: "本機 CLI 值得先升級，傳聞貼文可直接略過。",
-            },
-            claude: {
-              route: "MCP v4 · Routine",
-              summary:
-                "對照原始發布說明讀了一遍，抓出一個常用建置外掛裡兩處不相容的設定變動，多數科技摘要都漏掉了這段。",
-              next: "這週升級相依套件前，先掃過一遍遷移說明。",
-            },
-            gemini: {
-              route: "免費試用",
-              summary:
-                "核對專案庫最近的提交紀錄，挑出一個持續穩定更新的本機執行工具，社群回饋相當不錯。",
-              next: "先把 v0.9 的更新日誌存起來，週末找時間試跑。",
-            },
-            muse: {
-              route: "MCP v4 · 對話領取",
-              summary:
-                "把你追蹤頻道昨天上架的兩支實作影片和官方文件對了一遍，濾掉了拖時間的業配片段。",
-              next: "那支 12 分鐘的新 API 示範最紮實、沒有廢話，看這支就夠了。",
-            },
-          },
-        },
-        decision: {
-          title: "重要決策多問幾家",
-          schedule: "手動 · 隨時執行",
-          prompt:
-            "正在猶豫要把計費服務重寫成 Rust，還是先繼續調整現有 Python 服務撐一年。幫我挑出想法裡的盲點、容易漏算的遷移成本，並說說補哪組實測數據最有助於拍板。",
-          context: [],
-          builtin: false,
-          reports: {
-            chatgpt: {
-              route: "OpenAI API 金鑰",
-              summary:
-                "把團隊上手時間、CI 編譯變慢和跨語言介面維護成本攤開算了一遍，建議先對現有服務做效能分析，別急著整套重寫。",
-              next: "先用接近線上的流量跑兩天 CPU 效能分析，拿數據說話。",
-            },
-            claude: {
-              route: "MCP v4 · 對話領取",
-              summary:
-                "拆解了分階段遷移中途出狀況時的影響範圍，同時反問：目前真正卡住效能的究竟是延遲，還是記憶體起伏？",
-              next: "先把硬性 SLA 定出來，若 p99 已經達標，重寫完全可以往後排。",
-            },
-            gemini: {
-              route: "Gemini API 金鑰",
-              summary:
-                "比較了未來一年內三條漸進式調整路線（行程池調校、熱點改寫 C 擴充、非同步批次處理），改動小很多，上線風險也低。",
-              next: "先挑最吃資源的一個熱點模組做壓測，別一開始就整套推翻。",
-            },
-            muse: {
-              route: "MCP v4 · 對話領取",
-              summary:
-                "從值班除錯速度和團隊熟悉度切入提醒：兩套技術棧同時維護，通常會比預期拖得更久。",
-              next: "先訂一個 90 天檢核點和明確的吞吐目標，到期再回頭評估。",
-            },
-          },
-        },
-        creators: {
-          title: "追蹤頻道週報",
-          schedule: "每週日 · 19:00",
-          prompt:
-            "幫我瀏覽追蹤清單裡這些頻道過去七天的新影片。撞題的先合併，把真正有原創實測或深度訪談的標出來，整理成一份五分鐘就能掃完的週日清單。",
-          context: ["creators"],
-          builtin: false,
-          reports: {
-            chatgpt: {
-              route: "MCP v4 · Work",
-              summary:
-                "把本週 14 支新片歸納成三個主要議題，六支重複跟風的評論影片直接濃縮成兩場一手訪談。",
-              next: "優先看那支 24 分鐘的系統工程訪談，其他的掃過摘要就行。",
-            },
-            claude: {
-              route: "MCP v4 · Routine",
-              summary:
-                "提煉了每支影片的核心論點，還抓出一個有趣的分歧：兩個頻道對同一款硬體的記憶體頻寬測出了相反結果。",
-              next: "添購新設備前，先對照兩邊的測試條件差在哪裡。",
-            },
-            gemini: {
-              route: "免費試用",
-              summary: "幫每則摘要補上關鍵時間點，並挑出三支真正附有可執行範例程式碼的教學。",
-              next: "第 42 集直接拉到 08:40 看設定步驟，最省時間。",
-            },
-            muse: {
-              route: "MCP v4 · 對話領取",
-              summary:
-                "依照資訊密度重新排序，順便把這週好幾個頻道都提到的工具與論文整理成一份清單。",
-              next: "挑出來的三個連結值得存進待讀，其餘可以放心略過。",
-            },
-          },
-        },
-        portfolio: {
-          title: "持倉回顧（內建）",
-          schedule: "手動或排程",
-          prompt:
-            "Cedar 這筆持股的市值比上次快照下滑了，其他部位大致持平。幫我查清楚是股數變動還是股價下跌，順便列出接下來最值得核對的幾件事。",
-          context: ["holdings", "watchlist", "creators"],
-          builtin: true,
-          reports: {
-            chatgpt: {
-              route: "MCP v4 · Work",
-              summary:
-                "核對加密快照確認持股股數完全沒變，市值下滑是因為收盤報價走低，並非交易變動或股票分割。",
-              next: "調整前先確認報價時間戳記，看是否包含盤後波動。",
-            },
-            claude: {
-              route: "MCP v4 · Routine",
-              summary:
-                "查過兩次快照之間的公司公告，沒有分割、增資或除權息紀錄，屬於單純的股價波動。",
-              next: "去翻一下最新一季財報裡的財測指引與毛利率變化。",
-            },
-            gemini: {
-              route: "免費試用",
-              summary:
-                "把 Cedar 與同期同業類股均值比較後，表現明顯落後，比較像個股自身波動，而不是整個族群一起跌。",
-              next: "對照產業 ETF 走勢，區分大盤回檔與個股風險。",
-            },
-            muse: {
-              route: "MCP v4 · 個人 API 金鑰",
-              summary:
-                "結合你的自選股和追蹤頻道看了一遍，暫時沒看到能解釋這波下跌的同期訊息，建議直接查閱公司官方公告。",
-              next: "核實完官方公告，再考慮要不要調整部位。",
-            },
-          },
-        },
-      },
-    },
-  };
+  let currentLang = "en";
+  let currentScenario = "ai-brief";
+  let isPaused = false;
+  let simTimers = [];
 
-  const state = {
-    language: "en",
-    scenario: "ai-brief",
-    context: {
-      holdings: true,
-      watchlist: true,
-      creators: true,
-    },
-    agents: {
-      chatgpt: true,
-      claude: true,
-      gemini: true,
-      muse: true,
-    },
-  };
-
-  let simulationTimers = [];
-  const reducedMotion =
-    typeof matchMedia === "function"
-      ? matchMedia("(prefers-reduced-motion: reduce)")
-      : { matches: false };
-
-  function normalizeLang(raw) {
-    if (!raw || typeof raw !== "string") return "en";
-    if (Object.hasOwn(dictionaries, raw)) return raw;
-    const lower = raw.trim().toLowerCase();
-    if (lower === "zh-hant" || lower === "zh-tw" || lower === "zh-hk" || lower === "zh-mo") {
+  function normalizeLang(value) {
+    if (!value) return null;
+    const raw = String(value).trim().toLowerCase();
+    if (raw === "zh-tw" || raw === "zh-hk" || raw === "zh-mo" || raw.startsWith("zh-hant")) {
       return "zh-Hant";
     }
-    if (lower === "zh" || lower === "zh-hans" || lower === "zh-cn" || lower === "zh-sg") {
+    if (raw === "zh" || raw === "zh-cn" || raw === "zh-sg" || raw.startsWith("zh-hans")) {
       return "zh-Hans";
+    }
+    if (raw.startsWith("en")) return "en";
+    return null;
+  }
+
+  function initialLanguage() {
+    const query = new URL(location.href).searchParams.get("lang");
+    const explicit = normalizeLang(query);
+    if (explicit) return explicit;
+    if (typeof navigator !== "undefined") {
+      const candidates = [
+        ...(Array.isArray(navigator.languages) ? navigator.languages : []),
+        navigator.language,
+      ];
+      for (const candidate of candidates) {
+        const matched = normalizeLang(candidate);
+        if (matched) return matched;
+      }
     }
     return "en";
   }
 
-  function clearSimulation() {
-    for (const id of simulationTimers) clearTimeout(id);
-    simulationTimers = [];
-  }
-
-  function syncWorkspaceLinks() {
-    if (!primaryWorkspaceLink) return;
-    const href = primaryWorkspaceLink.getAttribute("href");
+  function syncWorkspaceMirrors() {
+    if (!primary) return;
+    const href = primary.getAttribute("href");
     if (!href) return;
-    for (const link of mirrorWorkspaceLinks) {
-      link.setAttribute("href", href);
+    for (const el of mirrors) {
+      el.setAttribute("href", href);
     }
   }
 
-  function renderWorkbench({ animateRun = false } = {}) {
-    clearSimulation();
-    const copy = workbenchCopy[state.language];
-    const scenario = copy.scenarios[state.scenario];
+  function clearSimTimers() {
+    for (const id of simTimers) clearTimeout(id);
+    simTimers = [];
+  }
 
-    for (const btn of tabButtons) {
-      const selected = btn.dataset.scenario === state.scenario;
-      btn.setAttribute("aria-selected", String(selected));
-      btn.tabIndex = selected ? 0 : -1;
-      if (selected && wbPanel && btn.id) {
-        wbPanel.setAttribute("aria-labelledby", btn.id);
-      }
-    }
+  function stageSync(action, value) {
+    const stage = window.FolioStage;
+    if (!stage || typeof stage[action] !== "function") return;
+    stage[action](value);
+  }
 
-    if (wbTitle) wbTitle.textContent = scenario.title;
-    if (wbSchedule) wbSchedule.textContent = scenario.schedule;
-    if (wbBuiltinNote) wbBuiltinNote.hidden = !scenario.builtin;
-    if (wbPrompt) wbPrompt.textContent = scenario.prompt;
+  function syncStageContext() {
+    stageSync("setContext", {
+      creators: Boolean(contextInputs.creators && contextInputs.creators.checked),
+      holdings: Boolean(contextInputs.holdings && contextInputs.holdings.checked),
+      watchlist: Boolean(contextInputs.watchlist && contextInputs.watchlist.checked),
+    });
+  }
 
-    const hasContext = scenario.context.length > 0;
+  function updatePauseButton() {
+    if (!wbPause) return;
+    const dict = copy[currentLang] || copy.en;
+    wbPause.textContent = isPaused ? dict.wbResumeBtn : dict.wbPauseBtn;
+    wbPause.setAttribute("aria-pressed", String(isPaused));
+    wbPause.setAttribute("aria-label", wbPause.textContent);
+  }
+
+  function renderWorkbench({ animate = false } = {}) {
+    clearSimTimers();
+    const dict = copy[currentLang] || copy.en;
+    const sc = scenarios[currentScenario];
+    const scCopy = sc.copy[currentLang] || sc.copy.en;
+
+    if (wbSchedule) wbSchedule.textContent = scCopy.schedule;
+    if (wbPrompt) wbPrompt.textContent = scCopy.prompt;
+    if (wbBuiltinNote) wbBuiltinNote.hidden = !sc.builtin;
+
+    const hasContextControls = sc.contextOrder.length > 0;
     if (wbContextNone) {
-      wbContextNone.hidden = hasContext;
-      wbContextNone.textContent = copy.contextNone;
+      wbContextNone.textContent = dict.wbNoContextLabel;
+      wbContextNone.hidden = hasContextControls;
     }
-    if (wbContextControls) {
-      wbContextControls.hidden = !hasContext;
-      for (const key of CONTEXT_KEYS) {
-        const row = wbContextControls.querySelector(`[data-context-row="${key}"]`);
-        if (!row) continue;
-        const visible = scenario.context.includes(key);
-        row.hidden = !visible;
-        const input = row.querySelector("input");
-        if (input) input.checked = state.context[key];
-      }
+    if (wbContextControls) wbContextControls.hidden = !hasContextControls;
+
+    for (const key of ["holdings", "watchlist", "creators"]) {
+      const row = contextRows[key];
+      if (row) row.hidden = !sc.contextOrder.includes(key);
     }
+
+    const activeAgents = agentOrder.filter((id) =>
+      agentInputs[id] ? agentInputs[id].checked : true,
+    );
+    const holdingsOn =
+      currentScenario !== "portfolio" ||
+      !contextInputs.holdings ||
+      Boolean(contextInputs.holdings.checked);
+    const creatorsOn =
+      !sc.contextOrder.includes("creators") ||
+      !contextInputs.creators ||
+      Boolean(contextInputs.creators.checked);
 
     if (wbScopeNote) {
-      wbScopeNote.hidden = !hasContext;
-      if (state.scenario === "portfolio") {
-        if (!state.context.holdings) {
-          wbScopeNote.textContent = copy.holdingsSealed;
-        } else if (state.context.watchlist && state.context.creators) {
-          wbScopeNote.textContent = copy.scopePortfolioFull;
-        } else if (!state.context.watchlist && !state.context.creators) {
-          wbScopeNote.textContent = copy.scopePortfolioHoldingsOnly;
-        } else {
-          wbScopeNote.textContent = copy.scopePortfolioPartial;
-        }
-      } else if (scenario.context.includes("creators")) {
-        wbScopeNote.textContent = state.context.creators
-          ? copy.scopeCreatorsOn
-          : copy.scopeCreatorsOff;
+      if (currentScenario === "portfolio") {
+        wbScopeNote.textContent = holdingsOn ? scCopy.scope : scCopy.scopeOff;
+      } else if (sc.contextOrder.includes("creators")) {
+        wbScopeNote.textContent = creatorsOn ? scCopy.scope : scCopy.scopeOff;
       } else {
-        wbScopeNote.textContent = "";
+        wbScopeNote.textContent = scCopy.scope;
       }
     }
 
-    for (const id of PROVIDER_ORDER) {
-      const checkbox = document.querySelector(`input[name="agent-${id}"]`);
-      if (checkbox) checkbox.checked = state.agents[id];
+    if (wbCount) {
+      wbCount.textContent = dict.wbCountTemplate
+        .replace("{active}", String(activeAgents.length))
+        .replace("{total}", String(agentOrder.length));
     }
 
-    const activeAgents = PROVIDER_ORDER.filter((id) => state.agents[id]);
-    const blockedByHoldings = state.scenario === "portfolio" && !state.context.holdings;
-    const runnable = activeAgents.length > 0 && !blockedByHoldings;
+    const blockedPortfolio = currentScenario === "portfolio" && !holdingsOn;
+    const showEmpty = activeAgents.length === 0 || blockedPortfolio;
+    if (wbRun) wbRun.disabled = showEmpty;
 
     if (wbEmpty) {
-      wbEmpty.hidden = runnable;
-      if (!runnable) {
-        wbEmpty.textContent = blockedByHoldings ? copy.holdingsSealed : copy.noAgent;
-      }
+      wbEmpty.hidden = !showEmpty;
+      if (blockedPortfolio) wbEmpty.textContent = dict.wbHoldingsPausedNote;
+      else if (activeAgents.length === 0) wbEmpty.textContent = dict.wbNoAgents;
     }
 
     if (wbReports) {
-      wbReports.hidden = !runnable;
+      wbReports.hidden = showEmpty;
       wbReports.dataset.single = String(activeAgents.length === 1);
     }
 
-    if (wbRunBtn) wbRunBtn.disabled = !runnable;
-
-    const total = runnable ? activeAgents.length : 0;
-    const setCount = (done) => {
-      if (!wbCount) return;
-      wbCount.textContent = copy.countFormat
-        .replace("{done}", String(done))
-        .replace("{total}", String(total));
-    };
-
-    for (const id of PROVIDER_ORDER) {
-      const card = document.querySelector(`.report-card[data-report-agent="${id}"]`);
+    for (const id of agentOrder) {
+      const card = reportCards[id];
       if (!card) continue;
-      const show = runnable && state.agents[id];
-      card.hidden = !show;
-      if (!show) continue;
-
-      const report = scenario.reports[id];
+      const enabled = activeAgents.includes(id);
+      card.hidden = !enabled || showEmpty;
       const routeEl = card.querySelector("[data-report-route]");
       const statusEl = card.querySelector("[data-report-status]");
       const summaryEl = card.querySelector("[data-report-summary]");
-      const nextWrap = card.querySelector(".report-next");
-      const nextEl = card.querySelector("[data-report-next]");
 
-      if (routeEl) routeEl.textContent = report.route;
-      if (statusEl) statusEl.textContent = copy.running;
-      if (summaryEl) summaryEl.textContent = report.summary;
-      if (nextEl) nextEl.textContent = report.next;
+      if (routeEl) routeEl.textContent = sc.routes[id][currentLang] || sc.routes[id].en;
+      if (summaryEl) summaryEl.textContent = scCopy.reports[id];
 
-      const setCardDone = (done) => {
-        card.dataset.state = done ? "done" : "running";
-        if (statusEl) statusEl.hidden = done;
-        if (summaryEl) summaryEl.hidden = !done;
-        if (nextWrap) nextWrap.hidden = !done;
-      };
-
-      setCardDone(!(animateRun && !reducedMotion.matches));
+      if (animate && enabled && !showEmpty) {
+        card.dataset.state = "running";
+        if (statusEl) {
+          statusEl.textContent = dict.wbDispatching;
+          statusEl.hidden = false;
+        }
+        if (summaryEl) summaryEl.hidden = true;
+      } else {
+        card.dataset.state = "done";
+        if (statusEl) statusEl.hidden = true;
+        if (summaryEl) summaryEl.hidden = false;
+      }
     }
 
-    if (animateRun && runnable && !reducedMotion.matches) {
-      setCount(0);
-      if (wbLiveNote) {
-        wbLiveNote.textContent = copy.simulatingNote.replace(
+    if (wbLiveNote) {
+      if (showEmpty) {
+        wbLiveNote.textContent = "";
+      } else if (activeAgents.length === 1) {
+        wbLiveNote.textContent = dict.wbSingleLive.replace("{agent}", agentNames[activeAgents[0]]);
+      } else {
+        wbLiveNote.textContent = dict.wbDispatchedLive.replace(
           "{count}",
           String(activeAgents.length),
         );
       }
+    }
+
+    if (animate && !showEmpty) {
       activeAgents.forEach((id, idx) => {
-        const card = document.querySelector(`.report-card[data-report-agent="${id}"]`);
-        const timerId = setTimeout(
+        const t = setTimeout(
           () => {
-            if (card) {
-              card.dataset.state = "done";
-              const statusEl = card.querySelector("[data-report-status]");
-              const summaryEl = card.querySelector("[data-report-summary]");
-              const nextWrap = card.querySelector(".report-next");
-              if (statusEl) statusEl.hidden = true;
-              if (summaryEl) summaryEl.hidden = false;
-              if (nextWrap) nextWrap.hidden = false;
-            }
-            const doneNow = idx + 1;
-            setCount(doneNow);
-            if (doneNow === activeAgents.length && wbLiveNote) {
-              wbLiveNote.textContent = copy.completedNote.replace(
-                "{count}",
-                String(activeAgents.length),
-              );
-            }
+            const card = reportCards[id];
+            if (!card) return;
+            card.dataset.state = "done";
+            const statusEl = card.querySelector("[data-report-status]");
+            const summaryEl = card.querySelector("[data-report-summary]");
+            if (statusEl) statusEl.hidden = true;
+            if (summaryEl) summaryEl.hidden = false;
           },
-          240 + idx * 210,
+          240 + idx * 140,
         );
-        simulationTimers.push(timerId);
+        simTimers.push(t);
       });
-    } else {
-      setCount(total);
-      if (wbLiveNote) wbLiveNote.textContent = "";
     }
   }
 
-  function setLanguage(raw) {
-    state.language = normalizeLang(raw);
-    document.documentElement.lang = state.language;
-    if (languageSelect) languageSelect.value = state.language;
-
-    const dict = dictionaries[state.language];
-    document.title = dict.pageTitle;
-    if (metaDescription) metaDescription.content = dict.pageDescription;
+  function applyLanguage(code, syncUrl) {
+    currentLang = supported.includes(code) ? code : "en";
+    const dict = copy[currentLang];
+    document.documentElement.lang = currentLang;
+    document.title = dict.title;
+    if (metaDesc) metaDesc.setAttribute("content", dict.description);
+    if (select) select.value = currentLang;
 
     for (const el of textEls) {
       const key = el.dataset.text;
-      if (Object.hasOwn(dict, key)) {
-        el.textContent = dict[key];
-      }
+      if (key && dict[key]) el.textContent = dict[key];
     }
 
     for (const el of labelEls) {
       const key = el.dataset.label;
-      if (Object.hasOwn(dict, key)) {
-        el.setAttribute("aria-label", dict[key]);
-      }
+      if (!key) continue;
+      if (key === "language") el.setAttribute("aria-label", dict.languageLabel);
+      else if (key === "nav") el.setAttribute("aria-label", dict.navWorkflow);
+      else if (key === "scenarioTabs") el.setAttribute("aria-label", dict.wbPromptLabel);
+      else if (key === "policies") el.setAttribute("aria-label", dict.privacyPolicy);
+      else if (key === "stageReplay") el.setAttribute("aria-label", dict.wbReplayBtn);
+      else if (key === "stagePause") el.setAttribute("aria-label", dict.wbPauseBtn);
     }
 
-    renderWorkbench({ animateRun: false });
+    updatePauseButton();
+    stageSync("setLanguage", currentLang);
+    renderWorkbench();
+
+    if (syncUrl && location.protocol.startsWith("http")) {
+      const nextUrl = new URL(location.href);
+      nextUrl.searchParams.set("lang", currentLang);
+      history.replaceState(null, "", nextUrl);
+    }
   }
 
-  function selectScenario(next) {
-    if (!SCENARIO_ORDER.includes(next) || state.scenario === next) return;
-    state.scenario = next;
-    renderWorkbench({ animateRun: false });
+  function selectScenario(id, moveFocus = false) {
+    if (!Object.hasOwn(scenarios, id)) return;
+    currentScenario = id;
+    const sc = scenarios[id];
+
+    for (const tab of tabs) {
+      const selected = tab.dataset.scenario === id;
+      tab.setAttribute("aria-selected", String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+      if (selected && wbPanel) wbPanel.setAttribute("aria-labelledby", tab.id);
+      if (selected && moveFocus && typeof tab.focus === "function") tab.focus();
+    }
+
+    for (const key of ["holdings", "watchlist", "creators"]) {
+      if (contextInputs[key]) contextInputs[key].checked = Boolean(sc.defaults[key]);
+    }
+
+    stageSync("setScenario", id);
+    syncStageContext();
+    stageSync("replay");
+    renderWorkbench({ animate: true });
   }
 
-  if (languageSelect) {
-    languageSelect.addEventListener("change", () => {
-      setLanguage(languageSelect.value);
-      if (/^https?:$/.test(location.protocol)) {
-        const url = new URL(location.href);
-        url.searchParams.set("lang", state.language);
-        history.replaceState(null, "", url);
+  for (const tab of tabs) {
+    tab.addEventListener("click", () => selectScenario(tab.dataset.scenario));
+    tab.addEventListener("keydown", (event) => {
+      const i = tabs.indexOf(tab);
+      if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+        event.preventDefault();
+        selectScenario(tabs[(i + 1) % tabs.length].dataset.scenario, true);
+      } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+        event.preventDefault();
+        selectScenario(tabs[(i - 1 + tabs.length) % tabs.length].dataset.scenario, true);
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        selectScenario(tabs[0].dataset.scenario, true);
+      } else if (event.key === "End") {
+        event.preventDefault();
+        selectScenario(tabs[tabs.length - 1].dataset.scenario, true);
       }
     });
   }
 
-  for (const btn of tabButtons) {
-    btn.addEventListener("click", () => selectScenario(btn.dataset.scenario));
-    btn.addEventListener("keydown", (event) => {
-      const idx = tabButtons.indexOf(btn);
-      if (idx === -1) return;
-      let targetIdx = -1;
-      if (event.key === "ArrowRight") targetIdx = (idx + 1) % tabButtons.length;
-      else if (event.key === "ArrowLeft")
-        targetIdx = (idx - 1 + tabButtons.length) % tabButtons.length;
-      else if (event.key === "Home") targetIdx = 0;
-      else if (event.key === "End") targetIdx = tabButtons.length - 1;
-      if (targetIdx === -1) return;
-      event.preventDefault();
-      const target = tabButtons[targetIdx];
-      selectScenario(target.dataset.scenario);
-      target.focus();
+  for (const id of agentOrder) {
+    if (agentInputs[id]) {
+      agentInputs[id].addEventListener("change", () => {
+        const agentMap = {};
+        for (const key of agentOrder) {
+          agentMap[key] = agentInputs[key] ? Boolean(agentInputs[key].checked) : true;
+        }
+        stageSync("setAgents", agentMap);
+        renderWorkbench({ animate: false });
+      });
+    }
+  }
+
+  for (const key of ["holdings", "watchlist", "creators"]) {
+    if (contextInputs[key]) {
+      contextInputs[key].addEventListener("change", () => {
+        syncStageContext();
+        renderWorkbench({ animate: false });
+      });
+    }
+  }
+
+  if (wbRun) {
+    wbRun.addEventListener("click", () => {
+      if (isPaused) {
+        isPaused = false;
+        updatePauseButton();
+        stageSync("setPaused", false);
+      }
+      stageSync("replay");
+      renderWorkbench({ animate: true });
     });
   }
 
-  for (const key of CONTEXT_KEYS) {
-    const input = document.querySelector(`input[name="ctx-${key}"]`);
-    if (!input) continue;
-    input.addEventListener("change", () => {
-      state.context[key] = input.checked;
-      renderWorkbench({ animateRun: false });
+  if (wbPause) {
+    wbPause.addEventListener("click", () => {
+      isPaused = !isPaused;
+      updatePauseButton();
+      stageSync("setPaused", isPaused);
     });
   }
 
-  for (const id of PROVIDER_ORDER) {
-    const input = document.querySelector(`input[name="agent-${id}"]`);
-    if (!input) continue;
-    input.addEventListener("change", () => {
-      state.agents[id] = input.checked;
-      renderWorkbench({ animateRun: false });
-    });
+  if (select) {
+    select.addEventListener("change", () => applyLanguage(select.value, true));
   }
 
-  if (wbRunBtn) {
-    wbRunBtn.addEventListener("click", () => renderWorkbench({ animateRun: true }));
-  }
+  syncWorkspaceMirrors();
+  applyLanguage(initialLanguage(), false);
+  stageSync("setScenario", currentScenario);
+  syncStageContext();
 
   window.FolioLanding = {
-    setLanguage,
-    selectScenario,
-    getState: () => ({
-      language: state.language,
-      scenario: state.scenario,
-      context: { ...state.context },
-      agents: { ...state.agents },
-    }),
+    setLanguage(lang) {
+      applyLanguage(lang, false);
+    },
+    selectScenario(id) {
+      selectScenario(id, false);
+    },
+    getState() {
+      return { lang: currentLang, scenario: currentScenario, paused: isPaused };
+    },
   };
-
-  syncWorkspaceLinks();
-  const requestedLang = new URL(location.href).searchParams.get("lang");
-  const browserLang = typeof navigator !== "undefined" ? navigator.language : "";
-  setLanguage(requestedLang || browserLang);
 })();

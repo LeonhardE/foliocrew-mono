@@ -7,12 +7,13 @@
     <meta name="referrer" content="no-referrer" />
     <meta
       name="description"
-      content="Connect your own ChatGPT, Claude, Gemini, and Muse accounts to one private, encrypted workspace. Write any task once, run on demand or on a schedule, and compare attributed reports side by side."
+      content="Connect your own ChatGPT, Claude, Gemini, and Muse accounts to one private workspace. Dispatch any task once and compare signed reports side by side."
     />
     <title>Foliocrew — Your own AI agents, one private workspace</title>
     <link rel="icon" type="image/svg+xml" href="./brand-mark.svg" />
-    <link rel="stylesheet" href="./landing.css?v=13" />
-    <script defer src="./landing.js?v=13"></script>
+    <link rel="stylesheet" href="./landing.css?v=14" />
+    <script defer src="./flow-stage.js?v=14"></script>
+    <script defer src="./landing.js?v=14"></script>
   </head>
   <body id="top">
     <a class="skip-link" href="#main-content" data-text="skip">Skip to content</a>
@@ -20,12 +21,12 @@
     <header class="site-header">
       <div class="container header-inner">
         <a class="brand" href="#top" aria-label="Foliocrew">
-          <img class="brand-mark" src="./brand-mark.svg" width="26" height="26" alt="" />
+          <img class="brand-mark" src="./brand-mark.svg" width="24" height="24" alt="" />
           <span class="brand-name">Folio<span>crew</span></span>
         </a>
         <nav class="site-nav" aria-label="Primary navigation" data-label="nav">
-          <a href="#task-demo" data-text="navUseCases">Use cases</a>
-          <a href="#connect" data-text="navConnect">Connections</a>
+          <a href="#how-it-works" data-text="navWorkflow">Workflow</a>
+          <a href="#connect" data-text="navAgents">Agents</a>
           <a href="#privacy" data-text="navPrivacy">Privacy</a>
         </nav>
         <div class="header-actions">
@@ -51,17 +52,16 @@
 
     <main id="main-content">
       <section class="hero" aria-labelledby="hero-title">
-        <div class="container">
+        <div class="container hero-grid">
           <div class="hero-copy">
             <p class="kicker" data-text="heroKicker">Bring your own AI agents</p>
             <h1 id="hero-title" data-text="heroTitle">
-              One private workspace for the AI agents you already use.
+              Your own AI agents, one private workspace.
             </h1>
             <p class="hero-lead" data-text="heroLead">
-              Connect ChatGPT, Claude, Gemini, or Muse through MCP, your existing subscription, or
-              an API key. Write any recurring or one-off task once, choose what context each run may
-              read, and compare signed reports side by side—with optional built-in tools for market
-              tracking and encrypted portfolio reviews.
+              Send any task to ChatGPT, Claude, Gemini, or Muse—on demand or on a schedule—and
+              compare signed reports side by side. Includes optional tools for markets and private
+              portfolios.
             </p>
             <div class="hero-actions">
               <a
@@ -73,176 +73,170 @@
                 <span data-text="enterWorkspace">Open workspace</span>
                 <span aria-hidden="true">↗</span>
               </a>
-              <a class="btn-secondary" href="#task-demo">
-                <span data-text="seeExamples">See example tasks</span>
+              <a class="btn-secondary" href="#how-it-works">
+                <span data-text="howItWorksCta">How it works</span>
                 <span aria-hidden="true">↓</span>
               </a>
             </div>
             <p class="access-note" data-text="accessNote">
-              Private workspaces are invite-only. You can browse public markets free or request an
-              invite inside.
-            </p>
-          </div>
-        </div>
-      </section>
-
-      <section id="task-demo" class="section workbench-section" aria-labelledby="demo-heading">
-        <div class="container">
-          <div class="section-head">
-            <p class="section-kicker" data-text="demoKicker">In practice</p>
-            <h2 id="demo-heading" data-text="demoTitle">Any task you want your agents to handle</h2>
-            <p class="section-intro" data-text="demoIntro">
-              A task can be a plain prompt, a digest built from creators you follow, or an analysis
-              of private files locked with your passkey. Pick a scenario below or toggle which
-              agents and materials participate.
+              Invite-only workspace · Public markets open to browse, or request access inside.
             </p>
           </div>
 
-          <div class="workbench" id="workbench">
-            <div
-              class="wb-tabs"
-              role="tablist"
-              aria-label="Task scenarios"
-              data-label="scenarioTabs"
-            >
-              <button
-                type="button"
-                class="wb-tab"
-                role="tab"
-                id="tab-ai-brief"
-                aria-selected="true"
-                aria-controls="wb-panel"
-                data-scenario="ai-brief"
-                data-text="tabAiBrief"
+          <section class="showcase" id="workbench" aria-label="Interactive showcase">
+            <div class="showcase-head">
+              <div
+                class="wb-tabs"
+                role="tablist"
+                aria-label="Task scenarios"
+                data-label="scenarioTabs"
               >
-                Daily AI &amp; tech brief
-              </button>
-              <button
-                type="button"
-                class="wb-tab"
-                role="tab"
-                id="tab-decision"
-                aria-selected="false"
-                aria-controls="wb-panel"
-                tabindex="-1"
-                data-scenario="decision"
-                data-text="tabDecision"
+                <button
+                  type="button"
+                  class="wb-tab"
+                  role="tab"
+                  id="tab-ai-brief"
+                  aria-selected="true"
+                  aria-controls="wb-panel"
+                  data-scenario="ai-brief"
+                  data-text="tabAiBrief"
+                >
+                  AI brief
+                </button>
+                <button
+                  type="button"
+                  class="wb-tab"
+                  role="tab"
+                  id="tab-decision"
+                  aria-selected="false"
+                  aria-controls="wb-panel"
+                  tabindex="-1"
+                  data-scenario="decision"
+                  data-text="tabDecision"
+                >
+                  Decision check
+                </button>
+                <button
+                  type="button"
+                  class="wb-tab"
+                  role="tab"
+                  id="tab-creators"
+                  aria-selected="false"
+                  aria-controls="wb-panel"
+                  tabindex="-1"
+                  data-scenario="creators"
+                  data-text="tabCreators"
+                >
+                  Creators
+                </button>
+                <button
+                  type="button"
+                  class="wb-tab"
+                  role="tab"
+                  id="tab-portfolio"
+                  aria-selected="false"
+                  aria-controls="wb-panel"
+                  tabindex="-1"
+                  data-scenario="portfolio"
+                  data-text="tabPortfolio"
+                >
+                  Portfolio (built-in)
+                </button>
+              </div>
+              <span class="wb-builtin-pill" id="wb-builtin-note" data-text="builtinNote" hidden
+                >Built-in</span
               >
-                Decision second opinion
-              </button>
-              <button
-                type="button"
-                class="wb-tab"
-                role="tab"
-                id="tab-creators"
-                aria-selected="false"
-                aria-controls="wb-panel"
-                tabindex="-1"
-                data-scenario="creators"
-                data-text="tabCreators"
-              >
-                Weekly creator digest
-              </button>
-              <button
-                type="button"
-                class="wb-tab"
-                role="tab"
-                id="tab-portfolio"
-                aria-selected="false"
-                aria-controls="wb-panel"
-                tabindex="-1"
-                data-scenario="portfolio"
-                data-text="tabPortfolio"
-              >
-                Portfolio review (built-in)
-              </button>
             </div>
 
-            <div class="wb-body" id="wb-panel" role="tabpanel" aria-labelledby="tab-ai-brief">
-              <div class="wb-left">
-                <div class="wb-meta-row">
-                  <div>
-                    <h3 class="wb-title" id="wb-title">Daily AI &amp; tech brief</h3>
-                    <p class="wb-schedule" id="wb-schedule">Weekdays · 08:30 local time</p>
-                  </div>
-                  <span class="wb-origin-note" id="wb-builtin-note" data-text="builtinNote" hidden
-                    >Built-in investing example</span
+            <div class="showcase-body" id="wb-panel" role="tabpanel" aria-labelledby="tab-ai-brief">
+              <div class="task-strip">
+                <div class="task-strip-top">
+                  <span class="task-chip" data-text="wbPromptLabel">Task</span>
+                  <span class="task-schedule" id="wb-schedule">Weekdays · 08:30</span>
+                </div>
+                <p class="task-prompt" id="wb-prompt">
+                  Check major AI model releases and open-source tools from the past 24h; flag 3
+                  concrete takeaways.
+                </p>
+              </div>
+
+              <div class="stage-frame">
+                <div id="flow-stage"></div>
+                <div class="stage-tools">
+                  <button
+                    type="button"
+                    class="stage-btn"
+                    id="wb-run"
+                    data-label="stageReplay"
+                    aria-label="Replay dispatch"
+                    data-text="wbReplayBtn"
                   >
-                </div>
-
-                <div class="wb-block">
-                  <div class="wb-label" data-text="wbPromptLabel">Task prompt</div>
-                  <p class="wb-prompt" id="wb-prompt">
-                    Check major model releases, developer tool updates, and notable open-source work
-                    from the past 24 hours. Separate verified releases from rumors, and surface
-                    three concrete takeaways worth reading today.
-                  </p>
-                </div>
-
-                <div class="wb-block" id="wb-context-block">
-                  <div class="wb-label" data-text="wbContextLabel">Authorized context</div>
-                  <p class="wb-context-none" id="wb-context-none" hidden>
-                    No attached resources — runs from your prompt alone.
-                  </p>
-                  <div class="wb-checkbox-list" id="wb-context-controls">
-                    <label class="wb-check" data-context-row="holdings" hidden>
-                      <input type="checkbox" name="ctx-holdings" checked />
-                      <span data-text="ctxHoldings">Encrypted holdings CSV (local vault)</span>
-                    </label>
-                    <label class="wb-check" data-context-row="watchlist" hidden>
-                      <input type="checkbox" name="ctx-watchlist" checked />
-                      <span data-text="ctxWatchlist">Market watchlist</span>
-                    </label>
-                    <label class="wb-check" data-context-row="creators">
-                      <input type="checkbox" name="ctx-creators" checked />
-                      <span data-text="ctxCreators">Followed YouTube creators</span>
-                    </label>
-                  </div>
-                  <p class="wb-scope-note" id="wb-scope-note">
-                    Optional creator list shared for this task only.
-                  </p>
-                </div>
-
-                <div class="wb-block">
-                  <div class="wb-label" data-text="wbAgentsLabel">Assigned agents</div>
-                  <div class="wb-agents-grid">
-                    <label class="wb-agent-toggle" data-agent="chatgpt">
-                      <input type="checkbox" name="agent-chatgpt" checked />
-                      <span class="provider-dot" aria-hidden="true"></span>
-                      <span>ChatGPT</span>
-                    </label>
-                    <label class="wb-agent-toggle" data-agent="claude">
-                      <input type="checkbox" name="agent-claude" checked />
-                      <span class="provider-dot" aria-hidden="true"></span>
-                      <span>Claude</span>
-                    </label>
-                    <label class="wb-agent-toggle" data-agent="gemini">
-                      <input type="checkbox" name="agent-gemini" checked />
-                      <span class="provider-dot" aria-hidden="true"></span>
-                      <span>Gemini</span>
-                    </label>
-                    <label class="wb-agent-toggle" data-agent="muse">
-                      <input type="checkbox" name="agent-muse" checked />
-                      <span class="provider-dot" aria-hidden="true"></span>
-                      <span>Muse</span>
-                    </label>
-                  </div>
-                </div>
-
-                <div class="wb-run-row">
-                  <button type="button" class="wb-run-btn" id="wb-run" data-text="wbRunBtn">
-                    Simulate run
+                    ↻ Replay
                   </button>
-                  <span class="wb-run-hint" id="wb-run-hint" data-text="wbRunHint"
-                    >Parallel dispatch with per-run attribution</span
+                  <button
+                    type="button"
+                    class="stage-btn"
+                    id="wb-pause"
+                    aria-pressed="false"
+                    data-label="stagePause"
+                    aria-label="Pause animation"
+                    data-text="wbPauseBtn"
                   >
+                    ❚❚ Pause
+                  </button>
                 </div>
               </div>
 
-              <div class="wb-right">
-                <div class="wb-results-head">
-                  <h4 data-text="wbReportsTitle">Collected reports</h4>
-                  <span class="wb-count" id="wb-count">4 of 4</span>
+              <div class="controls-bar">
+                <div class="pill-group">
+                  <label class="pill-toggle" data-agent="chatgpt">
+                    <input type="checkbox" name="agent-chatgpt" checked />
+                    <span class="provider-dot" aria-hidden="true"></span>
+                    <span>ChatGPT</span>
+                  </label>
+                  <label class="pill-toggle" data-agent="claude">
+                    <input type="checkbox" name="agent-claude" checked />
+                    <span class="provider-dot" aria-hidden="true"></span>
+                    <span>Claude</span>
+                  </label>
+                  <label class="pill-toggle" data-agent="gemini">
+                    <input type="checkbox" name="agent-gemini" checked />
+                    <span class="provider-dot" aria-hidden="true"></span>
+                    <span>Gemini</span>
+                  </label>
+                  <label class="pill-toggle" data-agent="muse">
+                    <input type="checkbox" name="agent-muse" checked />
+                    <span class="provider-dot" aria-hidden="true"></span>
+                    <span>Muse</span>
+                  </label>
+                </div>
+
+                <div class="context-bar">
+                  <span class="context-none" id="wb-context-none" hidden>Prompt only</span>
+                  <div class="pill-group" id="wb-context-controls">
+                    <label class="pill-toggle" data-context-row="holdings" hidden>
+                      <input type="checkbox" name="ctx-holdings" checked />
+                      <span data-text="ctxHoldings">Holdings CSV</span>
+                    </label>
+                    <label class="pill-toggle" data-context-row="watchlist" hidden>
+                      <input type="checkbox" name="ctx-watchlist" checked />
+                      <span data-text="ctxWatchlist">Watchlist</span>
+                    </label>
+                    <label class="pill-toggle" data-context-row="creators">
+                      <input type="checkbox" name="ctx-creators" checked />
+                      <span data-text="ctxCreators">Creators</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <div class="reports-block">
+                <div class="reports-head">
+                  <span class="reports-title" data-text="wbReportsTitle">Signed outputs</span>
+                  <span class="reports-meta" id="wb-scope-note"
+                    >Creators list attached for this task</span
+                  >
+                  <span class="reports-count" id="wb-count">4/4</span>
                 </div>
 
                 <p class="wb-empty" id="wb-empty" hidden></p>
@@ -254,18 +248,11 @@
                         <span class="provider-dot" aria-hidden="true"></span>
                         <strong>ChatGPT</strong>
                       </span>
-                      <span class="report-route" data-report-route>MCP v4 · Work</span>
+                      <span class="report-route" data-report-route>MCP · Work</span>
                     </header>
-                    <p class="report-status" data-report-status hidden>Running…</p>
+                    <p class="report-status" data-report-status hidden>Dispatching…</p>
                     <p class="report-summary" data-report-summary>
-                      Summarizes two confirmed SDK releases and a CLI latency fix, separating the
-                      official changelog items from benchmark claims on social threads.
-                    </p>
-                    <p class="report-next">
-                      <span class="report-next-label" data-text="wbNextLabel">Takeaway</span>
-                      <span data-report-next
-                        >Worth upgrading the local CLI package; skip unverified rumor links.</span
-                      >
+                      Upgrade the CLI runner for latency fixes; ignore unverified benchmark hype.
                     </p>
                   </article>
 
@@ -275,18 +262,12 @@
                         <span class="provider-dot" aria-hidden="true"></span>
                         <strong>Claude</strong>
                       </span>
-                      <span class="report-route" data-report-route>MCP v4 · Routine</span>
+                      <span class="report-route" data-report-route>MCP · Routine</span>
                     </header>
-                    <p class="report-status" data-report-status hidden>Running…</p>
+                    <p class="report-status" data-report-status hidden>Dispatching…</p>
                     <p class="report-summary" data-report-summary>
-                      Reads the primary release notes and flags two breaking config changes in a
-                      popular build plugin that headline summaries omitted.
-                    </p>
-                    <p class="report-next">
-                      <span class="report-next-label" data-text="wbNextLabel">Takeaway</span>
-                      <span data-report-next
-                        >Check the migration diff before bumping dependencies this week.</span
-                      >
+                      Two breaking config flags changed in the SDK release—check diffs before
+                      bumping.
                     </p>
                   </article>
 
@@ -298,16 +279,10 @@
                       </span>
                       <span class="report-route" data-report-route>Vertex trial</span>
                     </header>
-                    <p class="report-status" data-report-status hidden>Running…</p>
+                    <p class="report-status" data-report-status hidden>Dispatching…</p>
                     <p class="report-summary" data-report-summary>
-                      Cross-checks repo commit timestamps and highlights an open-source local runner
-                      update gaining steady maintainer traction.
-                    </p>
-                    <p class="report-next">
-                      <span class="report-next-label" data-text="wbNextLabel">Takeaway</span>
-                      <span data-report-next
-                        >Bookmark the runner v0.9 notes for weekend testing.</span
-                      >
+                      Open-source local runner v0.9 gained steady commits; worth testing this
+                      weekend.
                     </p>
                   </article>
 
@@ -317,239 +292,181 @@
                         <span class="provider-dot" aria-hidden="true"></span>
                         <strong>Muse</strong>
                       </span>
-                      <span class="report-route" data-report-route>MCP v4 · Pickup</span>
+                      <span class="report-route" data-report-route>MCP</span>
                     </header>
-                    <p class="report-status" data-report-status hidden>Running…</p>
+                    <p class="report-status" data-report-status hidden>Dispatching…</p>
                     <p class="report-summary" data-report-summary>
-                      Matches two new creator demos from your saved YouTube list against yesterday’s
-                      docs and filters out recycled sponsor clips.
-                    </p>
-                    <p class="report-next">
-                      <span class="report-next-label" data-text="wbNextLabel">Takeaway</span>
-                      <span data-report-next
-                        >One 12-minute walkthrough covers the new API without fluff.</span
-                      >
+                      One 12-minute creator walkthrough covers the new API cleanly without filler.
                     </p>
                   </article>
                 </div>
               </div>
             </div>
 
-            <footer class="wb-footer">
-              <span data-text="wbFooterLeft">Interactive preview · Sample outputs</span>
+            <footer class="showcase-foot">
+              <span data-text="wbFooterLeft">Sample outputs · Built with synthetic data</span>
               <span id="wb-live-note" aria-live="polite"></span>
             </footer>
-          </div>
+          </section>
         </div>
       </section>
 
-      <section id="how-it-works" class="section steps-section" aria-labelledby="steps-heading">
+      <section id="how-it-works" class="section" aria-labelledby="steps-heading">
         <div class="container">
           <div class="section-head">
-            <p class="section-kicker" data-text="stepsKicker">Workflow</p>
+            <span class="section-kicker" data-text="stepsKicker">Workflow</span>
             <h2 id="steps-heading" data-text="stepsTitle">Three steps, no lock-in</h2>
           </div>
 
           <ol class="steps-grid">
             <li class="step-item">
               <span class="step-num" aria-hidden="true">01</span>
-              <h3 data-text="step1Title">Connect the agents you already use</h3>
+              <h3 data-text="step1Title">Connect your existing agents</h3>
               <p data-text="step1Body">
-                Link ChatGPT, Claude, Gemini, or Muse over MCP v4 OAuth, add your own API key sealed
-                in Cloud KMS, use the built-in Gemini trial, or run ChatGPT Free locally.
+                Link ChatGPT, Claude, Gemini, or Muse via MCP, BYOK keys, or the free Gemini trial.
               </p>
             </li>
             <li class="step-item">
               <span class="step-num" aria-hidden="true">02</span>
-              <h3 data-text="step2Title">Write a task once, run manually or on schedule</h3>
+              <h3 data-text="step2Title">Write once, set scope per task</h3>
               <p data-text="step2Body">
-                Attach only the resources a task actually needs—or none at all. Connected agents can
-                also propose draft runs, which stay paused until you review and approve.
+                Run from a prompt alone or attach specific resources—your agents never get blanket
+                access.
               </p>
             </li>
             <li class="step-item">
               <span class="step-num" aria-hidden="true">03</span>
-              <h3 data-text="step3Title">Read attributed reports in one encrypted inbox</h3>
+              <h3 data-text="step3Title">Compare signed reports together</h3>
               <p data-text="step3Body">
-                Every report lands back on the task that requested it, tagged with its provider,
-                model ID, and execution route so you can compare perspectives or revisit history.
+                Every result returns stamped with its provider and model ID inside one encrypted
+                inbox.
               </p>
             </li>
           </ol>
         </div>
       </section>
 
-      <section id="connect" class="section connect-section" aria-labelledby="connect-heading">
+      <section id="connect" class="section" aria-labelledby="connect-heading">
         <div class="container">
           <div class="section-head">
-            <p class="section-kicker" data-text="connectKicker">Supported agents</p>
+            <span class="section-kicker" data-text="connectKicker">Agents &amp; flexibility</span>
             <h2 id="connect-heading" data-text="connectTitle">
-              Use your subscriptions, your keys, or both
+              Use your subscriptions, API keys, or both
             </h2>
-            <p class="section-intro" data-text="connectIntro">
-              Foliocrew does not replace your AI accounts or lock you into one vendor. Pick any
-              combination per task and switch routes whenever you like.
-            </p>
           </div>
 
-          <div class="ledger">
-            <div class="ledger-row" data-agent="chatgpt">
-              <div class="ledger-name">
+          <div class="agents-grid">
+            <article class="agent-card" data-agent="chatgpt">
+              <div class="agent-title">
                 <span class="provider-dot" aria-hidden="true"></span>
                 <h3>ChatGPT</h3>
               </div>
-              <p class="ledger-routes" data-text="connChatgptRoutes">
-                MCP v4 / Work · Conversational pickup · ChatGPT Free ($0 local) · OpenAI BYOK
+              <p class="agent-routes" data-text="connChatgptRoutes">
+                MCP Work · Free local ($0) · BYOK
               </p>
-              <p class="ledger-desc" data-text="connChatgptDesc">
-                Supports background Work wakeups when browser pages are closed, manual pickup in
-                chat, encrypted local import for free accounts, or per-task model selection with
-                your API key.
+              <p class="agent-desc" data-text="connChatgptDesc">
+                Scheduled background runs, chat pickup, or API key selection.
               </p>
-            </div>
+            </article>
 
-            <div class="ledger-row" data-agent="claude">
-              <div class="ledger-name">
+            <article class="agent-card" data-agent="claude">
+              <div class="agent-title">
                 <span class="provider-dot" aria-hidden="true"></span>
                 <h3>Claude</h3>
               </div>
-              <p class="ledger-routes" data-text="connClaudeRoutes">
-                MCP v4 · Claude Routine /fire · Conversational pickup · Anthropic BYOK
+              <p class="agent-routes" data-text="connClaudeRoutes">MCP Routine · Pickup · BYOK</p>
+              <p class="agent-desc" data-text="connClaudeDesc">
+                Pro/Max scheduled auto-wake or Anthropic API key per task.
               </p>
-              <p class="ledger-desc" data-text="connClaudeDesc">
-                Connects via 8-tool MCP orchestration with optional Claude Routine triggers for
-                Pro/Max scheduled auto-wake, built-in chat schedules, or your personal API key.
-              </p>
-            </div>
+            </article>
 
-            <div class="ledger-row" data-agent="gemini">
-              <div class="ledger-name">
+            <article class="agent-card" data-agent="gemini">
+              <div class="agent-title">
                 <span class="provider-dot" aria-hidden="true"></span>
                 <h3>Gemini</h3>
               </div>
-              <p class="ledger-routes" data-text="connGeminiRoutes">
-                Built-in platform free trial (Vertex AI) · Gemini API BYOK
+              <p class="agent-routes" data-text="connGeminiRoutes">Free trial (Vertex AI) · BYOK</p>
+              <p class="agent-desc" data-text="connGeminiDesc">
+                Monthly built-in trial included, or plug in your Gemini key.
               </p>
-              <p class="ledger-desc" data-text="connGeminiDesc">
-                Ready right away using the built-in monthly platform trial quota, and seamlessly
-                supports your personal Gemini API key with model selection per run.
-              </p>
-            </div>
+            </article>
 
-            <div class="ledger-row" data-agent="muse">
-              <div class="ledger-name">
+            <article class="agent-card" data-agent="muse">
+              <div class="agent-title">
                 <span class="provider-dot" aria-hidden="true"></span>
                 <h3>Muse</h3>
               </div>
-              <p class="ledger-routes" data-text="connMuseRoutes">
-                MCP v4 · Conversational pickup · Scheduled prompts
+              <p class="agent-routes" data-text="connMuseRoutes">
+                MCP · Pickup · Scheduled prompts
               </p>
-              <p class="ledger-desc" data-text="connMuseDesc">
-                Connects over MCP and picks up queued tasks on demand or on your schedule, writing
-                encrypted reports directly back to the requesting task.
+              <p class="agent-desc" data-text="connMuseDesc">
+                Picks up queued tasks on demand or on your schedule.
               </p>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section id="use-cases" class="section origin-section" aria-labelledby="origin-heading">
-        <div class="container">
-          <div class="section-head">
-            <p class="section-kicker" data-text="originKicker">Why market tools are built in</p>
-            <h2 id="origin-heading" data-text="originTitle">
-              General-purpose by design. Ready for investing out of the box.
-            </h2>
-            <p class="section-intro" data-text="originIntro">
-              Foliocrew started from a simple frustration: wanting a quiet second opinion on
-              holdings without pasting brokerage CSVs into random chat windows. So those tools ship
-              built in—while the task and agent engine works for anything else without ever touching
-              market data.
-            </p>
+            </article>
           </div>
 
-          <div class="compare-grid">
-            <div class="compare-col">
-              <h3 data-text="colGeneralTitle">For any everyday or research task</h3>
+          <div class="scope-callout" id="use-cases">
+            <div class="scope-col">
+              <h3 data-text="colGeneralTitle">Any recurring or ad-hoc task</h3>
               <ul>
-                <li data-text="colGeneral1">
-                  Daily news, engineering, or industry briefings delivered to one inbox
-                </li>
-                <li data-text="colGeneral2">
-                  Side-by-side second opinions from multiple models on tough decisions
-                </li>
-                <li data-text="colGeneral3">
-                  Creator watchlists (YouTube handles &amp; notes) to summarize channels you follow
-                </li>
-                <li data-text="colGeneral4">
-                  Prompt-only tasks or agent-drafted runs with explicit consent before dispatch
-                </li>
+                <li data-text="colGeneral1">Daily news &amp; engineering briefings</li>
+                <li data-text="colGeneral2">Multi-model second opinions</li>
+                <li data-text="colGeneral3">YouTube creator channel digests</li>
+                <li data-text="colGeneral4">Prompt-only or agent-drafted runs</li>
               </ul>
             </div>
 
-            <div class="compare-col">
+            <div class="scope-col scope-col-optional">
               <h3 data-text="colInvestTitle">Built-in investing toolkit (optional)</h3>
               <ul>
-                <li data-text="colInvest1">
-                  Browser-encrypted brokerage CSV imports with snapshot history and edit notes
-                </li>
-                <li data-text="colInvest2">
-                  US market browsing, charts, and Bank of Canada FX reference rates
-                </li>
-                <li data-text="colInvest3">
-                  Personal stock watchlists kept separate from encrypted holdings files
-                </li>
-                <li data-text="colInvest4">
-                  Holdings valuations calculated locally without sending share counts to quote APIs
-                </li>
+                <li data-text="colInvest1">Browser-encrypted brokerage CSV vault</li>
+                <li data-text="colInvest2">US market charts &amp; Bank of Canada FX</li>
+                <li data-text="colInvest3">Watchlists isolated from holdings files</li>
+                <li data-text="colInvest4">Zero-market-data tasks work completely alone</li>
               </ul>
             </div>
           </div>
         </div>
       </section>
 
-      <section id="privacy" class="section privacy-section" aria-labelledby="privacy-heading">
+      <section id="privacy" class="section" aria-labelledby="privacy-heading">
         <div class="container">
           <div class="section-head">
-            <p class="section-kicker" data-text="privacyKicker">Privacy &amp; boundaries</p>
+            <span class="section-kicker" data-text="privacyKicker">Privacy</span>
             <h2 id="privacy-heading" data-text="privacyTitle">
-              Plain about what stays encrypted—and what leaves when you share
+              Encrypted where it matters, clear about boundaries
             </h2>
           </div>
 
           <div class="privacy-grid">
             <article class="privacy-card">
-              <h3 data-text="priv1Title">Encrypted in your browser</h3>
+              <h3 data-text="priv1Title">Browser Passkey E2EE</h3>
               <p data-text="priv1Body">
-                Private holdings CSVs, task prompts, and saved reports are encrypted locally before
-                upload and unlocked with your device passkey. Google sign-in identifies your account
-                but cannot reconstruct your library key.
+                Prompts, holdings CSVs, and saved reports encrypt locally and unlock with your
+                passkey.
               </p>
             </article>
 
             <article class="privacy-card">
               <h3 data-text="priv2Title">Scoped per task</h3>
               <p data-text="priv2Body">
-                Connecting an agent does not open your vault. Each task lists the exact resources
-                and agents it is allowed to use, and you can revoke a connection in one click.
+                Agents only read the resources you attach to a specific task; revoke access in one
+                click.
               </p>
             </article>
 
             <article class="privacy-card">
-              <h3 data-text="priv3Title">Sealed keys &amp; zero plaintext logs</h3>
+              <h3 data-text="priv3Title">Cloud KMS &amp; zero logs</h3>
               <p data-text="priv3Body">
-                Optional API keys and routine triggers are wrapped per record in Google Cloud KMS.
-                Scheduled runs decrypt ephemerally in memory and never log or persist plaintext
-                holdings.
+                API keys stay KMS-wrapped; scheduled runs never log or persist plaintext holdings.
               </p>
             </article>
 
             <article class="privacy-card">
-              <h3 data-text="priv4Title">Honest trust boundaries</h3>
+              <h3 data-text="priv4Title">Honest provider boundaries</h3>
               <p data-text="priv4Body">
-                Once an authorized agent reads a task, that provider handles it under its own
-                privacy policy; revoking access stops future runs rather than recalling copies
-                already sent. Ordinary web delivery still trusts the frontend publisher.
+                Authorized runs sent to an external provider follow that provider’s own privacy
+                policy.
               </p>
             </article>
           </div>
@@ -563,7 +480,7 @@
               Bring your agents into one quiet workspace.
             </h2>
             <p class="closing-note" data-text="closingNote">
-              Browse public market views anytime, or enter the workspace to request an invite.
+              Browse public markets free, or sign in to request an invite.
             </p>
           </div>
           <a class="btn-primary" href="#top" data-workspace-mirror rel="noreferrer">
