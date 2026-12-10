@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from fixtures import OPERATION, OTHER_UID, SOURCE, UID, HoldingsFixture
 from google.auth.credentials import AnonymousCredentials
 from google.cloud import firestore
-from test_authority_sync import projection
+from test_authority_sync import projection, transferred_projection
 from test_firestore_store import MemoryRpc
 
 from app._metadata_history import (
@@ -36,6 +36,9 @@ from folioview_shared.encrypted.constants import (
 )
 from folioview_shared.encrypted.errors import ContractError
 from folioview_shared.encrypted.jsonutil import canonical_json
+from folioview_shared.encrypted.private_resources import (
+    verify_private_registry_transition,
+)
 from folioview_shared.encrypted.reference_history import (
     REFERENCE_HISTORY_FORMAT,
     decode_reference_history,
@@ -459,6 +462,49 @@ class MetadataHistoryProofTests(unittest.TestCase):
             _authority(document, self.f.owner, SOURCE, self.now)
             _authority(document, self.f.owner, SOURCE, self.now)
             self.assertEqual(verify.call_count, 2)
+
+    def test_transferred_authority_reuses_metadata_proofs_across_services_and_keeps_isolation(self):
+        self.f.write(self.service)
+        transferred, _registry = transferred_projection(self.f, bundles=3)
+        self.service.synchronize_authority(UID, SOURCE, transferred)
+        with (
+            patch(
+                "app._metadata_history.verify_private_registry_transition",
+                wraps=verify_private_registry_transition,
+            ) as meta_transition,
+            patch("app._metadata_history.verify_registry", wraps=verify_registry) as meta_registry,
+            patch(
+                "app.holdings.verify_private_registry_transition",
+                wraps=verify_private_registry_transition,
+            ) as write_transition,
+        ):
+            first = PortfolioService(self.store, clock=lambda: self.now).metadata(UID, SOURCE)
+            self.assertEqual((meta_transition.call_count, meta_registry.call_count), (1, 2))
+            self.assertEqual(
+                PortfolioService(self.store, clock=lambda: self.now).metadata_many(UID, [SOURCE]),
+                [first],
+            )
+            self.assertEqual((meta_transition.call_count, meta_registry.call_count), (1, 2))
+            self.rpc.documents[self.name()]["sourceEpoch"] = 2
+            self.rpc.documents[self.name()]["version"] = 9
+            updated = PortfolioService(self.store, clock=lambda: self.now).metadata(UID, SOURCE)
+            self.assertEqual((updated["sourceEpoch"], updated["authorityVersion"]), (2, 9))
+            self.assertEqual((meta_transition.call_count, meta_registry.call_count), (1, 2))
+            self.rpc.documents[self.name()]["sourceEpoch"] = 1
+            self.rpc.documents[self.name()]["version"] = first["authorityVersion"]
+            with self.assertRaises(StoreUnavailable):
+                PortfolioService(self.store, clock=lambda: 0).metadata(UID, SOURCE)
+            # Non-metadata paths still verify directly without borrowing from metadata cache.
+            self.assertEqual(write_transition.call_count, 0)
+            PortfolioService(self.store, clock=lambda: self.now).snapshot(UID, SOURCE)
+            PortfolioService(self.store, clock=lambda: self.now).synchronize_authority(
+                UID, SOURCE, transferred
+            )
+            self.assertGreaterEqual(write_transition.call_count, 2)
+            self.rpc.documents[self.name()]["active"] = False
+            with self.assertRaises(PortfolioError) as denied:
+                PortfolioService(self.store, clock=lambda: self.now).metadata(UID, SOURCE)
+            self.assertEqual(denied.exception.code, "insufficient_scope")
 
 
 class LargeMetadataHistoryProofTests(unittest.TestCase):

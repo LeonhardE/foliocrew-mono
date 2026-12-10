@@ -5,6 +5,7 @@ update an authority, root, key, source epoch, lifecycle or snapshot. Mismatches
 must resume the original metadata-first recovery/synchronization protocol.
 """
 
+import os
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -21,6 +22,7 @@ from folioview_shared.http import PrivateRoute
 from folioview_shared.identity import owner_key
 
 from .api import _invoke, _read_json, _transport, get_service
+from .authority_sync import user_authority_origin
 from .holdings import (
     PortfolioService,
     _current_authority,
@@ -114,6 +116,14 @@ def _owner_selection(registry, now):
 
 def read_view(service, uid, source, expected):
     owner = owner_key(uid)
+    require_transferred = bool(
+        user_authority_origin(
+            owner,
+            os.getenv("PORTFOLIO_HUB_AUTHORITY_ORIGIN", ""),
+            os.getenv("PORTFOLIO_USER_AUTHORITY_ORIGIN", ""),
+            os.getenv("PORTFOLIO_USER_AUTHORITY_OWNER", ""),
+        )
+    )
 
     def envelope(mode, metadata=None, snapshot=None):
         return {
@@ -157,6 +167,7 @@ def read_view(service, uid, source, expected):
             lifecycle["state"] != "active"
             or lifecycle["pendingMutationId"] is not None
             or not matches
+            or (require_transferred and "registryStart" not in row)
         ):
             return envelope("sync_required")
         try:
