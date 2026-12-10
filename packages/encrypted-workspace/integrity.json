@@ -29,7 +29,7 @@
     "dist/core.d.mts": "f4d07b047cad59702a744d1db64ff7370fd06385a066e020700ab41d3621524a",
     "dist/private-recovery.mjs": "111d437a2d15813bf45c399e3cc3046e60ba291cbfd8778b1e615400bb0ceb57",
     "dist/private-recovery.d.mts": "750db3cf80819026f7aaa28aa639c1636b996eec08680ac4bc928f73db20384f",
-    "README.md": "e2eab71b4d605b3d47de4346312307a98fe6cdabb8c3e15ec26b66f8e116edf6",
+    "README.md": "2e266af0d36fbfc1876a9d79c8c736d814662dc0ea23703eca7370a8c729a0e4",
     "tests/contracts.test.mjs": "2ee94a02144ab109acb5774cbe1038fdd0cf6d2fe1dcaef786a9f187469ff739",
     "tests/markdown-links.test.mjs": "da44178d235ecd631c5041b8ae1fe77c979f12ca2fb22638e5fdbcfb2c4b24ca"
   }

@@ -74,9 +74,7 @@ A test-only source export reaches the private signature-only mode to exercise th
 1 MiB defensive bound independently of the certificate schema's smaller field
 limits. This generic mode is not exported by the production distribution.
 
-The schema snapshot preserves the four shared documents without definition-name
-collisions. Money/date/URL/private-content semantic checks accompany AJV structure
-checks. No real account data or private key fixture is stored in this package.
+The schema snapshot bundles 147 `$defs` across 10 shared Python schema files (`schemas.json`, `persistent_agents.json`, `resource_consents.json`, `persistent_content.json`, `agent_credentials.json`, `provider_connections.json`, `task_center.json`, `sealed_agent_keys.json`, `local_report_import.json`, `batch_activation.json`), without definition-name collisions. `build.mjs` also merges five `$defs` (`PrivateRegistryHead`, `PrivateRegistryTransition`, `PrivateArchiveBoundary`, `PrivateResourceVersion`, `PrivateResourceTime`) from `services/common/folioview_shared/encrypted/private_resources.json` at build time, while `private-recovery.schema.json` backs `dist/private-recovery.mjs`. Money/date/URL/private-content semantic checks accompany AJV structure checks. No real account data or private key fixture is stored in this package.
 
 Report Markdown keeps its original entity-decoding, HTML refusal and safe-HTTPS
 destination checks. Its internal URL collector uses indexed delimiter positions
@@ -97,9 +95,13 @@ Owner-approved 90-day credential leases are documented in the
 [credential lifecycle contract](../../services/common/folioview_shared/encrypted/docs/agent-credentials.md). The profile is additive; consumers must
 implement atomic replacement and current-generation fences before enabling it.
 
-Additive four-provider contracts export `providerSlotId`, dual-envelope `HKDF-SHA256 + AES-256-GCM`
-key helpers (`sealTokenAgentKeys`/`unsealTokenAgentKeys`, `sealServerAgentKeys`/`unsealServerAgentKeys`),
+`Registry.load(bundles, now, transferProof?)` also accepts an optional `transferProof` (`{ start, signedTransition }`) backed by `PrivateRegistryHead` and `PrivateRegistryTransition` validators for transferred vault histories.
+
+Additive four-provider contracts export `PROVIDERS`, `EXECUTION_ROUTES`, `providerSlotId`, dual-envelope `HKDF-SHA256 + AES-256-GCM`
+key helpers (`sealTokenAgentKeys`/`unsealTokenAgentKeys`/`validateTokenSealedAgentKeys`, `sealServerAgentKeys`/`unsealServerAgentKeys`/`validateServerSealedAgentKeys`),
 and the Owner-encrypted `chatgpt` local report import helpers (`sealLocalReportImport`,
-`verifyLocalReportImportCarrier`, `openLocalReportImport`), plus schema validators for
+`verifyLocalReportImportCarrier`, `inspectLocalReportImportCarrier`, `openLocalReportImport`, `localImportResultId`, `validateLocalReportImportContext`), covered by `tests/four-provider-orchestration.test.mjs`, plus schema validators for
 `CenterAssignmentTarget`, `CenterAssignment`, `CenterIntentTarget`, `CenterRunBinding`, and
 `CenterAgentOrchestrationControl`.
+
+Batch task activation and executor readiness contracts (`src/batch-activation.mjs`, `tests/batch-activation.test.mjs`) export `TASK_CENTER_BATCH_ACTIVATION_PROFILE` (`folioview.task-center-batch-activation.v1`), `PERSISTENT_ACTIVATION_CONTEXT_BATCH_PROFILE` (`folioview.persistent-activation-context-batch.v1`), `EXECUTOR_READINESS_PROFILE` (`folioview.executor-readiness.v1`, `READINESS_AUTHORITY = "owner_checklist_ack"`, `MAX_BATCH_ACTIVATION_BYTES = 1572864`), runtime helpers (`validateActivationContextBatchRequest`, `validateActivationContextBatchResponse`, `validateBatchActivationRequest`, `validateBatchActivationResponse`, `validateExecutorReadinessAckRequest`, `validateExecutorReadinessAck`, `validateExecutorReadinessState`, `evaluateExecutorReadinessAck`), and standalone validators for `ActivationContextBatchRequest`, `ActivationContextBatchItem`, `ActivationContextBatchResponse`, `BatchProviderActivationEntry`, `TaskCenterBatchActivationRequest`, `TaskCenterBatchActivationResponse`, `ExecutorReadinessAckRequest`, `ExecutorReadinessAck`, `ExecutorReadinessEntry`, and `ExecutorReadinessState`.

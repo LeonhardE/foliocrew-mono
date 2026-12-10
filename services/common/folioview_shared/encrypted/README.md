@@ -74,19 +74,25 @@ untyped object. The existing frozen inputs are not rewritten to hide changes.
 
 ## APIs and trust boundaries
 
-| Module                          | Responsibility                                                                                                                                              |
-| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `schema`                        | Detached validation of closed wire DTOs; schemas alone do not authenticate data.                                                                            |
-| `authority`                     | Root-signed key directory/checkpoint chain, role/partition/local key epochs, limited device grants, agent Begin intents and fixed control intents.          |
-| `envelope`                      | Current-write signatures, trusted owner/object/task/run/recipient bindings, delivery/business revisions, stable operation identities and original receipts. |
-| `manifests`                     | Immutable Run/manifest/Begin binding, ordered component pages and separately selected retained author proofs.                                               |
-| `crypto`                        | Mature JOSE operations for public verification and trusted client encryption/decryption. No bespoke KDF, key wrap or AEAD implementation.                   |
-| `reference_history`             | Lossless, bounded internal storage references for repeated complete registry certificates; decoded bundles remain untrusted.                                |
-| `reference_history_v2`          | Explicit opt-in storage-v2, transport-v1 and local history snapshots; existing storage-v1 and wire budgets remain unchanged.                                |
-| `private`                       | Trusted decrypting endpoint's typed payload and exact private/public identity checks. Not a Markdown renderer.                                              |
-| `sealed_agent_keys`             | Dual-envelope `HKDF-SHA256 + AES-256-GCM` slot key sealing (`token-sealed-agent-keys.v1` and `server-sealed-agent-keys.v1`).                                |
-| `local_report_import`           | Owner-encrypted `chatgpt` / `manual_local_import` report import contract (`folioview.local-report-import.v1`).                                              |
-| `jsonutil`, `budgets`, `errors` | Bounded strict JSON, JCS, base64url, whole-message limits and fixed diagnostics.                                                                            |
+| Module                                       | Responsibility                                                                                                                                                                             |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `schema`                                     | Detached validation of closed wire DTOs; schemas alone do not authenticate data.                                                                                                           |
+| `authority`                                  | Root-signed key directory/checkpoint chain, role/partition/local key epochs, limited device grants, agent Begin intents and fixed control intents.                                         |
+| `envelope`                                   | Current-write signatures, trusted owner/object/task/run/recipient bindings, delivery/business revisions, stable operation identities and original receipts.                                |
+| `manifests`                                  | Immutable Run/manifest/Begin binding, ordered component pages and separately selected retained author proofs.                                                                              |
+| `crypto`                                     | Mature JOSE operations for public verification and trusted client encryption/decryption. No bespoke KDF, key wrap or AEAD implementation.                                                  |
+| `reference_history`                          | Lossless, bounded internal storage references for repeated complete registry certificates; decoded bundles remain untrusted.                                                               |
+| `reference_history_v2`                       | Explicit opt-in storage-v2, transport-v1 and local history snapshots; existing storage-v1 and wire budgets remain unchanged.                                                               |
+| `private`                                    | Trusted decrypting endpoint's typed payload and exact private/public identity checks. Not a Markdown renderer.                                                                             |
+| `markdown_links`                             | Bounded linear Markdown URL collector preserving original inline, reference and autolink captures without rewriting or sanitizing.                                                         |
+| `sealed_agent_keys`                          | Dual-envelope `HKDF-SHA256 + AES-256-GCM` slot key sealing (`token-sealed-agent-keys.v1` and `server-sealed-agent-keys.v1`).                                                               |
+| `local_report_import`                        | Owner-encrypted `chatgpt` / `manual_local_import` report import contract (`folioview.local-report-import.v1`).                                                                             |
+| `batch_activation`                           | Batch activation contexts, multi-executor task activation (`task-center-batch-activation.v1`), and `owner_checklist_ack` executor readiness.                                               |
+| `private_resources`                          | Signed `private-authority-read.v1`, `report-source-authorization.v1`, and `owner-recovery-evidence.v1` envelopes (`private_resources.json`).                                               |
+| `legacy_archive`                             | Stateless Passkey archive (`folioview.passkey-vault.v1`) and legacy vault lifecycle (`folioview.vault-lifecycle.v1`) command verification.                                                 |
+| `key_renewal`                                | Root-approved Owner key renewal and Passkey archive rewrapping (`folioview.vault-key-renewal.v1`).                                                                                         |
+| Domain schema modules                        | Closed schemas and validators for `persistent_agents`, `resource_consents`, `persistent_content`, `agent_credentials`, `provider_connections`, `task_center`, and `private_display_names`. |
+| `jsonutil`, `budgets`, `constants`, `errors` | Bounded strict JSON, JCS, base64url, whole-message limits, byte constants and fixed diagnostics.                                                                                           |
 
 The owner root key must be pinned through an independently trusted enrollment
 path. `verify_registry` takes that key and the prior verified checkpoint. It
@@ -265,8 +271,10 @@ It does not replace independently frozen JavaScript or native client parsers.
 
 Private functions accepting a private JWK are local trusted-client primitives.
 Do not expose a generic sign/decrypt HTTP endpoint or agent tool. This foundation
-does not implement a key archive, trusted helper delivery, persistent Muse keys,
-browser unlock/recovery UX, unattended execution or production OAuth/Firebase.
+does not implement a key-archive storage service (while `legacy_archive` and `key_renewal`
+provide stateless cryptographic verification for Passkey archives, lifecycle commands, and
+key renewals), trusted helper delivery, persistent Muse keys, browser unlock/recovery UX,
+unattended execution or production OAuth/Firebase.
 
 ## Replay, revisions and byte limits
 
@@ -299,6 +307,7 @@ concurrency control.
 | Complete signed carrier                                                |                     524,288 |
 | Complete HTTP write body                                               |                     589,824 |
 | Immutable manifest / complete read response                            |         262,144 / 1,048,576 |
+| Batch task activation body (`MAX_BATCH_ACTIVATION_BYTES`)              |                   1,572,864 |
 | Stored document, application JSON **and** actual SDK Document protobuf |                786,432 each |
 
 At most 8 recipients, 10 resources per grant/Run, 20 JSON container levels and
@@ -349,3 +358,9 @@ consumer, native dispatch, migration or deletion on import.
 The [Owner-only display-name profile](docs/persistent-content.md#owner-only-display-names)
 adds small independently versioned encrypted source aliases. It does not modify
 financial resources, Agent inputs, grants or Root history, and enables no consumer.
+
+Additional contract sections in [persistent-content.md](docs/persistent-content.md) cover
+[four-provider orchestration, execution routes and local report import](docs/persistent-content.md#four-provider-orchestration-execution-routes-and-local-report-import)
+and [versioned holdings facts](docs/persistent-content.md#versioned-holdings-facts), alongside
+`batch_activation.py` (`folioview.task-center-batch-activation.v1`,
+`folioview.persistent-activation-context-batch.v1`, `folioview.executor-readiness.v1`).
