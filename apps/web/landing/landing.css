@@ -187,32 +187,41 @@ button {
   gap: 10px;
 }
 
+.language-picker {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
 .language-picker select {
+  appearance: none;
+  -webkit-appearance: none;
   height: 32px;
-  padding: 0 10px;
+  padding: 0 32px 0 12px;
   border-radius: 7px;
   border: 1px solid var(--border);
   background: var(--surface);
   font-size: 13px;
   color: var(--ink-secondary);
+  cursor: pointer;
 }
 
-.header-cta {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 32px;
-  padding: 0 13px;
-  border-radius: 7px;
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
-  font-size: 13px;
-  font-weight: 600;
-  white-space: nowrap;
+.language-picker select:hover {
+  border-color: var(--border-strong);
+  color: var(--ink);
 }
 
-.header-cta:hover {
-  border-color: var(--ink);
+.language-picker::after {
+  content: "";
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid var(--ink-secondary);
+  border-bottom: 1.5px solid var(--ink-secondary);
+  transform: translateY(-65%) rotate(45deg);
+  pointer-events: none;
 }
 
 /* Split Hero + Interactive Showcase */
@@ -948,10 +957,6 @@ h3 {
     display: none;
   }
 
-  .header-cta {
-    display: none;
-  }
-
   .hero {
     padding: 20px 0 28px;
   }
@@ -1020,8 +1025,7 @@ h3 {
   .privacy-card,
   .report-card,
   .btn-primary,
-  .btn-secondary,
-  .header-cta {
+  .btn-secondary {
     border-color: ButtonText;
   }
 }

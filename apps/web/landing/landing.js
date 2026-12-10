@@ -11,7 +11,6 @@
       navAgents: "Agents",
       navPrivacy: "Privacy",
       languageLabel: "Language",
-      openWorkspace: "Open workspace",
       heroKicker: "Bring your own AI agents",
       heroTitle: "Your own AI agents, one private workspace.",
       heroLead:
@@ -102,7 +101,6 @@
       navAgents: "支持接入",
       navPrivacy: "隐私",
       languageLabel: "语言",
-      openWorkspace: "进入工作台",
       heroKicker: "用你自己的 AI 账号",
       heroTitle: "接上你自己的 AI，一个工作台搞定。",
       heroLead:
@@ -184,7 +182,6 @@
       navAgents: "支援接入",
       navPrivacy: "隱私設計",
       languageLabel: "語言",
-      openWorkspace: "開啟工作區",
       heroKicker: "使用你自己的 AI 帳號",
       heroTitle: "接上你自己的 AI，一個工作區搞定。",
       heroLead:
