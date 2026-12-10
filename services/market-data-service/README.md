@@ -1,4 +1,22 @@
-# Market snapshots and chart quotes
+# Market Data service
+
+Market serves cached public US/CA market data, stock charts, metrics, instrument search, and closed valuation inputs through `yfinance` without private portfolio storage. See [.env.example](.env.example) and the root [local development guide](../../README.md#local-development).
+
+## HTTP surface
+
+| Method / path                                                                                                                         | Role                                                                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `GET /health`                                                                                                                         | Independent health check (`{ "status": "ok", "service": "market", "data_source": ... }`)        |
+| `GET /api/stocks`                                                                                                                     | Market overview (`?cached=true` returns cached snapshot or `204` without upstream work)         |
+| `GET /api/stocks/search?q=...`                                                                                                        | Instrument search with structured access diagnostics                                            |
+| `GET /api/stocks/{symbol}/candles?range=1d\|1w\|1m\|3m\|1y&cached=...`                                                                | Chart candles and daily `quote` summary                                                         |
+| `GET /api/stocks/{symbol}/metrics`                                                                                                    | Stock fundamentals and valuation metrics via persistent worker                                  |
+| `POST /api/stocks/refresh`                                                                                                            | Firebase-authenticated manual overview or candle refresh                                        |
+| `POST /api/valuation/fx`, `POST /api/valuation/quotes`, `POST /api/valuation/quotes/manual`, `POST /api/valuation/instruments/search` | Closed public valuation & holdings-entry routes ([Valuation producer guide](docs/valuation.md)) |
+
+Process startup runs non-fatal warmup hooks (`run_startup_warmup`) for the Firestore cache, Firebase public JWKS keys, persistent metrics worker (`MARKET_METRICS_WORKER_WARMUP=1` locally), and persistent quote worker (`MARKET_QUOTE_WORKER_WARMUP=1` locally).
+
+## Market snapshots and chart quotes
 
 The public Market API serves cached Yahoo data through yfinance. A chart's bars
 and its displayed daily quote have separate identities:

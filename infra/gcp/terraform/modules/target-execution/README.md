@@ -2,7 +2,7 @@
 
 Administrative bootstrap module for one service, independently deployed worker, or client. It creates execution infrastructure only: a private state bucket, separate keyless plan/apply identities, narrow state/artifact grants, and two Cloud Build triggers. Application resources and their permissions belong in the selected target's separate infrastructure PR.
 
-The bootstrap instantiates this module only for an explicitly enabled non-`repo` registry entry. Adding a disabled target to the registry creates no cloud resources. Existing `repo` execution resources retain their original addresses and identifiers.
+The bootstrap instantiates this module for enabled non-`repo` registry entries and for explicitly staged disabled entries (`portfolio` when `portfolio_provisioning_stage != "none"` and `agent-hub` when `agent_hub_provisioning_stage != "none"`, with `plan_trigger_disabled = true`). Only unstaged disabled registry entries create no cloud resources. Existing `repo` execution resources retain their original addresses and identifiers.
 
 ## Isolation
 

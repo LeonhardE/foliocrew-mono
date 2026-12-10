@@ -2,7 +2,7 @@
 
 This root adopts only the explicitly selected existing `config-api` and its keyless runtime
 identity. Other services retain their independent roots and execution identities. The independent
-service UID, public invocation mode and service-wide maximum of one are checked at plan time,
+service UID, public invocation mode, and service-wide instance cap (`1` during transition, `2` under upgraded capacity) are checked at plan time,
 before any controller action. No service or runtime account is created or renamed.
 
 ## Private instance configuration
@@ -50,11 +50,12 @@ unconfigured origin. Keep both admissions available while users rely on them.
 ## Preserved service and ownership boundaries
 
 Preserve ingress `INGRESS_TRAFFIC_ALL`, public Cloud Run invocation using
-`invokerIamDisabled=true`, and the service-wide maximum of one instance. Private Config routes
+`invokerIamDisabled=true`, and the service-wide maximum (`service_max_instances = 2`, boundary accepts `[1, 2]`). Private Config routes
 continue requiring verified Firebase Google identity, including revoked/disabled-user checks,
-owner isolation and private/no-store failures. Keep one request-billed vCPU, `256Mi`, port `8080`,
-timeout `60s`, concurrency `8`, revision scaling `0..12`, startup CPU boost and the same four
-runtime environment values. No delegation caller or Hub trust setting is introduced.
+owner isolation and private/no-store failures. Keep one request-billed vCPU, `512Mi`, port `8080`,
+timeout `60s`, concurrency `20`, revision scaling `0..12`, startup CPU boost, and the base four
+runtime environment values (plus conditional `FOLIOCREW_REQUIRE_ADMISSION_CLAIM = "1"` when
+`require_workspace_admission = true` via `workspace-admission.consumer.json`). No delegation caller or Hub trust setting is introduced.
 
 Native deletion protection and `prevent_destroy` remain enabled. The native service ignores
 updates; `module.config.terraform_data.configuration` owns runtime configuration through the
@@ -65,7 +66,7 @@ CPU normalization during first adoption is not a reason to force another control
 
 Administrator `bootstrap/config.tf` keeps ownership of the existing `build-config-api` trigger,
 image deployment/runtime attachment grants, scoped Datastore User membership and Firebase Auth
-Viewer. It preserves push filters and the existing deployment switch. The database condition
+Viewer. In addition, `bootstrap/config-keepwarm.tf` provides an opt-in 8-minute Cloud Scheduler `GET /health` job (`fa-config-keepwarm`, controlled by `config_keepwarm_enabled`, default `false`, and optional `config_service_uri`). It preserves push filters and the existing deployment switch. The database condition
 continues restricting `google_project_iam_member.config_store` to this selected project's exact
 `(default)` database, with no second owner or database import. The
 [database IAM migration runbook](database-iam-migration.md) is a separate historical migration and

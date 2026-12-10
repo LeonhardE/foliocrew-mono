@@ -23,21 +23,14 @@ files to this directory. Commit history and changelog retain delivery history.
 
 ## Current implementation and activation
 
-The current route uses personal Agent-owned credentials with a 90-day maximum,
-seven-day notice and explicit reauthorization after loss/expiry. Muse and ChatGPT
-have separate logical connections. Owner approval uses the existing login and Passkey;
-private Agent keys stay on the host. Hub stores public authority and ciphertext only.
+The current workspace supports **four providers** (`muse`, `chatgpt`, `claude`, and `gemini`) with canonical per-provider connection slots and unified v2 summary (`GET /api/v3/provider-connections/{vault}/summary?version=2`), exposing `mcp`, `apiKey`, and `platformTrial` tracks alongside `preferredRoute` and `dispatchMode`:
 
-The additive [task assignment API](docs/persistent-api.md#task-assignments-and-task-history-additive-default-off)
-adds zero/multiple executors and task history behind a default-off gate. The
-[private client](docs/agent-client.md#opt-in-task-center-client-110) retains prior
-pinned releases and uses explicit opt-in methods; it installs no native plans.
+- **Personal Agent OAuth & MCP**: Both bootstrap `/mcp/v3` (distributing pinned `agent-client` `1.3.4`, while preserving `1.0.0`–`1.3.3` checksummed releases) and **MCP v4** (`/mcp/v4`, `/oauth/v4`, optional branded edge origin `https://mcp.foliocrew.app`, allowlisted DCR, single-hop OAuth, 8-tool Streamable HTTP orchestration server: `list_due_runs`, `begin_task_run`, `read_task_inputs`, `submit_task_report`, `get_workspace_context`, `list_tasks`, `save_task`, `trigger_task_run`, plus Owner-encrypted `chatgpt` `manual_local_import`).
+- **Four-provider BYOK & unified dispatch**: Server-side Cloud KMS envelope encryption for personal provider API keys (`HUB_BYOK_DISPATCH_ENABLED=1`, `HUB_BYOK_KMS_KEY_NAME`), model discovery/default model selection, scheduled & manual BYOK execution, ChatGPT Work `foliocrew.task_due` background callbacks (`HUB_CHATGPT_WORK_EVENTS_ENABLED=1`), and Claude Routine `/fire` auto-wake triggers (`HUB_CLAUDE_ROUTINE_ENABLED`).
+- **Gemini platform free trial (Vertex AI)**: Managed Vertex AI executor (`HUB_GEMINI_TRIAL_ENABLED=1`, `HUB_VERTEX_AI_PROJECT`, `HUB_VERTEX_AI_LOCATION` accepting `"global"` or regional locations, default model `gemini-4-hydrogen`, default `5` runs/month per user and `60`/month global pool, capped thinking level for Gemini 3/4, timeout fallback, and quota refund on failed reservations). Even when a user has bound a personal Gemini API key, available monthly free trial quota is preferred first and automatically falls back to `api_key` (including scheduled runs) once exhausted, while honoring explicit `api_key` overrides.
+- **Task Center & performance**: Batch task activation (`activate-batch`), batched activation-context queries, checklist executor readiness acknowledgements (`readiness`), and bounded non-fatal startup warmup (Firebase, Firestore store, KMS signer) with pooled internal HTTP clients.
 
-New capability flags default off. The default path has no browser Agent runtime,
-Policy service, dedicated executor, VM, TCP proxy or new project. The service's actual
-MCP surface is bootstrap-only `/mcp/v3`; financial requests require a current Agent
-proof and managed lease. Legacy financial OAuth/MCP and helper/runtime entry points
-are not mounted. Historical Owner Inbox, immutable receipts and narrowing controls remain.
+The standalone Policy service, Confidential VM executor, browser Agent runtime, TCP proxy, and legacy financial OAuth/MCP routes are retired and remain absent. Historical Owner Inbox, immutable receipts, and narrowing controls remain supported. Feature flags default off in source and activate only via reviewed deployment settings and Owner approval.
 
 Real host retention, native plans, Owner-offline execution and cross-day encrypted
 results require the separate live acceptance stage. Native plan statements and actual

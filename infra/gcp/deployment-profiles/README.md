@@ -7,7 +7,7 @@ an ambient gcloud project, the working directory, or a production default.
 The existing repo, Market, User, Config, Web and Portfolio consumers now use the explicit
 `trigger-v1` contract below. Their production catalog contains static registration only; an
 operator's selected instance reaches remote execution through the existing managed triggers.
-Portfolio remains disabled for normal execution and build-only for image publication. Hub
+Portfolio remains disabled for normal execution and defaults to build-only for image publication unless administrator-only `portfolio_image_deployment_enabled = true` is explicitly set at the `service` stage. Hub
 retains the disabled `inactive-v1` normal-pipeline marker; actual provisioning status does not
 authorize a normal plan/apply. The producer
 itself does not update triggers, activate targets, remove adoption guards or install cloud resources.
@@ -194,11 +194,9 @@ depending on YAML substitutions to fail when a value is absent.
 
 ## Separate Web owner configuration (profile v2)
 
-The owner-entry foundation is an additional offline contract. Existing profile v1, target-instance
-v1, `compile`, `render`, the six-field Web Terraform input and the nine public build substitutions
-retain their existing behavior. No current Terraform, Cloud Build, application or runtime consumer
-reads the new files. Enabling an offline flag does not enable a deployment or change the existing
-Web container's empty environment. The target compiler never silently places owner settings into
+The owner-entry foundation extends the base offline contract. Existing profile v1, target-instance
+v1, `compile`, `render`, the base Web Terraform input and the nine public build substitutions
+retain their existing behavior. Managed Web consumer files (`envs/prod/web/web-owner.consumer.json`, `owner-environment.tf`, `workspace-edge.tf`, `workspace-invitations.tf`) read the opted-in configuration projections; enabling an offline flag alone still grants no deployment approval or activation. The target compiler never silently places owner settings into
 `deployment`, `_DEPLOYMENT_CONFIG`, public build fields or bootstrap inputs.
 
 Use [profile-v2.schema.json](profile-v2.schema.json) instead of
@@ -243,13 +241,13 @@ python3 infra/gcp/deployment_profile.py compile-web-owner \
 There is no `--target` argument for this Web-only action. It produces exactly three private files
 with the existing `0700` directory, `0600` files and no-overwrite rules:
 
-| File                              | Closed contents and future use                                                                                                                                                                   |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `web-owner-server.candidate.json` | Version 1, selected instance, `target=web`, the existing canonical Web target projection's SHA-256 and six fixed server environment values. This is not a Terraform variable file.               |
-| `web-owner-public.candidate.json` | Version 1, selected instance, `target=web`, server configuration SHA-256 and only the two boolean public flags. No upstream, audience, Firebase server setting, token or environment dictionary. |
-| `manifest.json`                   | Input/Web/server/file-byte hashes, `approval=not_requested` and `productionActivation=false`. Stdout prints only this manifest.                                                                  |
+| File                              | Closed contents and future use                                                                                                                                                                                                                    |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `web-owner-server.candidate.json` | Version 1, selected instance, `target=web`, the existing canonical Web target projection's SHA-256 and fixed server environment values (six base keys, plus optional User recovery / scoped owner fields). This is not a Terraform variable file. |
+| `web-owner-public.candidate.json` | Version 1, selected instance, `target=web`, server configuration SHA-256 and only the two boolean public flags. No upstream, audience, Firebase server setting, token or environment dictionary.                                                  |
+| `manifest.json`                   | Input/Web/server/file-byte hashes, `approval=not_requested` and `productionActivation=false`. Stdout prints only this manifest.                                                                                                                   |
 
-The server file's `environment` always contains six string-valued names:
+The server file's `environment` contains six base string-valued names (expanding to 8 when `userRecovery` is opted in via v6, or up to 10 with optional scoped `userHandoverOwner` / `userCurrentOwner` fields):
 
 - `FOLIOVIEW_OWNER_FIREBASE_PROJECT_ID`: the selected project when at least one route is enabled,
   otherwise empty. It is derived rather than an independently editable Firebase project.
@@ -301,12 +299,7 @@ copies of those values. The public flags must match that pinned server configura
 bundle from another instance or a modified UID/source fails rather than falling back. These
 digests bind selected inputs; they do not attest live ownership or authorize cloud changes.
 
-WEB-002 separately implements fixed owner routes and tests, first Portfolio and then Hub in its own
-Web PR. INF-008 separately grants only the approved Portfolio invoker. INF-009 later reviews and
-consumes this contract, configures server/public settings, and enables each path only after actual
-authorization and transport acceptance. Hub Muse OAuth/REST/discovery/JWKS do not pass through
-this owner proxy. No all-protocol gateway, service credentials, account keys, decryptor, new
-service, cloud plan/apply or production enablement is introduced by this foundation.
+Web implements the fixed owner routes (`apps/web/app/api/private`), Portfolio grants only the approved invoker (`bootstrap/portfolio.tf`), and the Web Terraform root (`envs/prod/web/web-owner.consumer.json`, `owner-environment.tf`) consumes this contract, enabling each path only after actual authorization and transport acceptance. Hub Muse/ChatGPT OAuth/REST/discovery/JWKS do not pass through this owner proxy. No all-protocol gateway, service credentials, account keys, decryptor, new service, or unreviewed apply is introduced by this offline foundation.
 
 ## Verification
 
@@ -345,8 +338,7 @@ This writes the trust document plus a self-contained `deployment-config.candidat
 `terraform-inputs.candidate.json`, `trigger-substitutions.candidate.json` and `manifest.json`,
 using the same private output permissions and no-overwrite behavior as other candidates. Stdout
 contains the redacted manifest; `approval=not_requested` and `productionActivation=false` are
-invariant. None of these candidates is installed into a trigger or automatically loaded by
-Terraform. A subsequent **User-only** PR must explicitly adopt the consumption contract.
+invariant. Files are not automatically loaded without consumer opt-in (`envs/prod/user/user-hub-trust.consumer.json` + `hub-trust.tf`).
 
 ### Identity and origin binding
 
@@ -373,7 +365,7 @@ key, service-account key, owner identifier, database/KMS grant or IAM policy is 
 
 ### Future consumer contract
 
-[user-hub-trust.schema.json](user-hub-trust.schema.json) defines the closed seven-field envelope.
+[user-hub-trust.schema.json](user-hub-trust.schema.json) defines the closed seven-field base envelope (expanding to nine fields and six environment keys when the optional paired `ownerRecoveryWebSubject` and `webDeploymentSha256` Web recovery binding adds `USER_PRIVATE_OWNER_AUDIENCE` and `USER_PRIVATE_OWNER_WEB_CALLER`).
 `userDeploymentSha256` binds the unchanged selected User deployment; `hubDeploymentSha256` binds
 the selected Hub deployment when enabled. The future parser requires both selected target
 projections for enabled trust, matching instance/project/region/source/repository, distinct
@@ -409,8 +401,7 @@ selected User source has a bounded, closed `user-hub-trust.consumer.json` opt-in
 }
 ```
 
-The later User-only PR must add this marker, declare the typed `hub_trust` variable and consume
-its four settings. This foundation does not add the marker to User or alter its Terraform root.
+The User Terraform root (`envs/prod/user/user-hub-trust.consumer.json`, `hub-trust.tf`) opts in to declare `hub_trust` and consume these settings.
 The guard prevents a plan from appearing successful merely because Terraform ignored an
 undeclared trust variable. The marker is included in the existing configuration source hash;
 managed trigger metadata, derived variable bytes and saved-plan provenance still bind the full
@@ -446,17 +437,10 @@ syntax validation is not cloud identity proof or apply approval.
 The managed runner requires the Portfolio source's exact, bounded, nonsymlink
 `portfolio-hub-trust.consumer.json` marker with `schemaVersion: 1`,
 `target: "portfolio"`, `trustContract: "portfolio-hub-trust.v1"` and
-`terraformVariable: "hub_trust"`. An unmigrated consumer cannot silently ignore the
-new variable. Runtime consumption and service IAM belong to a subsequent
-Portfolio-only PR.
+`terraformVariable: "hub_trust"`. Both `envs/prod/portfolio` (`portfolio-hub-trust.consumer.json`, `hub-trust.tf`) and `bootstrap/portfolio.tf` now consume these settings. An unmigrated consumer cannot silently ignore the new variable.
 
 Portfolio's already-created service is admitted to the existing-service release
-helper in the repository catalog. This only removes the first-provision-only
-restriction: the retained image trigger still has `_DEPLOY_SERVICE=false`, the
-normal Terraform pipeline stays disabled, and this foundation changes no cloud
-resources. A later Portfolio PR must configure the exact image deployer/runtime
-permissions and reviewed trigger switch before releasing a provenance-checked
-image. Preserve its existing service UID, private IAM and named database; never
+helper in the repository catalog. The retained image trigger defaults to `_DEPLOY_SERVICE=false`, and the normal Terraform pipeline stays disabled unless explicitly opted in; setting `portfolio_image_deployment_enabled = true` at the `service` stage configures the reviewed image deployer permissions and release switch. Preserve its existing service UID, private IAM and named database; never
 reuse the first-provision path to update an existing service.
 
 ### Optional Web identity for User recovery
@@ -472,8 +456,8 @@ This configures expected identity only. Recovery activation is a separate User d
 `compile-web-owner-deployment` explicitly extends the selected Web target with a
 closed `webOwner` object containing the existing server and public sidecars. It
 validates their base deployment hash, matching public/server hash and independent
-boolean flags, then emits one complete managed deployment projection, six-field
-`owner_environment` input, trigger substitutions and file/hash manifest. Candidate
+boolean flags, then emits one complete managed deployment projection,
+`owner_environment` input (6 base keys, plus optional v6 User recovery / scoped User owner fields), trigger substitutions and file/hash manifest. Candidate
 files remain private and grant no approval. The complete target stays within the
 4,000-byte transport limit. This managed contract supports numbered Portfolio and
 Hub Run origins in the selected project/region; the old sidecar command retains
@@ -490,15 +474,14 @@ Managed consumption requires Web source to opt in through the exact bounded,
 nonsymlink `web-owner.consumer.json`: `schemaVersion: 1`, `target: "web"`,
 `configurationContract: "web-owner.v1"`, `terraformVariable: "owner_environment"`.
 An unmigrated source is rejected before Terraform can ignore the new variable.
-This foundation adds no target marker, runtime settings, IAM, build substitutions
-or cloud activation. Web consumption follows in its own target-only PR. Portfolio
+`envs/prod/web` consumes `web-owner.consumer.json` alongside optional `workspaceEdge` and `webInvitations` extensions; Portfolio
 private invocation and Hub owner/JWKS availability remain producer prerequisites;
 Muse OAuth/adapter registration and activation stay independently gated.
 
 ## Independent Web public selection (profile v5)
 
-This preparation-only projection is retired. The compiler accepts v1–v4 and emits
-only the existing six-field Web Owner environment. It refuses profile v5 and the
+This preparation-only projection is retired. The compiler accepts `v1–v4` and `v6` and emits
+the Web Owner environment (`6` base keys plus optional v6 User recovery and scoped User owner fields). It refuses profile v5 and the
 old independent Agent environment pair before artifact generation, credentials or
 cloud access. Default v1–v4 output bytes and target bindings remain unchanged.
 
@@ -506,8 +489,8 @@ The [old public schema](profile-v5.schema.json), [example](example-v5.profile.js
 and [selection schema](web-independent-agent.schema.json) remain frozen historical
 specifications. They do not select an active consumer or authorize apply. Current
 personal Agent credentials need no Policy origin, executor endpoint, policy JWK
-or Agent-specific secret in deployment configuration. Web consumes only existing
-Firebase/Portfolio/Hub settings; its consumer restriction is delivered separately.
+or Agent-specific secret in deployment configuration. Web consumes only reviewed
+owner, workspace-edge, and workspace-invitation settings; private recovery remains separately gated.
 
 ## Browser origin candidates (profile v6)
 
@@ -563,6 +546,13 @@ following four fields, using its own target value:
 The runner checks this file before passing the variable to Terraform. Agent Hub
 reviews the same sidecar with its separate operator input workflow and chooses its
 owner default independently.
+
+Additional managed projection extensions supported by `deployment_profile.py` and `terraform_pipeline.py`:
+
+- `add_user_private_rollout`: attaches closed `userPrivateRollout` to the managed `user` projection and forwards `private_rollout` to Terraform.
+- `add_user_invitations`: attaches `userInvitations` to the managed `user` projection (guarded by `user-invitation.consumer.json`) and forwards `workspace_invitation`.
+- `add_web_invitations`: attaches `webInvitations` to the managed `web` projection (guarded by `web-invitations.consumer.json`) and forwards `workspace_invitation_mode`.
+- `require_workspace_admission`: attaches `requireWorkspaceAdmission: true` to `config`, `portfolio`, or `agent-hub` projections (guarded by `workspace-admission.consumer.json`) and forwards `require_workspace_admission = true`.
 
 Regular compilation, trust inputs and generated build substitutions keep their
 existing bytes. The manifest's profile fingerprint reflects the additional

@@ -1,8 +1,8 @@
 # Cloud Run service module
 
 One HTTP container with an explicit keyless runtime identity, environment/Secret Manager references,
-resource limits, network ingress and additive service-level invoker IAM. This is an unused shared
-module, not a production root or an import of any existing service.
+resource limits, network ingress and additive service-level invoker IAM. This is a reusable shared
+module (consumed by the six Cloud Run production roots `market`, `user`, `config`, `web`, `portfolio`, and `agent-hub`), not itself a standalone production root or an import of an existing service.
 
 Configuration uses the [guarded ownership protocol](../../compatibility/README.md). The native
 resource creates/imports the service with deletion protection and ignores all later updates; an
@@ -17,31 +17,33 @@ registered. Target activation and service-scoped IAM still belong to each consum
 repo target has no controller exception.
 
 The [native-provider historical regressions](../../compatibility/native-ownership-findings.md)
-remain separate from the current integration/live protocol checks. Production adoption is a later,
-single-target PR, with its own no-resource-change import plan and deployment verification.
+remain separate from the current integration/live protocol checks. Target adoption belongs in each
+service's own single-target PR with its own no-resource-change import plan and deployment verification.
 
 ## Inputs and defaults
 
-| Input                                    | Contract                                                                                              |
-| ---------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `project_id`, `name`                     | Required project ID and one service name                                                              |
-| `image`                                  | Creation-only bootstrap image with immutable `@sha256:` digest; later releases use the image pipeline |
-| `runtime_service_account`                | Required custom same-project service account email                                                    |
-| `region`                                 | Toronto, `northamerica-northeast2`                                                                    |
-| `memory`                                 | `512Mi`; initially one vCPU, supporting `256Mi` through `4Gi`                                         |
-| `min_instances`, `max_instances`         | `0`, `1`; integer revision-level limits, maximum at least minimum                                     |
-| `concurrency`, `timeout_seconds`, `port` | `40`, `60`, `8080`                                                                                    |
-| `startup_cpu_boost`                      | `false`; explicit opt-in for additional startup CPU                                                   |
-| `environment`                            | Empty non-secret map; excludes Cloud Run reserved names                                               |
-| `secret_environment`                     | Empty map of env name → `{ secret = full same-project ID, version = numeric version }`                |
-| `ingress`                                | `INGRESS_TRAFFIC_INTERNAL_ONLY`                                                                       |
-| `allow_unauthenticated`                  | `false`; requires explicit `INGRESS_TRAFFIC_ALL` for public browser access                            |
-| `invoker_service_accounts`               | Empty map; stable caller keys → unique same-project service account emails                            |
+| Input                                    | Contract                                                                                                                 |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `project_id`, `name`                     | Required project ID and one service name                                                                                 |
+| `image`                                  | Creation-only bootstrap image with immutable `@sha256:` digest; later releases use the image pipeline                    |
+| `runtime_service_account`                | Required custom same-project service account email                                                                       |
+| `region`                                 | Toronto, `northamerica-northeast2`                                                                                       |
+| `memory`                                 | `512Mi`; initially one vCPU, supporting `256Mi` through `4Gi`                                                            |
+| `min_instances`, `max_instances`         | `0`, `1`; integer revision-level limits, maximum at least minimum                                                        |
+| `service_max_instances`                  | `null`; optional integer service-wide scaling cap in `[max(1, min_instances), 100]` (`null` preserves existing setting)  |
+| `concurrency`, `timeout_seconds`, `port` | `40`, `60`, `8080`                                                                                                       |
+| `startup_cpu_boost`                      | `false`; explicit opt-in for additional startup CPU                                                                      |
+| `startup_probe_path`                     | `null`; optional HTTP GET startup probe path (`^/[A-Za-z0-9/_-]{1,127}$` on `var.port`; `null` preserves existing probe) |
+| `environment`                            | Empty non-secret map; excludes Cloud Run reserved names                                                                  |
+| `secret_environment`                     | Empty map of env name → `{ secret = full same-project ID, version = numeric version }`                                   |
+| `ingress`                                | `INGRESS_TRAFFIC_INTERNAL_ONLY`                                                                                          |
+| `allow_unauthenticated`                  | `false`; requires explicit `INGRESS_TRAFFIC_ALL` for public browser access                                               |
+| `invoker_service_accounts`               | Empty map; stable caller keys → unique same-project service account emails                                               |
 
 CPU is explicitly request-billed (`cpu_idle = true`). Deletion protection and `prevent_destroy` are
 enabled. Scale-to-zero avoids an always-warm allocation; revisions can overlap during deployments,
-and the revision-level instance limit is not a billing cap. Extra CPU/memory, probes, private network
-connectors, volumes and multiple containers are intentionally outside this first contract.
+and the revision-level instance limit is not a billing cap. Extra CPU/memory, liveness/TCP/gRPC
+probes, private network connectors, volumes and multiple containers remain outside this contract.
 
 Invoker map keys must be known during planning, for example `{ worker = module.worker.email }`.
 Values can come from newly-created identities. Stable logical keys avoid using computed emails as
@@ -60,7 +62,7 @@ creating resources. Plain environment values remain visible in Terraform state a
 ## Configuration and rollback
 
 Owned settings are runtime identity, environment and secret references, memory/CPU request billing,
-scaling, concurrency, timeout, port, startup boost and ingress. A digest input edit on an existing
+scaling (plus optional `service_max_instances`), concurrency, timeout, port, startup boost, optional HTTP GET `startup_probe_path`, and ingress (conditional PATCH and drift checks apply to optional fields when non-null). A digest input edit on an existing
 service is not an image release. Unknown supported template/container fields and port protocol are
 preserved, but multiple containers, GPUs and additional compute profiles require a later contract.
 

@@ -120,15 +120,9 @@ refresh-resumption plan follows named-database read verification. Verify that
 new writes reach the named database and the compatible rollback revision reads
 those writes before retiring the old database grant.
 
-INF-022 uses `market_cache_database_enabled=true` in the administrator
-bootstrap root for the protected Toronto `market-cache` database and its named
-client rules release. Market uses `(default)` during preparation. Verify the
-named release denies client reads and writes, then verify the migration identity
-before copying cache entries.
-
 The Market runtime's Datastore User role is conditioned on the exact
-`market-cache` database. The reviewed administrator plan retires its original
-`(default)` grant after cutover and rollback verification.
+`market-cache` database (`bootstrap/market-cache-runtime.tf`), and the original `(default)` grant has been retired from `bootstrap/market.tf`.
+Opt-in `bootstrap/market-keepwarm.tf` (`market_keepwarm_enabled`, default `false`, plus optional `market_service_uri`) adds an 8-minute Cloud Scheduler `GET /health` keep-warm job (`fa-market-keepwarm`).
 The [database migration runbook](database-iam-migration.md) describes the separate
 historical migration and recovery process, outside normal Market execution permissions.
 

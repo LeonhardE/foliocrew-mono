@@ -8,8 +8,9 @@ Repository Terraform state/bootstrap and the reviewed saved-plan workflow are do
 [the Terraform foundation guide](terraform/README.md). That foundation is activated once by an
 administrator after review; existing services are adopted separately in later single-target PRs.
 
-**Service-split migration:** all three backend build configurations now default to
-`_DEPLOY_SERVICE=false`. They publish images without replacing the running API.
+**Service-split and multi-target delivery:** all five Cloud Run backend build configurations
+(`cloudbuild.api.yaml`, `cloudbuild.user.yaml`, `cloudbuild.config.yaml`, `cloudbuild.portfolio.yaml`, `cloudbuild.agent-hub.yaml`) default to
+`_DEPLOY_SERVICE=false` and publish images without replacing the running API unless enabled on their managed triggers, while `cloudbuild.workspace-admission.yaml` is a build-only Firebase Functions verification target.
 Complete the [ordered migration](#market-user-and-config-service-migration) before
 enabling deployment. In particular, the new Market image no longer serves private
 identity, watchlist, or preference routes.
@@ -42,28 +43,30 @@ retirement never applies a Terraform destroy or removes cloud history.
 The CI workflow runs on every PR and push to `main`. It does not use workflow-level path filters:
 the required **Quality checks** result must also complete for documentation-only changes.
 
-| Changed paths                                                                         | Application checks                  |
-| ------------------------------------------------------------------------------------- | ----------------------------------- |
-| `apps/web/**`, root `package-lock.json`                                               | Web                                 |
-| `services/market-data-service/**`                                                     | Market                              |
-| `services/user-service/**`                                                            | User                                |
-| `services/config-service/**`                                                          | Config                              |
-| `services/common/**`, `services/requirements-dev.txt`, `scripts/test_services.py`     | All backend services                |
-| `infra/gcp/cloudbuild.api.yaml`, `.user.yaml`, `.config.yaml`, `.web.yaml`            | The corresponding service or client |
-| Root `package.json`, `.dockerignore`, `.github/**` except CODEOWNERS, `scripts/ci/**` | All targets                         |
-| `.github/CODEOWNERS` only                                                             | Repository checks                   |
-| Documentation, changelogs, formatter configuration                                    | No application build                |
+| Changed paths                                                                                                                                 | Application / infra checks                |
+| --------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| `apps/web/**`, `package-lock.json`                                                                                                            | Web                                       |
+| `services/market-data-service/**`                                                                                                             | Market                                    |
+| `services/user-service/**`                                                                                                                    | User                                      |
+| `services/config-service/**`                                                                                                                  | Config                                    |
+| `services/portfolio-service/**`                                                                                                               | Portfolio                                 |
+| `services/agent-hub-service/**`                                                                                                               | Agent Hub                                 |
+| `services/workspace-admission/**`                                                                                                             | Workspace admission                       |
+| `services/common/**`, `services/requirements-dev.txt`                                                                                         | All backend services                      |
+| `scripts/test_services.py`, `services/market-data-service/pyproject.toml`                                                                     | All backend services + infra checks       |
+| `infra/gcp/cloudbuild.api.yaml`, `.user.yaml`, `.config.yaml`, `.portfolio.yaml`, `.agent-hub.yaml`, `.workspace-admission.yaml`, `.web.yaml` | Matching target + infra checks            |
+| `.dockerignore`                                                                                                                               | Web + all backend services                |
+| `infra/gcp/terraform/**`, `terraform_tools.py`, `terraform_pipeline.py`, `cloudbuild.terraform-*.yaml`, `infra/gcp/tests/test_terraform*.py`  | Terraform + infra checks                  |
+| `infra/gcp/**` (other non-Markdown files)                                                                                                     | Infra checks                              |
+| `package.json`, `scripts/service-targets.json`, `scripts/service_targets.py`, `scripts/ci/**`, `.github/**` except CODEOWNERS                 | All targets                               |
+| `.github/CODEOWNERS` only                                                                                                                     | Repository checks                         |
+| `local-docs/**`, Markdown (`**/*.md`), formatter configuration                                                                                | Repository checks only (no app/TF builds) |
 
 Every selected backend installs its own dependencies, checks its own code plus `services/common`,
 runs the common and selected service suites in separate processes, then builds and starts that
-service's Docker image. Web checks do not install service dependencies or build backend images.
+service's Docker image. Web checks do not install service dependencies (except Python protocol peers for `agent-hub-service`) or build backend images.
 
-**Repository checks** always verifies formatting with root-only Node tooling and tests the CI
-selector and result aggregation. Changes to infrastructure, CI tooling, the shared test runner or
-root quality commands also check Python tooling and the deployment guard tests. Market's
-`pyproject.toml` is an exception to service-local selection: the root quality commands currently use
-its Ruff configuration for all Python code, so it selects all backends and repository Python checks.
-Service jobs enforce both those root rules and their own Ruff configuration.
+**Repository checks** always verifies formatting with root-only Node tooling and shared browser contracts (`npm run test:contracts`), plus CI selector/secret-scan tests. Changes to infrastructure, CI tooling, the shared test runner or root quality commands also check Python tooling (`ruff`) and the deployment guard tests (`infra/gcp/tests`). Market's `pyproject.toml` is an exception to service-local selection: the root quality commands currently use its Ruff configuration for all Python code, so it selects all backends and repository infrastructure checks. Service jobs enforce both those root rules and their own Ruff configuration.
 
 PR selection compares the actual base and head with a three-dot diff, so stacked PRs work without
 comparing against unrelated `main` changes. Push selection uses the previous and new commit. Renames
@@ -93,15 +96,16 @@ creating duplicates:
   configure the separate User and Config origins during the migration below.
 - Do not create production Cloud Build triggers for pull requests.
 
-Use these included-file filters to avoid builds for documentation-only changes:
+Use these included-file filters (managed in `terraform/bootstrap/`) to avoid builds for documentation-only changes:
 
 | API trigger                            | Web trigger                            |
 | -------------------------------------- | -------------------------------------- |
 | `services/market-data-service/**`      | `apps/web/**`                          |
-| `services/common/**`                   | `.dockerignore`                        |
-| `.dockerignore`                        | `package.json`                         |
-| `infra/gcp/cloudbuild.api.yaml`        | `package-lock.json`                    |
-| `infra/gcp/deploy_existing_service.py` | `infra/gcp/cloudbuild.web.yaml`        |
+| `services/common/**`                   | `packages/encrypted-workspace/**`      |
+| `.dockerignore`                        | `.dockerignore`                        |
+| `infra/gcp/cloudbuild.api.yaml`        | `package.json`                         |
+| `infra/gcp/deploy_existing_service.py` | `package-lock.json`                    |
+|                                        | `infra/gcp/cloudbuild.web.yaml`        |
 |                                        | `infra/gcp/deploy_existing_service.py` |
 
 Grant the build service account **Cloud Run Developer** (`roles/run.developer`)
@@ -179,19 +183,18 @@ resource.name == 'projects/<project-id>/databases/<database-id>'
 services, preserve the existing IAM resource address as the sole grant owner and reference the
 module's condition output; do not create a duplicate grant through a second module instance.
 
-| Target    | Current database boundary  | Permission guidance                                                                                              |
-| --------- | -------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| Market    | `(default)` cache          | Runtime data access is conditional on this database only.                                                        |
-| User      | `(default)` lists          | Same exact database condition; independently verify users and owners in the API.                                 |
-| Config    | `(default)` preferences    | Same exact database condition; no private holdings/task storage.                                                 |
-| Portfolio | Named `portfolio` database | Its own runtime grant; legacy runtimes must not receive access. Production API enablement remains separate work. |
-| Agent Hub | Not yet provisioned        | Do not grant access or create a database from this guide; use its separately authorized target plan.             |
+| Target    | Current database boundary     | Permission guidance                                                                                                                      |
+| --------- | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Market    | Named `market-cache` database | Runtime data access is conditional on `market-cache` (`bootstrap/market-cache-runtime.tf`); legacy `(default)` grant retired.            |
+| User      | Named `user-data` database    | Runtime data access is conditional on `user-data` (`bootstrap/user-data-access.tf`); legacy `(default)` grant retired.                   |
+| Config    | `(default)` preferences       | Scope-only condition on `(default)` (`bootstrap/config.tf`); no private holdings/task storage.                                           |
+| Portfolio | Named `portfolio` database    | Isolated runtime grant (`bootstrap/portfolio.tf`); legacy runtimes must not receive access.                                              |
+| Agent Hub | Named `agent-hub` database    | Isolated database in `envs/prod/agent-hub/main.tf` with `service`-stage grants in `bootstrap/agent-hub.tf` and `agent-hub-retention.tf`. |
 
-The current Market/User/Config database remains shared. A database condition does **not** isolate
-its collections: a compromised runtime with this data role can access other collections in that
-same database. Application owner checks remain necessary. Separating the public Market cache into a
-new database is a separately reviewed infrastructure/data migration, not part of this documentation
-change or a reason to create test resources.
+Market (`market-cache`), User (`user-data`), Portfolio (`portfolio`), and Agent Hub (`agent-hub`)
+each use their own isolated named Firestore database, leaving only Config on `(default)`. Because
+database IAM grants still cover all collections within a single database, application-layer owner
+checks and strict authorization remain mandatory.
 
 Browser/mobile Rules and server IAM are separate controls. Keep browser document access denied for
 these server-owned stores; the Web runtime also receives no data role. Server SDKs authenticate with

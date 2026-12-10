@@ -54,8 +54,9 @@ checked-in production defaults. The example is illustrative and is not a real im
 `AGENT_HUB_STORE_BACKEND=firestore` is the actual application setting. The obsolete
 `HUB_STORE_BACKEND` name is not emitted. The database is explicitly `agent-hub`;
 the default database and emulator are refused by the deployed application.
-Scale remains min 0/max 1 per revision, one CPU/256 MiB, concurrency 8 and timeout
-60 seconds. These bounds limit capacity but are not a total billing cap.
+Scale is `min_instances = 0` / `max_instances = 2` per revision, one CPU / `512Mi`, concurrency `20`, `startup_cpu_boost = true`, and timeout `60` seconds. These bounds limit capacity but are not a total billing cap.
+
+Optional inputs additionally wire transferred-vault authority hints (`private_authority_owner` in `private-authority.tf`, emitting `HUB_USER_PRIVATE_AUTHORITY_OWNER`, `HUB_USER_VAULT_AUTHORITY_ENABLED`, `HUB_NATIVE_USER_VAULT_AUTHORITY_ENABLED`, `HUB_REPORT_SOURCE_AUTHORITY_ENABLED`, and `HUB_PORTFOLIO_USER_AUTHORITY_TOKENS`) and invite-only session claim checks (`require_workspace_admission` via `workspace-admission.consumer.json`).
 
 The `sources` input contains fixed HTTPS producer origins and the inventoried
 Portfolio Google subject/email pair. Missing values leave those operations
@@ -95,11 +96,11 @@ Hub plan. The task-center rollout comparison treats them as protected.
 
 ## Ownership and staged creation
 
-| Owner                   | Prospective resources                                                                                                    | Order                                    |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------- |
-| Administrator bootstrap | Dedicated state/plan/apply/build identities and triggers; explicit Cloud KMS API enablement                              | `execution`                              |
-| This business root      | Runtime, protected named DB, index-only exemptions, signing key ring/key, private Run and configuration controller       | First creation after execution           |
-| Administrator bootstrap | Exact DB and resource metadata IAM, runtime signing/public-key access, Firebase account lookup and deny-all client Rules | `service` after business resources exist |
+| Owner                   | Prospective resources                                                                                                                                                                                                | Order                                    |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| Administrator bootstrap | Dedicated state/plan/apply/build identities and triggers (`terraform-plan-agent-hub` stays paused with `plan_trigger_disabled = true` while `enabled = false` in `pipeline.json`); explicit Cloud KMS API enablement | `execution`                              |
+| This business root      | Runtime, protected named DB, index-only exemptions, signing key ring/key, private Run and configuration controller                                                                                                   | First creation after execution           |
+| Administrator bootstrap | Exact DB and resource metadata IAM, runtime signing/public-key access, Firebase account lookup and deny-all client Rules                                                                                             | `service` after business resources exist |
 
 Use complete saved plans, never `-target`. Preserve the already-applied Portfolio
 stage and other target resources. After any provisioning, keep its administrator
@@ -110,8 +111,8 @@ The Cloud KMS API is currently a proposed execution-stage prerequisite with
 `disable_on_destroy=false`. The business root proposes one protected
 `ASYMMETRIC_SIGN` key using `RSA_SIGN_PKCS1_2048_SHA256`, software protection and
 initial numeric version 1. It signs operational delegation authority, never user
-holdings/tasks/reports. No private key bytes, content recovery key or KMS decrypt
-permission are configured. Future key-version rotation needs its own reviewed
+holdings/tasks/reports. On `delegation-signing`, no private key bytes, user-content recovery key, or KMS decrypt
+permission are configured (for personal BYOK API-key wrapping, see the separate `byok-credential-key` below). Future key-version rotation needs its own reviewed
 creation and explicit numeric-version change.
 
 Only the runtime receives `roles/cloudkms.signer` and `roles/cloudkms.publicKeyViewer`
@@ -213,8 +214,7 @@ Do not reuse an old saved plan or infer new authorization from browser-era flags
 Old runtime/identity-recovery flags are never emitted. Application routes also
 refuse the retired financial adapter and old browser execution paths.
 
-This is an update to the existing Hub and named database. Min 0/max 1, CPU,
-memory, concurrency and existing operational signing key remain unchanged. There
+This updates the existing Hub and named database with revision capacity `min 0/max 2`, `1` CPU, `512Mi`, concurrency `20`, `startup_cpu_boost = true`, and `60s` timeout (preserving the `delegation-signing` key, alongside the separate `byok-credential-key` for personal API keys). There
 are no additional projects, services, VM, forwarding rule, NAT or always-on
 instance requirements. Point-read opaque fields use index exemptions, not a new
 database, composite index or TTL. Historical exemptions and immutable records
@@ -301,6 +301,6 @@ Release the matching API image and promote the new environment and secret refere
 Four-provider personal API Key (BYOK) envelope encryption and the conservative GCP Vertex AI Gemini starter trial share existing capacity (`min_instances = 0`, `max_instances = 2`, `concurrency = 20`, `512Mi`) and the single 1-minute scheduler with **zero** new services, accounts, or `min_instances = 1` warm containers:
 
 1. In bootstrap retain `agent_hub_provisioning_stage = "service"` and set `agent_hub_vertex_byok_stage = "prepare"`. This enables `aiplatform.googleapis.com`, enables Cloud KMS Cloud Audit Logs (`ADMIN_READ`, `DATA_READ`, `DATA_WRITE`), and grants `roles/aiplatform.user` exclusively to `agent-hub-api`'s runtime service account.
-2. In the Hub business root, `google_kms_crypto_key.byok_credential` (`byok-credential-key`) is created on the existing `folioview-agent-hub` KeyRing with 90-day automatic symmetric rotation (`rotation_period = "7776000s"`) and injected as `HUB_BYOK_KMS_KEY_NAME`. Conservative defaults keep `HUB_BYOK_DISPATCH_ENABLED = "0"`, `HUB_GEMINI_TRIAL_ENABLED = "0"`, `HUB_GEMINI_TRIAL_USER_MONTHLY_LIMIT = "5"`, `HUB_GEMINI_TRIAL_GLOBAL_MONTHLY_LIMIT = "60"`, `HUB_GEMINI_TRIAL_MODEL = "gemini-4-hydrogen"`, and `HUB_VERTEX_AI_LOCATION = "northamerica-northeast1"`.
+2. In the Hub business root, `google_kms_crypto_key.byok_credential` (`byok-credential-key`) is created on the existing `folioview-agent-hub` KeyRing with 90-day automatic symmetric rotation (`rotation_period = "7776000s"`) and injected as `HUB_BYOK_KMS_KEY_NAME`, alongside `HUB_VERTEX_AI_PROJECT`. Conservative defaults keep `HUB_BYOK_DISPATCH_ENABLED = "0"`, `HUB_GEMINI_TRIAL_ENABLED = "0"`, `HUB_GEMINI_TRIAL_USER_MONTHLY_LIMIT = "5"`, `HUB_GEMINI_TRIAL_GLOBAL_MONTHLY_LIMIT = "60"`, `HUB_GEMINI_TRIAL_MODEL = "gemini-4-hydrogen"`, and `HUB_VERTEX_AI_LOCATION = "northamerica-northeast1"` (`vertex_ai_location` accepts `"global"` as well as regional locations, while `agent_hub_vertex_quota_location` in bootstrap remains regional).
 3. After `byok-credential-key` exists, advance bootstrap to `agent_hub_vertex_byok_stage = "active"` to grant `roles/cloudkms.cryptoKeyEncrypterDecrypter` exclusively to `agent-hub-api`'s runtime service account (and metadata-only KMS read/update to Hub Terraform plan/apply identities).
 4. Optionally configure bootstrap Cloud Quotas RPM/RPD caps (`agent_hub_vertex_quota_enabled = true`) and project/Vertex billing ceiling budgets (`agent_hub_billing_account_id`) to keep Gemini starter trial spend under US\$1/month and total project spend under US\$40/month. Note that `operator_inputs.py` treats all six BYOK/trial variables as protected inputs outside the two rollout-flag comparisons.

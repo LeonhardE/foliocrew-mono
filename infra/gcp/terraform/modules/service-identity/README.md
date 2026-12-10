@@ -96,8 +96,8 @@ import {
 Inventory existing ownership and conditional grants before writing import blocks.
 These examples cover unconditional grants only. Do not import a conditional grant
 as an unconditional one or take ownership of a binding managed by another root.
-Review the saved consumer plan before apply; import is not permission to change
-unrelated resources. This foundation PR does not import or change live accounts.
+review the saved consumer plan before apply; import is not permission to change
+unrelated resources. This module defines the reusable contract only; live account imports belong to each consuming target root.
 
 Import formats follow the pinned Google provider's
 [service account](https://registry.terraform.io/providers/hashicorp/google/7.28.0/docs/resources/google_service_account),

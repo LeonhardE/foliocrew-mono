@@ -2,7 +2,7 @@
 
 This root adopts one explicitly selected existing `user-api` and its existing keyless runtime
 identity. It never creates or renames either identity. The independent service UID, public-invoker
-mode and service-wide maximum of one are checked during planning, before any controller work.
+mode and service-wide maximum (`2` under warm capacity; `user_boundary` accepts `[1, 2]`) are checked during planning, before any controller work.
 The isolated backend keeps prefix `prod/user`; the trusted target configuration selects its
 existing state bucket and execution identities.
 
@@ -59,15 +59,16 @@ during first adoption is not a reason to repeat a configuration apply.
 
 The service and account retain deletion protection. The native Run resource cannot update the
 service; the guarded configuration controller owns runtime configuration while image releases,
-release markers and traffic remain release-owned. Preserve revision scaling `0..12`, service-wide
-maximum `1`, existing concurrency/timeout/memory, the same `(default)` database, exact database IAM
+release markers and traffic remain release-owned. Preserve warm revision scaling `1..12` (`min_instances = 1`), service-wide
+cap `service_max_instances = 2` (boundary `[1, 2]`), concurrency `20`, `512Mi`, `60s` timeout, `startup_cpu_boost = true`, the `user-data` database, exact database IAM
 condition, private-route authentication, revoked-token checks and no-store responses. Changing the
 instance inputs alone does not enable Hub workload/delegation trust; the optional reviewed
 trust contract below is separately selected.
 
-The existing image publisher and runtime Firestore/Firebase metadata grants remain owned by
-`bootstrap/user.tf`. User's Datastore User grant is restricted to `(default)` using the shared
-Firestore module's scope-only condition. The [administrator IAM migration](database-iam-migration.md)
+`bootstrap/user.tf` owns only the image publisher, execution IAM, and `roles/firebaseauth.viewer`.
+The isolated `user-data` database is provisioned in `bootstrap/user-data.tf`, conditional `roles/datastore.user`
+and deny-all client rules live in `bootstrap/user-data-access.tf` (via `module.user_data_runtime_scope`),
+and opaque private-field index exemptions live in `bootstrap/user-private-field-indexes.tf`. The [administrator IAM migration](database-iam-migration.md)
 is a separate, historical migration/recovery procedure; this configuration migration must preserve
 an already-correct conditional tuple and Firebase Auth Viewer. Only User apply can configure this
 service, maintain/attach its runtime identity and download existing images from its selected
@@ -82,16 +83,7 @@ deployment switch. Subsequent image releases use that existing User trigger and 
 
 ## Named User database preparation
 
-INF-023 provisions the Toronto `user-data` database in the administrator root
-with `user_data_database_enabled=true`. Apply that reviewed database-only plan
-after Market completes its production cutover and rollback check. Verify the
-named client-deny rules and scoped migration access before copying existing
-lists, resource versions or initialization receipts. The User runtime selects
-its current database until its separate write and rollback handoff.
-
-User reads and writes existing lists in `user-data`. Resume writes after
-the authenticated read check, then verify a post-cutover write and a
-compatible rollback revision that uses the same database.
+INF-023 provisioned the Toronto `user-data` database (`user_data_database_enabled=true`, `bootstrap/user-data.tf`, `bootstrap/user-data-access.tf`, `bootstrap/user-private-field-indexes.tf`), and User now reads and writes lists in `user-data`. Verify client-deny rules and scoped migration access when validating cutover or rollback revisions against `user-data`.
 
 ## Workspace invitation secrets
 
@@ -138,8 +130,8 @@ remain required when integrating the target with the shared execution foundation
 ## INF-007 explicit User/Hub trust consumer
 
 This User-only root now opts into `user-hub-trust.v1` through the closed
-`user-hub-trust.consumer.json` marker. The optional `hub_trust` variable is a fixed four-key string
-map. Null (the legacy default) and four empty values produce the exact prior environment, with no
+`user-hub-trust.consumer.json` marker. The optional `hub_trust` variable accepts four or six string
+keys (adding optional paired `USER_PRIVATE_OWNER_AUDIENCE` and `USER_PRIVATE_OWNER_WEB_CALLER` for Web private recovery). Null (the legacy default) and empty values produce the exact prior environment, with no
 Hub settings or permissions added. Partial settings, unknown keys, wrong issuer/audiences, an
 unbounded/noncanonical caller map, multiple callers, a self/foreign-project runtime or noncanonical
 numeric caller subject fail validation.
@@ -163,7 +155,7 @@ The four consumed variables are `USER_SERVICE_AUDIENCE`, `USER_DELEGATION_AUDIEN
 `USER_DELEGATION_ISSUER` and `USER_TRUSTED_HUB_CALLERS`. This contract uses one caller and canonical
 numbered Run origins; JWKS stays fixed at the issuer's `/.well-known/jwks.json`. It adds no arbitrary
 environment/JWKS endpoint, content-decryption permission, database grant, runtime identity or IAM
-policy. Existing Firebase owner verification, public invocation mode, `(default)` storage, resource
+policy. Existing Firebase owner verification, public invocation mode, `user-data` storage, resource
 addresses, UID guard and cost limits remain unchanged.
 
 The User root derives `USER_REPORT_DELEGATION_AUDIENCE` from the pinned User origin by
@@ -193,5 +185,5 @@ the selected phase. The User deployment identity reads its own service and
 runtime account. Portfolio identity verification uses the separate read-only
 review, so the User deployment identity needs no Portfolio permissions.
 
-The preparation phase enables the scoped recovery and handover routes. The
+The preparation phase enables the scoped recovery routes (`phase = "prepare"` sets `USER_PRIVATE_SELECTED_OWNER` and `USER_PRIVATE_RECOVERY_READ = "true"`; vault handover was retired). The
 current resource routes are enabled by a separate active phase.

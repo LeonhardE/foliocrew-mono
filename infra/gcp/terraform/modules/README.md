@@ -1,19 +1,17 @@
 # Shared service infrastructure modules
 
-These are reusable building blocks, not registered execution targets. Existing production roots
-already consume the Cloud Run and service identity modules. The database, database access and KMS
-access modules below have no production instances in this foundation. Adding their source files
-does not create databases, keys, identities, IAM grants or triggers; adoption belongs to a separate
-single-target infrastructure PR and reviewed plan.
+These are reusable building blocks, not registered execution targets. Production and
+bootstrap roots now consume all of these shared modules (`cloud-run-service`, `service-identity`, `service-build-trigger`, `firestore-database`, `firestore-access`, and `kms-key-access`). Editing module source alone
+does not create databases, keys, identities, IAM grants or triggers; changes reach a cloud environment only through a target root's reviewed saved plan and approved apply.
 
-| Module                                                   | One-instance responsibility                                                                      | Defaults                                                                                     |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
-| [cloud-run-service](cloud-run-service/README.md)         | One HTTP container, runtime settings, Secret Manager references and service-scoped invokers      | Toronto, one vCPU/512Mi, request billing, min 0/max 1, private ingress and no invoker grants |
-| [service-identity](service-identity/README.md)           | One keyless runtime identity, optionally exact-secret access and deployer actAs on this identity | No permissions or credentials                                                                |
-| [service-build-trigger](service-build-trigger/README.md) | One main-branch push trigger using the existing v2 connection and build identity                 | Disabled, build-only, explicit target/dependency path filters                                |
-| [firestore-database](firestore-database/README.md)       | One named Native database and its explicit TTL/composite-index declarations                      | Toronto, Standard, delete protection, ABANDON and prevent_destroy; no IAM                    |
-| [firestore-access](firestore-access/README.md)           | Fixed type-and-exact-database condition, optionally additive runtime datastore.user grants       | Empty grant map; existing grants can reuse only the condition without moving addresses       |
-| [kms-key-access](kms-key-access/README.md)               | Additive fixed-purpose IAM on one existing CryptoKey                                             | No grants; signer, public-key viewer or Firestore-managed CMEK identity only                 |
+| Module                                                   | One-instance responsibility                                                                                                                        | Defaults                                                                                     |
+| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| [cloud-run-service](cloud-run-service/README.md)         | One HTTP container, runtime settings, optional service max scaling / HTTP GET startup probe, Secret Manager references and service-scoped invokers | Toronto, one vCPU/512Mi, request billing, min 0/max 1, private ingress and no invoker grants |
+| [service-identity](service-identity/README.md)           | One keyless runtime identity, optionally exact-secret access and deployer actAs on this identity                                                   | No permissions or credentials                                                                |
+| [service-build-trigger](service-build-trigger/README.md) | One main-branch push trigger using the existing v2 connection and build identity                                                                   | Disabled, build-only, explicit target/dependency path filters                                |
+| [firestore-database](firestore-database/README.md)       | One named Native database and its explicit TTL/composite-index declarations                                                                        | Toronto, Standard, delete protection, ABANDON and prevent_destroy; no IAM                    |
+| [firestore-access](firestore-access/README.md)           | Fixed type-and-exact-database condition, optionally additive runtime datastore.user grants                                                         | Empty grant map; existing grants can reuse only the condition without moving addresses       |
+| [kms-key-access](kms-key-access/README.md)               | Additive fixed-purpose IAM on one existing CryptoKey                                                                                               | No grants; signer, public-key viewer or Firestore-managed CMEK identity only                 |
 
 Each child inherits the consuming root's provider. It has no backend or provider configuration,
 generic project-role assignment interface, service-account keys or secret payloads. Project APIs,
@@ -86,8 +84,7 @@ References:
 - [Cloud Run revisions](https://docs.cloud.google.com/run/docs/managing/revisions)
 
 The administrator-only [target execution module](target-execution/README.md) supplies independent
-plan/apply identities, state and approval triggers. Its catalog entries remain disabled until each
-consumer supplies a reviewed root, lockfile and resource permissions.
+plan/apply identities, state and approval triggers. Currently `market`, `user`, `config`, and `web` are enabled in `pipeline.json`, while staged `portfolio` and `agent-hub` remain disabled (with `plan_trigger_disabled = true`).
 
 ## Private storage and identity boundaries
 

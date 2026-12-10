@@ -1,8 +1,6 @@
 # Foliocrew Web
 
-Next.js frontend for Market, encrypted holdings/resources, Task Center with results, Agent Management and
-Settings. `/` and `/market` are equivalent; `/resources`, `/tasks`, `/agents`, `/inbox` and
-`/settings` retain their route on direct load and refresh. Unknown routes return 404.
+Next.js frontend for Market, encrypted holdings/resources (including edit history, historical restore, per-snapshot notes, cash editing, and valuation sorting), Task Center with results, four-provider Agent Management, and Settings. `/` and `/market` are equivalent; `/resources`, `/resources/history`, `/tasks`, `/agents`, `/inbox`, and `/settings` retain their route on direct load and refresh. `/privacy` redirects to the public privacy policy (`https://foliocrew.app/privacy/`). Unknown routes return 404.
 
 Resources, Task Center, Agent Management and Settings share one owner unlock within the supported signed-in
 browser session. Sign-out, account changes and explicit lock clear private views. SharedWorker
@@ -23,9 +21,7 @@ watchlists and manually entered creator text remain in User's ordinary plaintext
 Google login authenticates ownership; it does not reconstruct library keys. Passkey and advanced
 Owner recovery options are described in the key guide. The published frontend remains part of the trust boundary.
 
-Persistent producers/runtime and Web consumers are implemented behind default-off feature gates.
-Real Agent-owned credential setup, actual native plans, host persistence and cross-day encrypted results
-require separate owner-led acceptance. A code deployment or Agent statement is not that evidence.
+The workspace supports **four** execution providers (**Muse**, **ChatGPT**, **Claude**, and **Gemini**) across Agent Management and Task Center: provider onboarding drawers, BYOK API key management & model discovery/selection, Claude Routine `/fire` trigger setup and chat pickup trial triggers, Gemini platform free trial auto-wake (automatically preferred ahead of personal API keys while monthly free quota remains, falling back to `api_key` on exhaustion unless overridden), batch multi-executor task saving, checklist readiness confirmations, and agent-orchestrated task approval. Feature visibility follows server-supplied `owner-config` and `agent-link` configuration together with explicit Owner authorization; real host persistence and cross-day encrypted delivery remain owner-verified acceptance gates rather than implied by code builds.
 
 ## Development and verification
 
@@ -52,14 +48,13 @@ release path. Shared browser contract changes are included in the Web trigger. V
 source, image digest, ready revision and traffic; passing PR checks alone is not deployment proof.
 See the [delivery guide](../../infra/gcp/README.md) and [Web infrastructure](../../infra/gcp/terraform/envs/prod/web/README.md).
 
-For invitation staging, set `FOLIOCREW_INVITATION_UI_ENABLED=1` in the Web server environment
-to expose the invitation proxy and let the settings page ask User Service about administrator
-access. Set `FOLIOCREW_WORKSPACE_ACCESS_RESTRICTED=1` only after Firebase and User Service enforce
+For workspace invitation control, set `FOLIOCREW_INVITATION_UI_ENABLED=1` in the Web server environment
+to expose the invitation proxy, Settings access-request strip/dialog, and administrator approval UI backed by User Service. Set `FOLIOCREW_WORKSPACE_ACCESS_RESTRICTED=1` only after Firebase and User Service enforce
 admission. The browser receives both switches with the existing owner configuration response.
 
 ## Public introduction
 
-Build the static introduction independently of the signed-in workspace. Set
+Build the static four-agent introduction (`apps/web/landing/`, including `/privacy` and `/terms` static pages) independently of the signed-in workspace. Set
 `FOLIOCREW_WORKSPACE_URL` to the accepted public HTTPS workspace URL and provide a new
 output directory. From the repository root:
 

@@ -3,7 +3,7 @@
 Defines one regional Cloud Build push trigger for one service or client, using an
 existing v2 repository connection and build service account. It grants no IAM
 permissions and creates no repository connection, artifact repository, or runtime
-service. This shared module has no production instances yet.
+service. Bootstrap instantiates this module for the service image build triggers (`market`, `user`, `config`, `portfolio`, and `agent-hub`).
 
 The trigger watches only `main`. Callers must supply an explicit `included_files`
 list for their target and shared dependencies; repository-wide wildcard filters
