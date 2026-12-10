@@ -93,12 +93,7 @@ their v2 vault/envelope/manifest/execution bindings separately. This foundation
 does not enable a v1 plaintext fallback or imply acceptance of a v2 content
 profile from a base identity signature alone.
 
-The User report source-decision consumer uses a dedicated configured audience and
-`folioview-report-decision+jwt` type. It matches the verified Google workload to
-the signed Hub caller and binds the signed Owner, attempt ID and canonical
-request digest before evaluating current private resource authority. The matched
-credentials identify the exact request. User still reads current state before
-it issues a source decision.
+The User report source-decision consumer uses a dedicated configured audience and `folioview-report-decision+jwt` type. It matches the verified Google workload to the signed Hub caller and binds the signed Owner, attempt ID and canonical request digest before evaluating current private resource authority. Similarly, `DelegationVerifier.verify_private_authority_read(..., consumer="hub"|"portfolio")` accepts `folioview-private-authority+jwt` delegations (`purpose="private_authority_read"`). The matched credentials identify the exact request. Services still read current state before issuing a decision.
 
 ### Configure and opt in
 
@@ -175,9 +170,9 @@ bounded public RS256 RSA keys. The Google source is fixed to
 `https://www.googleapis.com/oauth2/v3/certs`; no discovery follows a token issuer.
 Imports and verifier construction make no network calls.
 
-- At most eight keys and 64 KiB per JWKS; RSA 2048/3072/4096 with exponent65537,
+- At most eight keys and 64 KiB per JWKS; RSA 2048/3072/4096 with exponent 65537,
   unique bounded key IDs and no private members or embedded key URLs.
-- Maximum/default cache TTL300 seconds; unknown IDs share a30-second refresh
+- Maximum/default cache TTL 300 seconds; unknown IDs share a 30-second refresh
   cooldown by default. Successful refresh replaces the entire key set, including
   removal of retired keys. Fresh known keys remain usable during an unrelated
   unknown-key refresh failure; expired keys never become an outage fallback.
@@ -220,6 +215,10 @@ The workload-token boundary follows Google's
 and [Cloud Run header behavior](https://docs.cloud.google.com/run/docs/authenticating/service-to-service).
 The application still verifies the signed token; ingress IAM is a separate layer.
 
+## Startup warmup and HTTP defaults
+
+`folioview_shared.warmup` provides non-fatal bounded startup pre-warming (`MAX_WARMUP_TIMEOUT_SECONDS = 10.0`, default `timeout_seconds=4.0`): `run_startup_warmup(*hooks, timeout_seconds=4.0)` executes hooks concurrently across up to four worker threads without blocking shutdown, and `make_startup_lifespan(*hooks, timeout_seconds=4.0)` produces a FastAPI lifespan handler accepted by `create_app(..., lifespan=...)`. Services pair it with `auth.warm_firebase_app()`, `delegated_keys.KeyCache.warm()`, and `service_identity.GoogleCallerVerifier.warm()`. `create_app` configures CORS preflight caching with `max_age=7200` (two hours).
+
 ## Provider connection slot contracts
 
 The [encrypted credential guide](folioview_shared/encrypted/docs/agent-credentials.md#ownerprovider-current-connection-slot)
@@ -236,6 +235,9 @@ The [Owner-only display-name contract](folioview_shared/encrypted/docs/persisten
 provides an additive encrypted alias, independent CAS and original-operation
 identity. Its pure foundation changes no source/Agent permission and enables no
 consumer or infrastructure.
+
+The [four-provider orchestration, sealed-key, and local-report-import contracts](folioview_shared/encrypted/docs/persistent-content.md#four-provider-orchestration-execution-routes-and-local-report-import)
+define canonical route preferences, dual-envelope sealed slot keys, and Owner-encrypted local report imports (`folioview_shared.encrypted.sealed_agent_keys`, `folioview_shared.encrypted.local_report_import`), while `folioview_shared.encrypted.batch_activation` adds batch task activation (`folioview.task-center-batch-activation.v1`), activation context batching (`folioview.persistent-activation-context-batch.v1`), and Owner checklist readiness acknowledgements (`folioview.executor-readiness.v1`).
 
 ## Holdings facts, valuation and display preferences
 
