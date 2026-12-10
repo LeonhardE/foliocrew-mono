@@ -181,9 +181,10 @@ Imports and verifier construction make no network calls.
   cooldown by default. Successful refresh replaces the entire key set, including
   removal of retired keys. Fresh known keys remain usable during an unrelated
   unknown-key refresh failure; expired keys never become an outage fallback.
-- Fetches have an explicit socket timeout of at most three seconds, bounded
+- Fetches have an explicit socket timeout of at most seven seconds, bounded
   response bytes and no redirect following. Socket timeout is not a guaranteed
   DNS/scheduler/whole-request deadline; runtime policy must bound total requests.
+  Default verifiers share one process-local `KeyCache` per pinned JWKS URL.
 - Keys are public-only and process-local; no raw tokens, successful principal
   results or unbounded attacker-selected negative-key cache are retained.
 

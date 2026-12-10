@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException, Request, Response
 from jsonschema import Draft202012Validator
 
-from .delegated_keys import KeyCache, validate_jwks_url
+from .delegated_keys import KeyCache, shared_key_cache, validate_jwks_url
 from .encrypted.errors import ContractError
 from .encrypted.jsonutil import canonical_json
 from .encrypted.private_resources import private_authority_lookup, report_source_request
@@ -299,7 +299,7 @@ class DelegationVerifier:
         self._issuer, self._audience = issuer, audience
         self._source_service = source_service
         self._caller = caller_verifier
-        self._keys = keys if keys is not None else KeyCache(key_url)
+        self._keys = keys if keys is not None else shared_key_cache(key_url)
         self._clock, self._skew = clock, clock_skew_seconds
 
     def _authenticate(

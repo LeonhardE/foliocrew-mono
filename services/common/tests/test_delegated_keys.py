@@ -17,6 +17,7 @@ from folioview_shared.delegated_keys import (
     UnknownKey,
     _NoRedirects,
     fetch_jwks,
+    shared_key_cache,
 )
 from folioview_shared.encrypted.jsonutil import b64url_decode, b64url_encode
 
@@ -119,7 +120,7 @@ class DelegatedKeyCacheTests(unittest.TestCase):
             {"ttl_seconds": True},
             {"refresh_interval_seconds": 0},
             {"refresh_interval_seconds": 301},
-            {"timeout_seconds": 3.1},
+            {"timeout_seconds": 7.1},
             {"timeout_seconds": float("nan")},
             {"timeout_seconds": float("inf")},
             {"clock": None},
@@ -136,7 +137,7 @@ class DelegatedKeyCacheTests(unittest.TestCase):
         returned["key_ops"].append("sign")
         self.clock.advance(299)
         self.assertEqual(cache.get_key(first["kid"]), first)
-        self.assertEqual(self.transport.calls, [(URL, 3, MAX_JWKS_BYTES)])
+        self.assertEqual(self.transport.calls, [(URL, 7, MAX_JWKS_BYTES)])
 
     def test_malformed_token_kid_is_rejected_without_fetching_any_address(self):
         cache = self.cache(jwks(self.first))
@@ -278,7 +279,7 @@ class BoundedJwksFetchTests(unittest.TestCase):
     def test_public_transport_cannot_bypass_size_or_socket_timeout_caps(self):
         for timeout, maximum in (
             (0, 1024),
-            (4, 1024),
+            (8, 1024),
             (None, 1024),
             (True, 1024),
             (3, 0),
@@ -328,6 +329,45 @@ class BoundedJwksFetchTests(unittest.TestCase):
                     build.return_value.open.return_value = response
                     with self.assertRaises(KeyUnavailable):
                         fetch_jwks(URL, timeout_seconds=3, max_bytes=1024)
+
+    def test_shared_key_cache_reuses_one_instance_per_validated_url(self):
+        from folioview_shared.delegation import DelegationVerifier
+        from folioview_shared.service_identity import GOOGLE_JWKS_URL, GoogleCallerVerifier
+
+        shared_key_cache.cache_clear()
+        self.addCleanup(shared_key_cache.cache_clear)
+
+        caller_one = GoogleCallerVerifier(
+            "https://user.example.invalid",
+            {"112010400000000710080": "caller@demo-project.iam.gserviceaccount.com"},
+        )
+        caller_two = GoogleCallerVerifier(
+            "https://user.example.invalid",
+            {"112010400000000710081": "caller-two@demo-project.iam.gserviceaccount.com"},
+        )
+        self.assertIs(caller_one._keys, caller_two._keys)
+        self.assertIs(caller_one._keys, shared_key_cache(GOOGLE_JWKS_URL))
+
+        verifier_one = DelegationVerifier(
+            issuer="https://hub.example.invalid",
+            audience="https://user.example.invalid/internal/v2",
+            source_service="user",
+            caller_verifier=caller_one,
+        )
+        verifier_two = DelegationVerifier(
+            issuer="https://hub.example.invalid",
+            audience="https://user.example.invalid/internal/v2/private-resources/hub-authority/read",
+            source_service="user",
+            caller_verifier=caller_two,
+        )
+        self.assertIs(verifier_one._keys, verifier_two._keys)
+        self.assertIs(
+            verifier_one._keys,
+            shared_key_cache("https://hub.example.invalid/.well-known/jwks.json"),
+        )
+
+        with self.assertRaises(ValueError):
+            shared_key_cache("http://insecure.example.invalid/keys")
 
 
 if __name__ == "__main__":

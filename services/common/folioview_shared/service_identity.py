@@ -14,7 +14,7 @@ from types import MappingProxyType
 
 from jwcrypto import jwk, jws
 
-from .delegated_keys import InvalidTokenKey, KeyCache, KeyUnavailable, UnknownKey
+from .delegated_keys import InvalidTokenKey, KeyCache, KeyUnavailable, UnknownKey, shared_key_cache
 from .encrypted.errors import ContractError
 from .encrypted.jsonutil import b64url_decode, strict_json_loads
 
@@ -180,7 +180,7 @@ class GoogleCallerVerifier:
             raise ValueError("Invalid Google key source configuration.")
         self._audience = audience
         self._allowed_callers = MappingProxyType(callers)
-        self._keys = keys if keys is not None else KeyCache(GOOGLE_JWKS_URL)
+        self._keys = keys if keys is not None else shared_key_cache(GOOGLE_JWKS_URL)
         self._clock = clock
         self._clock_skew_seconds = clock_skew_seconds
 

@@ -9,6 +9,7 @@ import math
 import re
 import time
 from collections.abc import Callable
+from functools import lru_cache
 from threading import Lock
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -22,7 +23,7 @@ from .encrypted.jsonutil import b64url_decode, strict_json_loads
 MAX_JWKS_BYTES = 65_536
 MAX_JWKS_KEYS = 8
 MAX_CACHE_TTL_SECONDS = 300
-MAX_FETCH_TIMEOUT_SECONDS = 3
+MAX_FETCH_TIMEOUT_SECONDS = 7
 _KID = re.compile(r"[A-Za-z0-9._-]{1,128}\Z")
 _PUBLIC_FIELDS = frozenset({"kty", "n", "e", "kid", "use", "alg"})
 
@@ -175,7 +176,7 @@ class KeyCache:
         *,
         ttl_seconds: float = 300,
         refresh_interval_seconds: float = 30,
-        timeout_seconds: float = 3,
+        timeout_seconds: float = 7,
         transport: Callable[..., bytes] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ):
@@ -274,3 +275,9 @@ class KeyCache:
                 return True
         except Exception:
             return False
+
+
+@lru_cache(maxsize=16)
+def shared_key_cache(url: str) -> KeyCache:
+    """Share one bounded public KeyCache per pinned HTTPS JWKS URL within a process."""
+    return KeyCache(validate_jwks_url(url))
