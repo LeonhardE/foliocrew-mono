@@ -48,7 +48,10 @@ from .byok_credentials import (
 )
 from .errors import HubDomainError
 from .gemini_trial_executor import (
+    _FALLBACK_TIMEOUT_SECONDS,
+    _GROUNDED_TIMEOUT_SECONDS,
     extract_gemini_text,
+    gemini_generation_config,
     invoke_vertex_gemini,
     release_trial_run,
     reserve_trial_run,
@@ -341,21 +344,58 @@ def invoke_provider_model(
         base = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-            "generationConfig": {"maxOutputTokens": 4096},
+            "generationConfig": gemini_generation_config(model_id, max_output_tokens=4096),
         }
-        status, body = pinned_json_request(
-            host,
-            "POST",
-            path,
-            headers,
-            {**base, "tools": [{"google_search": {}}]},
-            timeout=45,
-            transport=transport,
-        )
-        if status == 400 and "api key" not in _extract_error_message(body):
+        try:
             status, body = pinned_json_request(
-                host, "POST", path, headers, base, timeout=45, transport=transport
+                host,
+                "POST",
+                path,
+                headers,
+                {**base, "tools": [{"google_search": {}}]},
+                timeout=_GROUNDED_TIMEOUT_SECONDS,
+                transport=transport,
             )
+            grounded_timed_out = False
+        except (TimeoutError, OSError):
+            status, body = 504, {}
+            grounded_timed_out = True
+        if grounded_timed_out or (
+            status in {400, 500, 502, 503} and "api key" not in _extract_error_message(body)
+        ):
+            fallback_gen_cfg = dict(base["generationConfig"])
+            if status == 400 and "thinking" in _extract_error_message(body):
+                fallback_gen_cfg.pop("thinkingConfig", None)
+            fallback_base = {**base, "generationConfig": fallback_gen_cfg}
+            if grounded_timed_out:
+                fallback_base = {
+                    **fallback_base,
+                    "systemInstruction": {
+                        "parts": [
+                            {
+                                "text": (
+                                    system_prompt
+                                    + "\n\nNote: Live web search timed out during this run. "
+                                    "State clearly in Limitations that real-time web search was "
+                                    "unavailable, and analyze strictly from the provided inputs "
+                                    "without fabricating current prices or news."
+                                )
+                            }
+                        ]
+                    },
+                }
+            try:
+                status, body = pinned_json_request(
+                    host,
+                    "POST",
+                    path,
+                    headers,
+                    fallback_base,
+                    timeout=_FALLBACK_TIMEOUT_SECONDS,
+                    transport=transport,
+                )
+            except (TimeoutError, OSError):
+                raise ContractError("source_unavailable") from None
         if status != 200:
             _map_upstream_failure(provider, status, body)
         return extract_gemini_text(body)

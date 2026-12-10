@@ -27,6 +27,7 @@ from app.byok_executor import ByokExecutor
 from app.byok_routes import get_byok_credentials, get_byok_executor
 from app.gemini_trial_executor import (
     extract_gemini_text,
+    gemini_generation_config,
     invoke_vertex_gemini,
     quota_status,
     reserve_trial_run,
@@ -1706,12 +1707,75 @@ class ByokAndGeminiTrialExecutorTests(unittest.TestCase):
         self.assertEqual(used_model, "gemini-4-hydrogen")
         self.assertIn("Watchlist Summary", text)
         self.assertEqual(len(calls), 2)
-        self.assertEqual(calls[0][0], 32)
+        self.assertEqual(calls[0][0], 35)
+        self.assertEqual(
+            calls[0][1]["generationConfig"]["thinkingConfig"], {"thinkingLevel": "LOW"}
+        )
         self.assertIn("tools", calls[0][1])
-        self.assertEqual(calls[1][0], 18)
+        self.assertEqual(calls[1][0], 15)
         self.assertNotIn("tools", calls[1][1])
         self.assertIn(
             "Live web search timed out",
             calls[1][1]["systemInstruction"]["parts"][0]["text"],
         )
         self.assertTrue(any("grounded_timeout" in line for line in logs.output))
+
+    def test_gemini_generation_config_sets_low_thinking_for_gemini_3_and_4(self):
+        self.assertEqual(
+            gemini_generation_config("gemini-4-hydrogen"),
+            {"maxOutputTokens": 8192, "thinkingConfig": {"thinkingLevel": "LOW"}},
+        )
+        self.assertEqual(
+            gemini_generation_config("gemini-3.1-pro", max_output_tokens=4096),
+            {"maxOutputTokens": 4096, "thinkingConfig": {"thinkingLevel": "LOW"}},
+        )
+        self.assertEqual(
+            gemini_generation_config("gemini-2.5-pro", max_output_tokens=4096),
+            {"maxOutputTokens": 4096},
+        )
+
+    def test_gemini_trial_dual_timeout_maps_to_source_unavailable_and_refunds_quota(self):
+        self.enroll_slot("gemini", with_kms_server_keys=False)
+        self.create_owner_task("task_dual_timeout")
+        owner = owner_key(UID)
+
+        def always_timeout(host, method, path, headers, payload_bytes, timeout):
+            raise TimeoutError("timed out")
+
+        executor = ByokExecutor(
+            self.store,
+            transport=always_timeout,
+            clock=lambda: self.fx.now,
+            token_provider=lambda: "synthetic-vertex-token",
+            catalogue_factory=lambda: self.catalogue,
+        )
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "HUB_BYOK_DISPATCH_ENABLED": "1",
+                    "HUB_GEMINI_TRIAL_ENABLED": "1",
+                    "HUB_VERTEX_AI_PROJECT": "test-project",
+                    "HUB_VERTEX_AI_LOCATION": "global",
+                },
+                clear=False,
+            ),
+            self.assertLogs("uvicorn.error.hub_gemini_trial", level="WARNING") as logs,
+        ):
+            with self.assertRaises(ContractError) as ctx:
+                executor.execute_manual_live(
+                    UID,
+                    self.f.vault,
+                    "task_dual_timeout",
+                    "gemini",
+                    "op_dual_timeout_1234567890123456",
+                    execution_route="platform_trial",
+                    locale="zh",
+                    task_plaintext={"name": "Trial Timeout", "goal": "Check dual timeout"},
+                )
+        self.assertEqual(ctx.exception.code, "source_unavailable")
+        self.assertTrue(any("grounded_timeout" in line for line in logs.output))
+        self.assertTrue(any("final_timeout" in line for line in logs.output))
+        q = self.store.transact(lambda u: quota_status(u, owner, self.fx.now))
+        self.assertEqual(q["userUsed"], 0)
+        self.assertEqual(q["globalUsed"], 0)
