@@ -1590,12 +1590,25 @@ class McpV4Service:
                     pref_row = unit.get(route_pref_path(owner, vault, prov))
                     has_mcp = bool(sk_row and sk_row.get("tokenSealedAgentKeys"))
                     has_api = bool(api_row and api_row.get("keyCiphertext"))
+                    has_trial_quota = False
+                    if prov == "gemini":
+                        from . import gemini_trial_executor
+
+                        has_trial_quota = bool(
+                            gemini_trial_executor.trial_enabled()
+                            and gemini_trial_executor.quota_status(unit, owner, now)[
+                                "remainingRuns"
+                            ]
+                            > 0
+                        )
                     if has_mcp and has_api:
                         route = "mcp"
                     elif pref_row and pref_row.get("preferredRoute"):
                         route = pref_row["preferredRoute"]
                     elif has_mcp:
                         route = "mcp"
+                    elif has_trial_quota:
+                        route = "platform_trial"
                     elif has_api:
                         route = "api_key"
                     elif prov == "gemini":

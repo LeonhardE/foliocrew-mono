@@ -553,6 +553,120 @@ class ProviderDispatchTests(unittest.TestCase):
                 aud + "/internal/v2/chatgpt-work/dispatch",
             )
 
+    def test_gemini_trial_first_with_api_key_fallback_on_exhaustion(self):
+        from app.gemini_trial_executor import month_key, trial_usage_path
+
+        g_info = self.exec_fx.enroll_slot("gemini", with_kms_server_keys=True)
+        self.exec_fx.byok_creds.bind_key(
+            UID,
+            self.f.vault,
+            "gemini",
+            _synthetic_api_key("gemini"),
+            default_model_id="gemini-4-carbon",
+        )
+        task_id = "task_gemini_trial_first_01"
+        self.exec_fx.create_owner_task(task_id, resources=[])
+        planned_def, rules_ctrl, g_assign, g_ctrl, g_aid = self._sign_schedule_and_assignment(
+            task_id,
+            "gemini",
+            g_info,
+            op_prefix="tfirst",
+            execution_route=None,
+        )
+
+        # 1. With free trial quota remaining, Gemini defaults to platform_trial even with API key.
+        with patch.dict(
+            os.environ,
+            {
+                "HUB_GEMINI_TRIAL_ENABLED": "1",
+                "HUB_GEMINI_TRIAL_USER_MONTHLY_LIMIT": "5",
+                "HUB_GEMINI_TRIAL_GLOBAL_MONTHLY_LIMIT": "60",
+            },
+        ):
+            self.store.transact(
+                lambda u: self.assertEqual(
+                    provider_dispatch.resolve_execution_route(
+                        u, self.f.owner, self.f.vault, "gemini", g_assign, now=self.fx.now
+                    ),
+                    ("platform_trial", "gemini-4-hydrogen"),
+                )
+            )
+            # Explicit manual override to api_key still uses api_key + defaultModelId.
+            self.store.transact(
+                lambda u: self.assertEqual(
+                    provider_dispatch.resolve_execution_route(
+                        u,
+                        self.f.owner,
+                        self.f.vault,
+                        "gemini",
+                        g_assign,
+                        manual_route="api_key",
+                        now=self.fx.now,
+                    ),
+                    ("api_key", "gemini-4-carbon"),
+                )
+            )
+
+            # 2. Seed scheduled assignment on platform_trial, exhaust quota -> fallback api_key.
+            trial_assign = {**g_assign, "executionRoute": "platform_trial"}
+            month = month_key(self.fx.now)
+
+            def seed_exhausted(unit):
+                unit.put(authority_path(self.f.owner, self.f.vault, task_id), {"taskCenter": True})
+                unit.put(
+                    task_path(self.f.owner, self.f.vault, task_id),
+                    {
+                        "definition": planned_def,
+                        "control": rules_ctrl,
+                        "assignmentIds": [g_aid],
+                        "legacyHead": None,
+                    },
+                )
+                unit.put(
+                    assignment_path(self.f.owner, self.f.vault, task_id, g_aid),
+                    {"assignment": trial_assign, "control": g_ctrl},
+                )
+                unit.put(
+                    document_path(
+                        "hub_agent_orchestrated_tasks", self.f.owner, self.f.vault, task_id
+                    ),
+                    {
+                        "taskId": task_id,
+                        "ownerSubject": self.f.owner,
+                        "status": "active",
+                        "name": "Gemini Fallback Check",
+                        "instructions": "Summarize NVDA.",
+                        "language": "en",
+                        "resourceBindings": [],
+                    },
+                )
+                provider_dispatch.schedule_task(
+                    unit, self.f.owner, self.f.vault, task_id, planned_def, [g_aid], self.fx.now
+                )
+                unit.put(
+                    trial_usage_path(month),
+                    {"month": month, "globalUsed": 5, "userUsed": {self.f.owner: 5}},
+                )
+
+            self.store.transact(seed_exhausted)
+            self.fx.now = 1510
+            g_job = provider_dispatch.job_path(
+                self.f.owner,
+                self.f.vault,
+                task_id,
+                provider_dispatch.job_key("scheduled", "", "gemini"),
+            )
+            calls_before = len(self.exec_fx.calls)
+            out = provider_dispatch.dispatch(
+                self.store,
+                g_job,
+                clock=lambda: self.fx.now,
+                byok_executor_factory=lambda: self.exec_fx.byok_exec,
+            )
+            self.assertEqual(out["outcome"], "ok")
+            self.assertEqual(out["route"], "api_key")
+            self.assertEqual(len(self.exec_fx.calls), calls_before + 1)
+
 
 class McpV4WorkEventsTests(unittest.IsolatedAsyncioTestCase):
     async def test_mcp_v4_exposes_chatgpt_work_events_when_configured(self):

@@ -389,3 +389,81 @@ class ProviderConnectionV2Tests(unittest.TestCase):
             ).status_code,
             400,
         )
+
+    def test_gemini_prefers_platform_trial_over_api_key_until_exhausted(self):
+        from app.gemini_trial_executor import month_key, trial_usage_path
+        from app.provider_connections import api_key_path, route_pref_path
+
+        gem_pkt, gem_op, _, _, _, _ = self.enroll_packet("gemini", with_server_keys=False)
+        res = self.client.post(
+            f"/api/v3/provider-connections/{self.f.vault}/gemini/direct-enroll",
+            headers={**self.headers, "Idempotency-Key": gem_op},
+            json={"contractVersion": CONTRACT_VERSION, "command": gem_pkt},
+        )
+        self.assertEqual(res.status_code, 201, res.text)
+
+        self.store.transact(
+            lambda u: u.put(
+                api_key_path(self.f.owner, self.f.vault, "gemini"),
+                {
+                    "ownerSubject": self.f.owner,
+                    "configured": True,
+                    "keyHint": "••••9876",
+                    "availableModels": ["gemini-4-carbon", "gemini-4-hydrogen"],
+                    "defaultModelId": "gemini-4-carbon",
+                    "paidTierConfirmed": True,
+                },
+            )
+        )
+
+        with patch.dict(
+            os.environ,
+            {
+                "HUB_GEMINI_TRIAL_ENABLED": "1",
+                "HUB_GEMINI_TRIAL_USER_MONTHLY_LIMIT": "5",
+                "HUB_GEMINI_TRIAL_GLOBAL_MONTHLY_LIMIT": "60",
+            },
+        ):
+            # Both platformTrial and apiKey are exposed; free trial quota (>0) wins default route.
+            summary = self.client.get(
+                f"/api/v3/provider-connections/{self.f.vault}/summary?version=2",
+                headers=self.headers,
+            ).json()
+            gem = summary["providers"]["gemini"]
+            self.assertTrue(gem["tracks"]["apiKey"])
+            self.assertTrue(gem["tracks"]["platformTrial"])
+            self.assertEqual(gem["preferredRoute"], "platform_trial")
+
+            # Explicit api_key preference still overrides default.
+            set_api = self.client.put(
+                f"/api/v3/provider-connections/{self.f.vault}/gemini/route-preference",
+                headers=self.headers,
+                json={"contractVersion": CONTRACT_VERSION, "preferredRoute": "api_key"},
+            )
+            self.assertEqual(set_api.status_code, 200)
+            self.assertEqual(
+                self.client.get(
+                    f"/api/v3/provider-connections/{self.f.vault}/summary?version=2",
+                    headers=self.headers,
+                ).json()["providers"]["gemini"]["preferredRoute"],
+                "api_key",
+            )
+
+            # Reset explicit preference and exhaust monthly trial quota -> falls back to api_key.
+            month = month_key(self.fx.now)
+            self.store.transact(
+                lambda u: (
+                    u.delete(route_pref_path(self.f.owner, self.f.vault, "gemini")),
+                    u.put(
+                        trial_usage_path(month),
+                        {"month": month, "globalUsed": 5, "userUsed": {self.f.owner: 5}},
+                    ),
+                )
+            )
+            fallback = self.client.get(
+                f"/api/v3/provider-connections/{self.f.vault}/summary?version=2",
+                headers=self.headers,
+            ).json()["providers"]["gemini"]
+            self.assertTrue(fallback["tracks"]["platformTrial"])
+            self.assertTrue(fallback["tracks"]["apiKey"])
+            self.assertEqual(fallback["preferredRoute"], "api_key")
