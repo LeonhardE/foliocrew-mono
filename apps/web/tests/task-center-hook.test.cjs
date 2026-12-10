@@ -1476,3 +1476,94 @@ test("manual_intent, cancel, and refreshManual avoid detail flashes and redundan
     h.close();
   }
 });
+
+test("useTaskCenter surfaces supersededAssignments and keeps warm record visible during background refresh", async () => {
+  const realNow = Date.now;
+  let clock = 1_700_000_000_000;
+  Date.now = () => clock;
+  let refreshCount = 0;
+  let resolveRefresh;
+  const h = harness({
+    transport: (path) => {
+      if (!path.endsWith("/tasks/task_A")) return undefined;
+      refreshCount++;
+      if (refreshCount === 1) {
+        return Response.json({
+          taskId: "task_A",
+          taskVersion: 1,
+          executionEpoch: 1,
+          rules: { definition: { taskVersion: 1, executionEpoch: 1, ruleVersion: 1 } },
+          assignments: [
+            {
+              assignment: {
+                assignmentId: "a_muse",
+                provider: "muse",
+                status: "active",
+                assignmentVersion: 1,
+              },
+              plan: { currentAssignment: true },
+            },
+            {
+              assignment: {
+                assignmentId: "a_cgpt_old",
+                provider: "chatgpt",
+                status: "active",
+                assignmentVersion: 2,
+              },
+              plan: { currentAssignment: false },
+            },
+          ],
+        });
+      }
+      return new Promise((resolve) => {
+        resolveRefresh = resolve;
+      });
+    },
+  });
+  try {
+    let m = await h.ready();
+    assert.deepEqual(Array.from(m.executors.providers), ["muse"]);
+    assert.equal(m.supersededAssignments.length, 1);
+    assert.equal(m.supersededAssignments[0].assignment.provider, "chatgpt");
+
+    clock += 20_000;
+    const bgLoad = m.load("task_A");
+    await settle();
+    m = h.render();
+    assert.equal(m.executors.status, "ready");
+    assert.deepEqual(Array.from(m.executors.providers), ["muse"]);
+    assert.equal(m.loading, false);
+    resolveRefresh(
+      Response.json({
+        taskId: "task_A",
+        taskVersion: 1,
+        executionEpoch: 1,
+        rules: { definition: { taskVersion: 1, executionEpoch: 1, ruleVersion: 1 } },
+        assignments: [
+          {
+            assignment: {
+              assignmentId: "a_muse",
+              provider: "muse",
+              status: "active",
+              assignmentVersion: 1,
+            },
+            plan: { currentAssignment: true },
+          },
+          {
+            assignment: {
+              assignmentId: "a_cgpt_old",
+              provider: "chatgpt",
+              status: "active",
+              assignmentVersion: 2,
+            },
+            plan: { currentAssignment: false },
+          },
+        ],
+      }),
+    );
+    await bgLoad;
+  } finally {
+    Date.now = realNow;
+    h.close();
+  }
+});

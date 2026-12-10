@@ -288,7 +288,8 @@ export type ReadinessActionKind =
   | "configure_claude_routine"
   | "confirm_muse_setup"
   | "confirm_pickup"
-  | "resync_server_keys";
+  | "resync_server_keys"
+  | "sync_updated_connection";
 
 export type ExecutorReadinessItem = {
   assignmentId: string;
@@ -314,6 +315,7 @@ export type ExecutorReadinessItem = {
 
 export function computeExecutorReadiness({
   currentAssignments,
+  supersededAssignments = [],
   scheduled,
   activeRuleVersion,
   groupByProvider,
@@ -324,6 +326,7 @@ export function computeExecutorReadiness({
   connectionsPending = false,
 }: {
   currentAssignments: readonly Record<string, any>[];
+  supersededAssignments?: readonly Record<string, any>[];
   scheduled: boolean;
   activeRuleVersion?: number | null;
   groupByProvider: Partial<Record<string, ExecutorGroupView>>;
@@ -338,7 +341,7 @@ export function computeExecutorReadiness({
   for (const entry of readinessState?.items ?? []) {
     if (entry?.ack?.assignmentId) ackByAssignment.set(entry.ack.assignmentId, entry);
   }
-  return currentAssignments.map(({ assignment, plan }) => {
+  const activeItems = currentAssignments.map(({ assignment, plan }) => {
     const provider = assignment.provider as ProviderId;
     const g = groupByProvider[provider];
     const route = g
@@ -621,6 +624,52 @@ export function computeExecutorReadiness({
       confirmationKind: "conversational_pickup",
     });
   });
+
+  const activeProviders = new Set(activeItems.map((item) => item.provider));
+  const supersededItems: ExecutorReadinessItem[] = [];
+  for (const row of supersededAssignments) {
+    const assignment = row?.assignment;
+    if (!assignment?.provider || activeProviders.has(assignment.provider)) continue;
+    activeProviders.add(assignment.provider);
+    const provider = assignment.provider as ProviderId;
+    const g = groupByProvider[provider];
+    const route = g
+      ? defaultExecutionRoute(
+          g,
+          geminiTrial,
+          assignment.executionRoute as ExecutionRoute | undefined,
+        )
+      : ((assignment.executionRoute as ExecutionRoute) ?? "mcp");
+    const modelId = route === "api_key" ? (assignment.modelId ?? g?.defaultModelId ?? null) : null;
+    const hasActiveSlot = Boolean(
+      (g?.current &&
+        g.current.connection.status === "active" &&
+        ["active", "expiring"].includes(g.current.credential?.status ?? "")) ||
+      g?.tracks.apiKey ||
+      (provider === "gemini" && g?.tracks.platformTrial),
+    );
+    supersededItems.push({
+      assignmentId: String(assignment.assignmentId),
+      provider,
+      route,
+      modelId,
+      connectionId: String(assignment.credential?.connectionId ?? ""),
+      taskVersion: Number(assignment.taskVersion),
+      executionEpoch: Number(assignment.executionEpoch),
+      ruleVersion: Number(activeRuleVersion ?? assignment.ruleVersion),
+      assignmentVersion: Number(assignment.assignmentVersion),
+      tone: connectionsPending || hasActiveSlot ? "warning" : "negative",
+      source: null,
+      actionKind:
+        connectionsPending || hasActiveSlot ? "sync_updated_connection" : "reconnect_agent",
+      stale: true,
+      staleReasons: ["connection"],
+      autoWake: false,
+      canRevoke: false,
+      confirmationKind: null,
+    });
+  }
+  return [...activeItems, ...supersededItems];
 }
 
 export type ScheduleReadinessSummary = {

@@ -226,6 +226,7 @@ export function TaskCenterView({
     record = center.selectedRecord;
   const assignments: J[] = record?.assignments ?? [];
   const currentAssignments = center.currentAssignments;
+  const supersededAssignments: J[] = center.supersededAssignments ?? [];
   const chatgpt = currentAssignments.find(
     ({ assignment }) => assignment.provider === "chatgpt",
   )?.assignment;
@@ -399,6 +400,7 @@ export function TaskCenterView({
   );
   const readinessItems = computeExecutorReadiness({
     currentAssignments,
+    supersededAssignments,
     scheduled: Boolean(savedSchedule),
     activeRuleVersion: savedRules?.ruleVersion ?? null,
     groupByProvider,
@@ -660,7 +662,9 @@ export function TaskCenterView({
               modelId: desiredModel,
               multiTrack,
               includeModel,
-              allowReassign: false,
+              allowReassign: Boolean(
+                reviewed && reviewed.credential?.connectionId !== view.connection.connectionId,
+              ),
               serverSealedAgentKeysAction,
             };
           });
@@ -873,6 +877,9 @@ export function TaskCenterView({
               state,
               previous,
               packet: model.selectedPacket ?? undefined,
+              allowReassign: Boolean(
+                reviewed && reviewed.credential?.connectionId !== view.connection.connectionId,
+              ),
               beforePublish: (packet, context, reviewedAuthority) =>
                 syncAssignment(
                   context,
@@ -1269,6 +1276,189 @@ export function TaskCenterView({
     });
     setChecklistNotice(t("readiness.markedReadyNotice", { provider: providerName(item.provider) }));
   };
+  const syncSupersededProvider = async (item: ExecutorReadinessItem) => {
+    if (!selected || !persistent) return;
+    const view = available.find((v) => v.connection.provider === item.provider);
+    if (!view) {
+      if (!persistent.loaded) await persistent.reload?.();
+      else onNavigate?.("agents");
+      return;
+    }
+    const baseState = record ?? (await center.api(center.base(selected.taskId)));
+    const reviewed = baseState.assignments?.find(
+      (row: J) => row.assignment?.provider === item.provider,
+    )?.assignment;
+    const group = groupByProvider[item.provider];
+    const desiredRoute = resolvedTaskRoute(item.provider);
+    const desiredModel = resolvedTaskModel(item.provider, desiredRoute);
+    const multiTrack =
+      Boolean(group && resolveAvailableRoutes(group, persistent.geminiTrial).length > 1) ||
+      desiredRoute !== "mcp" ||
+      reviewed?.executionRoute !== undefined;
+    const includeModel =
+      (desiredRoute === "api_key" && desiredModel !== null) ||
+      (reviewed?.modelId !== undefined && desiredModel !== reviewed.modelId);
+    const needsSealed =
+      Boolean(savedSchedule) && (desiredRoute === "api_key" || desiredRoute === "platform_trial");
+    const serverSealedAgentKeysAction: "upsert" | "delete" | null = needsSealed
+      ? group?.tracks.hasServerSealedKeys
+        ? null
+        : "upsert"
+      : group?.tracks.hasServerSealedKeys
+        ? "delete"
+        : null;
+    const isOrchestratedOnly = Boolean(
+      selectedOrchestrated && !selectedOrchestrated.ownerTaskExists,
+    );
+    const previous = persistent.tasks.find((v) => v.taskId === selected.taskId)?.authority;
+    if (
+      typeof persistent.activateTaskBatch === "function" &&
+      typeof (center as any).hydrateBatchDetail === "function" &&
+      !isOrchestratedOnly
+    ) {
+      const batchOutcome = await persistent.activateTaskBatch({
+        selected,
+        packet: model.selectedPacket ?? undefined,
+        catalogueOptions: model.catalogue,
+        state: baseState,
+        previousLegacyAuthority: previous,
+        updateRules: false,
+        setRules: null,
+        removeAssignments: [],
+        providers: [
+          {
+            provider: item.provider as ProviderId,
+            connection: view.connection,
+            slot: persistent.providerStates?.[item.provider]?.slot ?? null,
+            executionRoute: desiredRoute,
+            modelId: desiredModel,
+            multiTrack,
+            includeModel,
+            allowReassign: true,
+            serverSealedAgentKeysAction,
+          },
+        ],
+      });
+      if (!batchOutcome) throw Error("task_activation_unconfirmed");
+      if ("error" in batchOutcome && batchOutcome.error) throw Error(batchOutcome.error);
+      if (batchOutcome.fallback === null && "response" in batchOutcome) {
+        await (center as any).hydrateBatchDetail(selected.taskId, batchOutcome.response.detail);
+        if (
+          batchOutcome.response.providerReceipts?.some(
+            (entry: J) => entry.serverSealedKeysStatus !== "unchanged",
+          )
+        )
+          void persistent.reload();
+        setChecklistNotice(
+          t("readiness.syncedConnectionNotice", { provider: providerName(item.provider) }),
+        );
+        return;
+      }
+    }
+    const routeChanged = multiTrack && (reviewed?.executionRoute ?? "mcp") !== desiredRoute;
+    const modelChanged = includeModel && (reviewed?.modelId ?? null) !== (desiredModel ?? null);
+    const result = await persistent.executeTaskActivation(async (controller, api, assert) => {
+      const syncAssignment = async (context: J, fingerprint: string) => {
+        assert();
+        const [current, slot] = await Promise.all([
+          center.api(center.base(selected.taskId)),
+          api(`/api/v3/provider-connections/${selected.vaultId}/${item.provider}`),
+        ]);
+        if (!slot.slot?.currentCredential) throw Error("connection_unavailable");
+        await center.command(
+          selected.taskId,
+          "set_assignment",
+          {
+            slot: slot.slot,
+            identityState: context.identityState,
+            authorityFingerprint: fingerprint,
+            ...(multiTrack ? { executionRoute: desiredRoute } : {}),
+            ...(includeModel ? { modelId: desiredModel } : {}),
+          },
+          current,
+          false,
+        );
+        assert();
+      };
+      if (isOrchestratedOnly) {
+        await controller.approveOrchestratedTask(view.connection, selected, {
+          beforeAssign: (context) =>
+            syncAssignment(
+              context,
+              reviewed?.authorityFingerprint ?? selectedOrchestrated!.envelopeFingerprint,
+            ),
+        });
+        return true;
+      }
+      await controller.approveTask(view.connection, selected, {
+        state: baseState,
+        previous,
+        packet: model.selectedPacket ?? undefined,
+        allowReassign: true,
+        beforePublish: (packet, context) => {
+          const sameConn = reviewed?.credential?.connectionId === view.connection.connectionId;
+          if (sameConn && !routeChanged && !modelChanged) return Promise.resolve();
+          return syncAssignment(
+            context,
+            packet.kind === "no_change" ? packet.authority.fingerprint : packet.fingerprint,
+          );
+        },
+      });
+      return true;
+    });
+    if (result !== true) throw Error("task_activation_unconfirmed");
+    if (needsSealed) {
+      await persistent.uploadServerSealedKeys?.(
+        item.provider as ProviderId,
+        undefined,
+        !group?.tracks.mcp,
+      );
+    } else if (group?.tracks.hasServerSealedKeys) {
+      await persistent.deleteServerSealedKeys?.(item.provider as ProviderId);
+    }
+    await (
+      center.load as (task: string, force?: boolean, preferCombined?: boolean) => Promise<unknown>
+    )(selected.taskId, true, true);
+    void persistent.reload();
+    setChecklistNotice(
+      t("readiness.syncedConnectionNotice", { provider: providerName(item.provider) }),
+    );
+  };
+  const startTestRunAndCopyPhrase = async (item: ExecutorReadinessItem) => {
+    if (!selected || checklistBusyProvider) return;
+    setChecklistBusyProvider(item.provider);
+    setLocalError("");
+    setChecklistNotice("");
+    try {
+      const alreadyWaiting = Boolean(
+        currentRequest?.snapshot?.executors?.some(
+          (e: J) =>
+            e.assignmentId === item.assignmentId &&
+            (e.stage === "waiting" || e.stage === "running"),
+        ),
+      );
+      if (!alreadyWaiting) {
+        if (!canStartRun) throw Error("manual_not_sent");
+        await center.command(selected.taskId, "manual_intent", [item.assignmentId]);
+      }
+      const phrase = localizedPickupPhrase(locale);
+      try {
+        await navigator.clipboard.writeText(phrase);
+      } catch {
+        // Keep the queued notice visible even if clipboard access is blocked.
+      }
+      setChecklistNotice(
+        t("readiness.testRunQueuedNotice", {
+          provider: providerName(item.provider),
+          phrase,
+        }),
+      );
+    } catch (e) {
+      setLocalError(e instanceof Error ? e.message : "request_failed");
+    } finally {
+      setChecklistBusyProvider(null);
+    }
+  };
   const verifyChecklistItem = async (item: ExecutorReadinessItem) => {
     if (!selected || checklistBusyProvider) return;
     setChecklistBusyProvider(item.provider);
@@ -1276,6 +1466,10 @@ export function TaskCenterView({
     setChecklistNotice("");
     setChatgptWorkFallbackPrompt(null);
     try {
+      if (item.actionKind === "sync_updated_connection") {
+        await syncSupersededProvider(item);
+        return;
+      }
       if (item.actionKind === "approve_consent") {
         await approvePendingConsent([item.provider]);
         return;
@@ -1491,8 +1685,11 @@ export function TaskCenterView({
           e.stage === "waiting",
       ),
     );
+  const museIsV4 = Boolean(groupByProvider.muse?.tracks.hasTokenSealedKeys);
   const manualPrompt = (requestId: string) =>
-    t("museManualPrompt", { task: task!, request: requestId });
+    museIsV4
+      ? t("museManualPromptV4", { task: task!, phrase: localizedPickupPhrase(locale) })
+      : t("museManualPrompt", { task: task!, request: requestId });
   const prepareMuseRun = async () => {
     if (!task || !muse || busy || !canStartRun) return;
     try {
@@ -2442,7 +2639,9 @@ export function TaskCenterView({
                       removals.current.clear();
                       const initialRoutes: Record<string, ExecutionRoute> = {};
                       const initialModels: Record<string, string> = {};
-                      for (const { assignment } of currentAssignments) {
+                      const seedAssignments = [...currentAssignments, ...supersededAssignments];
+                      for (const { assignment } of seedAssignments) {
+                        if (initialRoutes[assignment.provider]) continue;
                         const g = persistent?.loaded
                           ? groupByProvider[assignment.provider]
                           : undefined;
@@ -2462,10 +2661,15 @@ export function TaskCenterView({
                             initialModels[assignment.provider] = assignment.modelId;
                         }
                       }
+                      const activeSupersededProviders = supersededAssignments
+                        .map((row) => row.assignment.provider as string)
+                        .filter((p) => available.some((v) => v.connection.provider === p));
                       setTaskRoutes(initialRoutes);
                       setTaskModels(initialModels);
                       setScheduledRiskConfirmed(false);
-                      setProviders(center.executors.providers);
+                      setProviders([
+                        ...new Set([...center.executors.providers, ...activeSupersededProviders]),
+                      ]);
                       setMode("edit");
                       setStep(1);
                     }}
@@ -2651,40 +2855,101 @@ export function TaskCenterView({
                                           })}
                                         </p>
                                         {item.actionKind === "configure_claude_routine" && (
-                                          <div className={styles.inlineRoutineForm}>
-                                            <label>
+                                          <div className={styles.readinessOptionGrid}>
+                                            <div className={styles.readinessOptionBox}>
+                                              <strong>{t("readiness.claudeAutoTitle")}</strong>
+                                              <ol className={styles.readinessSteps}>
+                                                <li>
+                                                  <span>
+                                                    {t("readiness.claudeAutoStep1", {
+                                                      phrase: localizedPickupPhrase(locale),
+                                                    })}
+                                                  </span>
+                                                  <div className={styles.readinessStepRow}>
+                                                    <a
+                                                      className={styles.buttonLink}
+                                                      href="https://claude.ai/code/routines"
+                                                      target="_blank"
+                                                      rel="noopener noreferrer"
+                                                    >
+                                                      {t("readiness.openClaudeRoutines")}
+                                                    </a>
+                                                  </div>
+                                                </li>
+                                                <li>
+                                                  <span>{t("readiness.claudeAutoStep2")}</span>
+                                                  <div className={styles.inlineRoutineForm}>
+                                                    <div className={styles.inlineRoutineRow}>
+                                                      <input
+                                                        type="text"
+                                                        aria-label={t(
+                                                          "readiness.inlineRoutineLabel",
+                                                        )}
+                                                        value={inlineRoutineCurl}
+                                                        placeholder={t(
+                                                          "readiness.inlineRoutinePlaceholder",
+                                                        )}
+                                                        onChange={(e) =>
+                                                          setInlineRoutineCurl(e.target.value)
+                                                        }
+                                                      />
+                                                      <button
+                                                        type="button"
+                                                        disabled={
+                                                          savingRoutineInline ||
+                                                          !inlineRoutineCurl.trim()
+                                                        }
+                                                        onClick={() => void submitInlineRoutine()}
+                                                      >
+                                                        {t("readiness.inlineRoutineSave")}
+                                                      </button>
+                                                    </div>
+                                                    {inlineRoutineError && (
+                                                      <small role="alert">
+                                                        {inlineRoutineError}
+                                                      </small>
+                                                    )}
+                                                  </div>
+                                                </li>
+                                              </ol>
+                                            </div>
+                                            <div className={styles.readinessOptionBox}>
+                                              <strong>{t("readiness.claudeManualTitle")}</strong>
                                               <small className={styles.hint}>
-                                                {t("readiness.inlineRoutineLabel")}
+                                                {t("readiness.claudeManualTimingHint")}
                                               </small>
-                                              <div className={styles.inlineRoutineRow}>
-                                                <input
-                                                  type="text"
-                                                  value={inlineRoutineCurl}
-                                                  placeholder={t(
-                                                    "readiness.inlineRoutinePlaceholder",
-                                                  )}
-                                                  onChange={(e) =>
-                                                    setInlineRoutineCurl(e.target.value)
-                                                  }
-                                                />
-                                                <button
-                                                  type="button"
-                                                  disabled={
-                                                    savingRoutineInline || !inlineRoutineCurl.trim()
-                                                  }
-                                                  onClick={() => void submitInlineRoutine()}
+                                              <PickupPhraseCard
+                                                provider={label}
+                                                phrase={localizedPickupPhrase(locale)}
+                                              />
+                                              <div className={styles.readinessStepRow}>
+                                                {currentAssignments.some(
+                                                  (row) =>
+                                                    row.assignment.assignmentId ===
+                                                    item.assignmentId,
+                                                ) && (
+                                                  <button
+                                                    type="button"
+                                                    disabled={
+                                                      isBusyItem || (!canStartRun && !running)
+                                                    }
+                                                    onClick={() =>
+                                                      void startTestRunAndCopyPhrase(item)
+                                                    }
+                                                  >
+                                                    {t("readiness.queueTestRunAndCopy")}
+                                                  </button>
+                                                )}
+                                                <a
+                                                  className={styles.buttonLink}
+                                                  href="https://claude.ai/new"
+                                                  target="_blank"
+                                                  rel="noopener noreferrer"
                                                 >
-                                                  {t("readiness.inlineRoutineSave")}
-                                                </button>
+                                                  {t("readiness.openClaudeChat")}
+                                                </a>
                                               </div>
-                                            </label>
-                                            {inlineRoutineError && (
-                                              <small role="alert">{inlineRoutineError}</small>
-                                            )}
-                                            <PickupPhraseCard
-                                              provider={label}
-                                              phrase={localizedPickupPhrase(locale)}
-                                            />
+                                            </div>
                                           </div>
                                         )}
                                         {item.actionKind === "confirm_muse_setup" &&
@@ -2699,29 +2964,83 @@ export function TaskCenterView({
                                                   schedule: formatSchedule(savedSchedule),
                                                 })}
                                               />
-                                              <details className={styles.legacyMuseDetails}>
-                                                <summary>{t("readiness.museLegacyToggle")}</summary>
-                                                <MusePrompt
-                                                  key={`${task}-legacy-${locale}`}
-                                                  label={t("scheduleInstruction")}
-                                                  text={t("museSchedulePrompt", {
-                                                    task,
-                                                    schedule: formatSchedule(savedSchedule),
-                                                  })}
-                                                />
-                                              </details>
+                                              {!museIsV4 && (
+                                                <details className={styles.legacyMuseDetails}>
+                                                  <summary>
+                                                    {t("readiness.museLegacyToggle")}
+                                                  </summary>
+                                                  <MusePrompt
+                                                    key={`${task}-legacy-${locale}`}
+                                                    label={t("scheduleInstruction")}
+                                                    text={t("museSchedulePrompt", {
+                                                      task,
+                                                      schedule: formatSchedule(savedSchedule),
+                                                    })}
+                                                  />
+                                                </details>
+                                              )}
+                                              {currentAssignments.some(
+                                                (row) =>
+                                                  row.assignment.assignmentId === item.assignmentId,
+                                              ) && (
+                                                <div className={styles.readinessStepRow}>
+                                                  <button
+                                                    type="button"
+                                                    disabled={
+                                                      isBusyItem || (!canStartRun && !running)
+                                                    }
+                                                    onClick={() =>
+                                                      void startTestRunAndCopyPhrase(item)
+                                                    }
+                                                  >
+                                                    {t("readiness.queueTestRunAndCopy")}
+                                                  </button>
+                                                </div>
+                                              )}
                                             </>
                                           )}
                                         {item.actionKind === "confirm_pickup" && (
-                                          <PickupPhraseCard
-                                            provider={label}
-                                            phrase={localizedPickupPhrase(locale)}
-                                          />
+                                          <>
+                                            <PickupPhraseCard
+                                              provider={label}
+                                              phrase={localizedPickupPhrase(locale)}
+                                            />
+                                            {currentAssignments.some(
+                                              (row) =>
+                                                row.assignment.assignmentId === item.assignmentId,
+                                            ) && (
+                                              <div className={styles.readinessStepRow}>
+                                                <button
+                                                  type="button"
+                                                  disabled={
+                                                    isBusyItem || (!canStartRun && !running)
+                                                  }
+                                                  onClick={() =>
+                                                    void startTestRunAndCopyPhrase(item)
+                                                  }
+                                                >
+                                                  {t("readiness.queueTestRunAndCopy")}
+                                                </button>
+                                              </div>
+                                            )}
+                                          </>
                                         )}
                                         {chatgptWorkFallbackPrompt?.assignmentId ===
                                           item.assignmentId && (
                                           <div className={styles.notice} role="status">
                                             <span>{t("readiness.chatgptWorkStillMissing")}</span>
+                                            {currentAssignments.some(
+                                              (row) =>
+                                                row.assignment.assignmentId === item.assignmentId,
+                                            ) && (
+                                              <button
+                                                type="button"
+                                                disabled={isBusyItem || (!canStartRun && !running)}
+                                                onClick={() => void startTestRunAndCopyPhrase(item)}
+                                              >
+                                                {t("readiness.queueTestRunAndCopy")}
+                                              </button>
+                                            )}
                                             <button
                                               type="button"
                                               disabled={isBusyItem}
@@ -2749,15 +3068,6 @@ export function TaskCenterView({
                                               {t("goToAgents")}
                                             </button>
                                           )}
-                                          {item.actionKind === "configure_claude_routine" && (
-                                            <a
-                                              href="https://claude.ai/code/routines"
-                                              target="_blank"
-                                              rel="noopener noreferrer"
-                                            >
-                                              {t("readiness.openClaudeRoutines")}
-                                            </a>
-                                          )}
                                           <button
                                             type="button"
                                             className={styles.primary}
@@ -2770,7 +3080,9 @@ export function TaskCenterView({
                                                 ? t("approveConsentAction")
                                                 : item.actionKind === "resync_server_keys"
                                                   ? t("readiness.resyncKeysAction")
-                                                  : t("readiness.verifyAndMarkReady")}
+                                                  : item.actionKind === "sync_updated_connection"
+                                                    ? t("readiness.syncConnectionAction")
+                                                    : t("readiness.verifyAndMarkReady")}
                                           </button>
                                         </div>
                                       </>
@@ -2889,7 +3201,8 @@ export function TaskCenterView({
                       (!museHasApiKey || (muse.executionRoute ?? "mcp") === "mcp") &&
                       center.enabled &&
                       writable &&
-                      selected.status === "active" && (
+                      selected.status === "active" &&
+                      !(museIsV4 && Boolean(savedSchedule) && !waitingForMuse(currentRequest)) && (
                         <section
                           className={styles.museInstructions}
                           aria-label={t("museInstructions")}
@@ -3083,7 +3396,19 @@ export function TaskCenterView({
         onClose={() => setChoosingRun(false)}
       >
         <div className={styles.form}>
-          <p className={styles.hint}>{t("workRunHint")}</p>
+          <p className={styles.hint}>
+            {t(
+              directRun.some(
+                (a) =>
+                  runAgents.includes(a.assignment.assignmentId) &&
+                  a.assignment.provider === "chatgpt" &&
+                  resolvedRunRoute(a.assignment) === "mcp" &&
+                  work.state === "ready",
+              )
+                ? "workRunHint"
+                : "requestRunHint",
+            )}
+          </p>
           {runConnectionsPending ? (
             <LoadingIndicator busy hasContent={false} label={t("loading")} />
           ) : (

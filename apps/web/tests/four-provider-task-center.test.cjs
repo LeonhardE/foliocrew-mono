@@ -2462,3 +2462,211 @@ test("TaskCenterPanel preserves Gemini platform_trial across lazy agent summary 
   assert.equal(staleStep2Route, "platform_trial");
   assert.equal(staleStep2Label, "Platform Trial (5/5 left this month)");
 });
+
+test("TaskCenterPanel renders Claude Option 1/Option 2, 1-click ChatGPT sync, and neutral run modal hint", async () => {
+  const messages = require("../messages/en.json");
+  const pState = makeProviderPersistentState();
+  pState.providerStates.claude.routineTrigger = { configured: false };
+  pState.providerStates.claude.dispatchMode = "conversational_pickup";
+  pState.providerStates.claude.autoWakeStatus = null;
+  pState.views = pState.views.map((v) =>
+    v.connection.provider === "chatgpt"
+      ? {
+          ...v,
+          connection: { ...v.connection, connectionId: "conn_chatgpt_new" },
+          credential: {
+            ...v.credential,
+            reference: {
+              connectionId: "conn_chatgpt_new",
+              clientId: "mcpv4_chatgpt",
+              credentialGeneration: 1,
+              credentialFingerprint: "a".repeat(64),
+            },
+          },
+        }
+      : v,
+  );
+  pState.providerStates.chatgpt.slot.currentCredential.connectionId = "conn_chatgpt_new";
+
+  const commandCalls = [];
+  const batchCalls = [];
+  const copied = [];
+  const watchlistBinding = {
+    ref: {
+      kind: "watchlist",
+      sourceService: "user",
+      resourceId: "ur_watch_1",
+      incarnation: "inc_1",
+    },
+    sourceEpoch: 1,
+  };
+  const schedule = {
+    frequency: "daily",
+    days: [],
+    localTime: "22:00",
+    timeZone: "America/Toronto",
+  };
+  const claudeAssignment = {
+    assignment: {
+      assignmentId: "assign_claude",
+      assignmentVersion: 1,
+      provider: "claude",
+      status: "active",
+      taskVersion: 1,
+      executionEpoch: 1,
+      ruleVersion: 1,
+      lifecycleEpoch: 1,
+      authorityFingerprint: "f".repeat(64),
+      credential: { connectionId: "conn_claude" },
+      executionRoute: "mcp",
+    },
+    plan: { currentAssignment: true },
+  };
+  const supersededChatgpt = {
+    assignment: {
+      assignmentId: "assign_chatgpt_old",
+      assignmentVersion: 2,
+      provider: "chatgpt",
+      status: "active",
+      taskVersion: 1,
+      executionEpoch: 1,
+      ruleVersion: 1,
+      lifecycleEpoch: 1,
+      authorityFingerprint: "e".repeat(64),
+      credential: { connectionId: "conn_chatgpt_old" },
+      executionRoute: "mcp",
+    },
+    plan: { currentAssignment: false },
+  };
+  const centerState = {
+    taskId: "task_alpha",
+    taskVersion: 1,
+    executionEpoch: 1,
+    rules: {
+      definition: {
+        taskVersion: 1,
+        executionEpoch: 1,
+        ruleVersion: 1,
+        lifecycleEpoch: 1,
+        definitionVersion: 1,
+        status: "active",
+        schedule,
+      },
+    },
+    assignments: [claudeAssignment, supersededChatgpt],
+  };
+
+  let hydrated = 0;
+  let tree;
+  renderTaskCenter("en", {
+    bindings: [watchlistBinding],
+    modelPatch: {
+      selected: {
+        taskId: "task_alpha",
+        vaultId: "vault_1",
+        status: "active",
+        taskVersion: 1,
+        executionEpoch: 1,
+        resourceBindings: [watchlistBinding],
+      },
+      catalogue: [
+        {
+          key: "watchlist:ur_watch_1",
+          kind: "watchlist",
+          state: "active",
+          selectable: true,
+          binding: watchlistBinding,
+        },
+      ],
+    },
+    selectedRecord: centerState,
+    currentAssignments: [claudeAssignment],
+    centerPatch: {
+      supersededAssignments: [supersededChatgpt],
+      api: async () => centerState,
+      command: async (taskId, action, payload) => {
+        commandCalls.push({ taskId, action, payload });
+        return {};
+      },
+      hydrateBatchDetail: async () => {
+        hydrated++;
+      },
+    },
+    persistent: {
+      ...pState,
+      activateTaskBatch: async (args) => {
+        batchCalls.push(args);
+        return {
+          fallback: null,
+          response: { detail: { state: centerState }, providerReceipts: [] },
+        };
+      },
+    },
+    workState: "needs_subscription",
+    navigator: {
+      clipboard: {
+        writeText: async (text) => {
+          copied.push(text);
+        },
+      },
+    },
+    interact(draw) {
+      tree = draw();
+      const routinesLink = all(
+        tree,
+        (n) => n.type === "a" && n.props.href === "https://claude.ai/code/routines",
+      );
+      assert.equal(routinesLink.length, 1);
+      assert.equal(routinesLink[0].props.className, "buttonLink");
+      const claudeChatLink = all(
+        tree,
+        (n) => n.type === "a" && n.props.href === "https://claude.ai/new",
+      );
+      assert.equal(claudeChatLink.length, 1);
+      assert.equal(claudeChatLink[0].props.className, "buttonLink");
+
+      const queueBtn = all(
+        tree,
+        (n) =>
+          n.type === "button" &&
+          n.props.children === messages.taskCenter.readiness.queueTestRunAndCopy,
+      )[0];
+      assert.ok(queueBtn);
+      queueBtn.props.onClick();
+
+      const syncBtn = all(
+        tree,
+        (n) =>
+          n.type === "button" &&
+          n.props.children === messages.taskCenter.readiness.syncConnectionAction,
+      )[0];
+      assert.ok(syncBtn);
+      syncBtn.props.onClick();
+
+      const reqBtn = all(
+        tree,
+        (n) => n.type === "button" && n.props.children === messages.taskCenter.requestRun,
+      )[0];
+      reqBtn.props.onClick();
+      tree = draw();
+      return tree;
+    },
+  });
+
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.ok(
+    commandCalls.some((c) => c.action === "manual_intent" && c.payload[0] === "assign_claude"),
+  );
+  assert.ok(copied.includes("Run my due Foliocrew tasks"));
+  assert.equal(batchCalls.length, 1);
+  assert.equal(batchCalls[0].providers[0].provider, "chatgpt");
+  assert.equal(batchCalls[0].providers[0].allowReassign, true);
+  assert.equal(hydrated, 1);
+  const runDialog = all(
+    tree,
+    (n) => n.props?.id === "task-run-choice" && n.props?.open === true,
+  )[0];
+  assert.ok(runDialog);
+  assert.match(JSON.stringify(runDialog), /Personal API keys and Platform Trial run immediately/);
+});

@@ -813,10 +813,14 @@ test("ChatGPT background auto-run uses an inline collapsible drawer matching Cla
         ).length,
         0,
       );
+      assert.doesNotMatch(
+        enMessages.workSubscriptionPromptV4,
+        /client\.mjs|beginAssigned|dueAssigned/,
+      );
       const [promptArea] = all(chatgptCard, (n) => n.type === "textarea");
       assert.ok(promptArea);
       assert.equal(promptArea.props.readOnly, true);
-      assert.equal(promptArea.props.value, enMessages.workSubscriptionPrompt);
+      assert.equal(promptArea.props.value, enMessages.workSubscriptionPromptV4);
       const openLink = all(
         chatgptCard,
         (n) => n.type === "a" && n.props.href === "https://chatgpt.com/",
@@ -829,7 +833,30 @@ test("ChatGPT background auto-run uses an inline collapsible drawer matching Cla
       )[0];
       assert.ok(copyBtn);
       await copyBtn.props.onClick();
-      assert.deepEqual(writes, [enMessages.workSubscriptionPrompt]);
+      assert.deepEqual(writes, [enMessages.workSubscriptionPromptV4]);
+    },
+  });
+
+  await renderPanel("en", {
+    model: {
+      ...chatgptModel,
+      providerStates: {
+        chatgpt: makeV2ProviderState({
+          tracks: {
+            mcp: true,
+            apiKey: false,
+            platformTrial: false,
+            hasTokenSealedKeys: false,
+            hasServerSealedKeys: false,
+          },
+        }),
+      },
+    },
+    workSubscription: { state: "needs_subscription", refresh() {} },
+    interact(view) {
+      const chatgptCard = all(view(), (n) => n.type === "article")[1];
+      const [promptArea] = all(chatgptCard, (n) => n.type === "textarea");
+      assert.equal(promptArea.props.value, enMessages.workSubscriptionPrompt);
     },
   });
 

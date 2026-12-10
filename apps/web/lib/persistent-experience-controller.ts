@@ -59,6 +59,7 @@ type TaskActivation = {
   state?: Json;
   previous?: Json;
   packet?: Json;
+  allowReassign?: boolean;
   beforePublish: (packet: Json, context: Json, authority: Json | null) => Promise<void>;
 };
 export type PersistentConnectionView = {
@@ -928,7 +929,7 @@ export class PersistentExperienceController {
       connection,
       [{ taskId: metadata.taskId, packet }],
       null,
-      false,
+      Boolean(options.allowReassign),
       options,
       catalogue,
       reviewedContext,
