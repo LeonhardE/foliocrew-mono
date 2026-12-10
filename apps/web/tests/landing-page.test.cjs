@@ -222,9 +222,10 @@ test("landing index.html preserves build placeholder, general-purpose positionin
   assert.equal(html.split("__FOLIOCREW_WORKSPACE_URL__").length, 2);
   assert.ok(html.includes("<title>Foliocrew — Your own AI agents, one private workspace</title>"));
   assert.equal(/<title>[^<]*(4 providers|investment research)[^<]*<\/title>/i.test(html), false);
-  assert.ok(html.includes("./landing.css?v=14"));
-  assert.ok(html.includes("./flow-stage.js?v=14"));
-  assert.ok(html.includes("./landing.js?v=14"));
+  assert.ok(html.includes("./landing.css?v=15"));
+  assert.ok(html.includes("./flow-stage.js?v=15"));
+  assert.ok(html.includes("./landing.js?v=15"));
+  assert.equal(html.includes('class="header-cta"'), false);
 
   // Zero inline script bodies, zero inline event handlers, zero inline styles, zero remote assets
   assert.equal(/<script(?![^>]*\bsrc=)[^>]*>/i.test(html), false);
