@@ -1560,7 +1560,8 @@ export function TaskCenterView({
   const hasChatGptPaidOrMcp = Boolean(
     groupByProvider.chatgpt?.tracks.apiKey ||
     groupByProvider.chatgpt?.tracks.mcp ||
-    currentAssignments.some((row) => row.assignment.provider === "chatgpt"),
+    currentAssignments.some((row) => row.assignment.provider === "chatgpt") ||
+    supersededAssignments.some((row) => row.assignment.provider === "chatgpt"),
   );
   const copyFreePacketAndOpen = async () => {
     if (!selected || !form || busy) return;
@@ -2774,7 +2775,10 @@ export function TaskCenterView({
                                 const isBusyItem =
                                   busy ||
                                   checklistBusyProvider === item.provider ||
-                                  (item.provider === "chatgpt" && work.state === "checking");
+                                  (item.actionKind === "enable_chatgpt_work" &&
+                                    work.state === "checking") ||
+                                  (item.actionKind === "sync_updated_connection" &&
+                                    runConnectionsPending);
                                 const routeTag = item.modelId
                                   ? `${item.modelId}`
                                   : item.route === "platform_trial"
@@ -2813,7 +2817,7 @@ export function TaskCenterView({
                                               : item.provider === "gemini" &&
                                                   item.route === "platform_trial"
                                                 ? t("readiness.readySummary.platform_trial", {
-                                                    remaining: item.trialRemaining ?? 0,
+                                                    remaining: item.trialRemaining ?? "—",
                                                     limit: item.trialLimit ?? 5,
                                                   })
                                                 : item.route === "api_key"
@@ -3202,7 +3206,11 @@ export function TaskCenterView({
                       center.enabled &&
                       writable &&
                       selected.status === "active" &&
-                      !(museIsV4 && Boolean(savedSchedule) && !waitingForMuse(currentRequest)) && (
+                      !(
+                        (museIsV4 || runConnectionsPending) &&
+                        Boolean(savedSchedule) &&
+                        !waitingForMuse(currentRequest)
+                      ) && (
                         <section
                           className={styles.museInstructions}
                           aria-label={t("museInstructions")}
@@ -3287,6 +3295,7 @@ export function TaskCenterView({
                       selected.status === "active" &&
                       center.enabled &&
                       Boolean(persistent) &&
+                      !runConnectionsPending &&
                       !hasChatGptPaidOrMcp && (
                         <section className={styles.freeFallback} aria-label={t("chatgptFreeTitle")}>
                           <strong>{t("chatgptFreeTitle")}</strong>

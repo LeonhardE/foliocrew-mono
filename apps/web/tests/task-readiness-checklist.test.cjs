@@ -297,4 +297,28 @@ test("computeExecutorReadiness surfaces reconnected superseded assignments for 1
   assert.equal(byProvider.claude.actionKind, "reconnect_agent");
   const summary = helpers.summarizeScheduleReadiness(items, true);
   assert.equal(summary.needSetupCount, 3);
+
+  // While connectionsPending is true and geminiTrial is not yet loaded (null),
+  // computeExecutorReadiness must not flash upgrade_gemini_byok (0/5 blocked).
+  const pendingItems = helpers.computeExecutorReadiness({
+    currentAssignments: [
+      makeAssignment("gemini", { assignment: { executionRoute: "platform_trial" } }),
+    ],
+    supersededAssignments: [],
+    scheduled: true,
+    activeRuleVersion: 3,
+    groupByProvider: {
+      gemini: makeGroup("gemini", {
+        tracks: { mcp: false, apiKey: false, platformTrial: true, hasServerSealedKeys: false },
+      }),
+    },
+    workState: "checking",
+    geminiTrial: null,
+    pendingConsentProviders: [],
+    readinessState: null,
+    connectionsPending: true,
+  });
+  assert.equal(pendingItems[0].tone, "positive");
+  assert.equal(pendingItems[0].actionKind, "none");
+  assert.equal(pendingItems[0].trialRemaining, undefined);
 });
