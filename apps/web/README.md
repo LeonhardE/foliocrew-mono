@@ -54,7 +54,7 @@ admission. The browser receives both switches with the existing owner configurat
 
 ## Public introduction
 
-Build the static four-agent introduction (`apps/web/landing/`, including `/privacy` and `/terms` static pages) independently of the signed-in workspace. Set
+Build the static general-purpose introduction (`apps/web/landing/`, including `/privacy` and `/terms` static pages) independently of the signed-in workspace. Set
 `FOLIOCREW_WORKSPACE_URL` to the accepted public HTTPS workspace URL and provide a new
 output directory. From the repository root:
 
@@ -64,4 +64,4 @@ FOLIOCREW_WORKSPACE_URL=https://workspace.example.com/market \
 ```
 
 Preview and serve the resulting directory as static files. A production release injects
-its reviewed URL. The page and research demo use local assets and fictional data.
+its reviewed URL. The page and task workbench preview use local assets and sample data.
