@@ -11,29 +11,30 @@ signed-in browser session, including supported refreshes and tabs. Explicit sign
 
 ## Running tasks with an Agent
 
-Start in **Agent management** to connect Muse or ChatGPT Work. The setup dialog includes the
-connector address, a link to the host, and instructions in English, Simplified Chinese and
-Traditional Chinese. In **Tasks**, choose the resources and executor. Reports appear under
-**Results** on the task that requested them. [Agent connection guide](apps/web/docs/agent-integration.md)
+Start in **Agent management** (`/agents`) to connect or configure any of the four supported providers (**Muse**, **ChatGPT**, **Claude**, and **Gemini**). Setup flows provide connector endpoints (MCP v4 at `/mcp/v4` and `/oauth/v4`, including optional branded edge origin `https://mcp.foliocrew.app`, allowlisted DCR, single-hop OAuth, and 8-tool bidirectional orchestration), BYOK API key management, Claude Routine triggers, and Gemini platform free-trial controls with instructions in English, Simplified Chinese, and Traditional Chinese. In **Tasks** (`/tasks`), select resources and one or more executors (including batch multi-executor activation and checklist readiness confirmation); reports appear under **Results** on the task that requested them. [Agent connection guide](apps/web/docs/agent-integration.md)
 
-| Executor     | How to start a report                                                                                                                                            | What has been verified                                                                                                                                                                                                          |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Muse         | Copy the task's manual or schedule instructions into the connected Muse conversation and send them. Both ask Muse to write the report back to the original task. | The task page provides both instructions. An ordinary custom connection has yet to demonstrate unattended pickup from Foliocrew alone.                                                                                          |
-| ChatGPT Work | Confirm the Work event subscription during initial setup. Then use **Run now** or save a schedule in Foliocrew.                                                  | A manual run and a separate scheduled run returned reports to the same isolated QA task with both test pages closed and no per-run approval. Continued delivery across days and subscription renewal is still under validation. |
+| Executor | How to configure & run                                                                                                                                                                        | Execution routes & verified capabilities                                                                                                                                                                                                                                           |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Muse     | Connect via MCP and confirm readiness; copy manual/schedule instructions or send the conversational pickup phrase (`运行我的 Foliocrew 待办`).                                                | Interactive MCP v4/v3 pickup; reports write back encrypted directly to the Owner's task.                                                                                                                                                                                           |
+| ChatGPT  | Connect via ChatGPT Work (confirming the `foliocrew.task_due` subscription during initial setup), run via conversational pickup, import local reports, or configure a personal API key.       | Work background event wake (`foliocrew.task_due`) verified end-to-end with browser pages closed, manual/conversational pickup, Owner-encrypted `manual_local_import`, and optional BYOK API key.                                                                                   |
+| Claude   | Connect via MCP and configure a Claude Routine `/fire` API trigger (Claude Pro/Max) for auto-wake, or use conversational pickup / Claude built-in schedules, or configure a personal API key. | MCP v4 8-tool orchestration, Claude Routine `/fire` auto-wake dispatch, conversational pickup/built-in schedules, and optional BYOK API key.                                                                                                                                       |
+| Gemini   | Use platform free trial auto-wake (`Vertex AI`) and/or bind a personal Gemini API key (`BYOK`).                                                                                               | Automatic platform free trial (default `5` runs/month per user, `60`/month global pool); even when a personal API key is configured, remaining free trial quota is used first before falling back to the personal API key on exhaustion (unless `api_key` is explicitly selected). |
 
 Approved resource changes synchronize while the owner's workspace is unlocked. Background runs
 can use synchronized versions within the task's authorization. [Agent Hub runtime](services/agent-hub-service/docs/runtime.md)
 
 ## Workspace
 
-| Page              | Purpose                                                         |
-| ----------------- | --------------------------------------------------------------- |
-| `/` and `/market` | Public instruments, search, daily charts and market data status |
-| `/resources`      | Holdings imports, watchlists and followed YouTube channels      |
-| `/tasks`          | Task instructions, resources, schedules, run status and reports |
-| `/agents`         | Connect an executor and review its authorization                |
-| `/inbox`          | Compatibility route to Tasks for existing report links          |
-| `/settings`       | Preferences, Passkey recovery, library keys and devices         |
+| Page                 | Purpose                                                                                             |
+| -------------------- | --------------------------------------------------------------------------------------------------- |
+| `/` and `/market`    | Public instruments, search, daily charts and market data status                                     |
+| `/resources`         | Holdings imports (plus cash balance & sorting), watchlists and followed YouTube channels            |
+| `/resources/history` | Holdings edit history, historical snapshot restore, and encrypted per-snapshot edit notes           |
+| `/tasks`             | Multi-executor task instructions, resources, schedules, readiness checklist, run status and reports |
+| `/agents`            | Connect/configure four providers (MCP, BYOK, Claude Routine, Gemini trial) and review authorization |
+| `/inbox`             | Compatibility route to Tasks for existing report links                                              |
+| `/settings`          | Preferences, Passkey recovery, library keys, devices, and invite-only access request/admin controls |
+| `/privacy`           | Redirects to the public privacy policy (`https://foliocrew.app/privacy/`)                           |
 
 Daily prices come from yfinance with explicit cache freshness and unavailable states. They are not
 exchange-grade real-time quotes. Mock data requires explicit local configuration and never silently
@@ -48,14 +49,16 @@ and feature boundaries. Ordinary Web delivery still trusts the frontend publishe
 ## Repository structure
 
 ```text
-apps/web/                        Next.js frontend and private owner request forwarding
+apps/web/                        Next.js frontend, public landing assets, and private owner request forwarding
 packages/encrypted-workspace/    Shared browser cryptographic contracts
-services/market-data-service/    Public instruments, prices, charts and shared market cache
-services/user-service/           Verified identity and private watchlist membership
+packages/executor-trust/         Retired executor trust third-party notices tombstone
+services/market-data-service/    Public instruments, prices, charts, valuation inputs and shared market cache
+services/user-service/           Verified identity, watchlists, workspace invitations and private resource authority
 services/config-service/         Versioned private preferences
-services/portfolio-service/      Encrypted holdings snapshots and source lifecycle
-services/agent-hub-service/      Vaults, tasks, agent authority, Runs, results and Inbox
-services/common/                 Shared Python authentication and encrypted wire contracts
+services/portfolio-service/      Encrypted holdings snapshots, history/notes and source lifecycle
+services/agent-hub-service/      Vaults, tasks, four-provider orchestration, BYOK/trial dispatch, Runs and results
+services/workspace-admission/    Firebase Auth blocking functions for invite-only workspace admission
+services/common/                 Shared Python authentication, warmup, and encrypted wire contracts
 scripts/                         Registered targets, isolated tests and CI/security tooling
 infra/gcp/                       Independent Cloud Build releases and reviewed Terraform execution
 changelog/                       Records for material tracked changes
@@ -181,8 +184,9 @@ configuration digests. Preserve service identities, existing trigger IDs, approv
 historical provenance. Follow the [delivery guide](infra/gcp/README.md) rather than recreating running
 services to match the repository name.
 
-The Hub's explicit `persistent_mode_enabled` input defaults to `false` and preserves the current
-runtime environment. Enabling its native basic flow requires reviewed client registration and producer
+The Hub's explicit `persistent_mode_enabled` input defaults to `false` and preserves the legacy
+default until enabled in a reviewed deployment, alongside separate BYOK KMS and Gemini trial
+controls. Enabling its native basic flow requires reviewed client registration and producer
 trust, then owner approval of the actual Agent connection and selected resource scope. See the
-[Hub rollout guide](infra/gcp/terraform/envs/prod/agent-hub/README.md#persistent-basic-flow-activation)
+[Hub rollout guide](infra/gcp/terraform/envs/prod/agent-hub/README.md#personal-agent-rollout-and-rollback)
 and [Web owner flow](apps/web/docs/agent-integration.md#persistent-owner-flow). No repository or image release grants that access.

@@ -5,13 +5,12 @@ backend prefix `prod/repo`. It owns no Cloud Run service, database, execution
 identity, trigger or IAM grant. `deployment` is required and contains exactly
 one valid `project_id`; there is no author-project default.
 
-The catalog opts only `repo` into `deployment_source: trigger-v1`. The shared
+All six non-Hub catalog targets (`repo`, `market`, `user`, `config`, `web`, and `portfolio`) now use `deployment_source: trigger-v1` (while `agent-hub` remains `inactive-v1`). The shared
 runtime reads the canonical target-instance JSON and SHA-256 from the existing
-administrator-owned repo triggers, validates actual build/trigger metadata and
+administrator-owned triggers, validates actual build/trigger metadata and
 source, and writes the sole allowed variable file outside the Terraform source.
-The projection contains project/region/source and the two existing trigger
-UUID anchors. Those values belong to the ignored operator profile. Other
-catalog targets retain their previously reviewed source/activation and inputs.
+The `repo` projection contains project/region/source and the two existing trigger
+UUID anchors belonging to the ignored operator profile.
 
 The administrator compiles and reviews the repo projection from an explicit
 profile, using the credential-free producer:
@@ -45,9 +44,6 @@ configuration ownership checks; the ordinary runner cannot administer bootstrap.
 
 Offline provider-free root tests use two synthetic projects and reject invalid,
 missing or unknown inputs. Bootstrap provider-mocked tests load the shared
-[test-only projections](../../../bootstrap/tests/fixtures/README.md), explicitly
-supply legacy instance values and test repo metadata plus mixed-input rejection.
-The unused non-repo projections support later independent consumer tests without
-changing current legacy triggers.
+[test-only projections](../../../bootstrap/tests/fixtures/README.md) across all six `trigger-v1` targets in `deployment_configs` and verify metadata plus mixed-input rejection.
 No cloud resource is created by this source change; activation and its complete
 plan review remain separate operator actions.

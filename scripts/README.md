@@ -25,8 +25,7 @@ configuration in that backend's single-target PR. Add one closed registry row:
 ```
 
 This is an illustrative registration, not a target delivered by this foundation.
-Current registrations include Market, User, Config, Portfolio, Agent Hub and Web. `common` remains
-an independent shared test suite, not a deployable service. The infrastructure
+Current active registrations include Market, User, Config, Portfolio, Agent Hub, `workspace-admission` (`release_mode: "build_only"`, `runtime: "firebase_functions"`), and Web, alongside terminal `retired` tombstones for `agent-policy-service` (`agent-policy-api`) and `agent-executor-service` (`agent-executor-api`, `runtime: "confidential_vm"`). `common` remains an independent shared test suite, not a deployable service. The infrastructure
 execution registry in `infra/gcp/terraform/pipeline.json` is separate: source
 registration does not register or enable Terraform targets. That catalog contains static
 protocol metadata; managed target triggers supply the explicitly selected deployment instance.
@@ -61,7 +60,7 @@ process; deleting a row is not one.
 Later promotion to `existing` is an explicit reviewed target change after its
 own infrastructure first provision. It is a release-policy declaration, not a
 provisioning permission or proof that a service exists. Runtime publication
-still fails on Cloud Run404 and never creates the missing service.
+still fails on Cloud Run 404 and never creates the missing service.
 
 Agent Hub has completed its separately reviewed first provisioning and is registered
 for existing-service image release. Its administrator trigger still defaults to
@@ -72,9 +71,9 @@ or normal Terraform execution.
 ## Retired runtime boundary
 
 The old Confidential VM build/probe path has been removed. Current executable
-registrations support Cloud Run only; a new VM runtime registration is rejected
-before build, smoke, credentials or cloud access. Terminal metadata for the old
-Executor remains, without a runnable source tree, to prevent identity reuse.
+registrations support Cloud Run and Firebase Functions (`cloud_run` and `firebase_functions`); a new VM runtime registration is rejected
+before build, smoke, credentials or cloud access. Terminal `retired` metadata for the old
+Standalone Policy (`agent-policy-service`) and Executor (`agent-executor-service`) remains, without runnable source trees, to prevent identity reuse.
 
 The historical metadata parser still reads authenticated old Git snapshots for
 CI comparison; it cannot construct a runnable registry. Existing Cloud Run image
@@ -87,11 +86,12 @@ old documentation links and does not provide deployment tooling.
 ```sh
 python scripts/test_services.py
 python scripts/test_services.py --service common --service user-service
+python scripts/test_services.py --service agent-hub-service --jobs 4
 ```
 
 The default runner executes common and every currently registered backend,
-using separate processes/PYTHONPATHs. Explicit choices are derived from the
-registry. Discovery of zero tests or an entirely skipped suite fails; a single
+using separate processes/PYTHONPATHs (`npm run test:api` invokes this runner from the repository root). Explicit choices are derived from the
+registry, and `--jobs` (`1..8`) shards large suites across isolated processes (`agent-hub-service` defaults to `4` parallel shards with full test-discovery verification; other targets default to `1`). Discovery of zero tests or an entirely skipped suite fails; a single
 optional skip within an otherwise executed suite remains supported. A failed
 suite cannot be hidden by a later success.
 
@@ -112,7 +112,7 @@ come from another attempt. Only this job receives ephemeral `actions: read`;
 no GCP credential or additional cloud IAM is granted.
 
 Backend smoke containers use `--network none`; health is checked through
-`docker exec` and loopback. New backends must expose `/health` on port8080 and
+`docker exec` and loopback. New backends must expose `/health` on port 8080 and
 start without real cloud credentials for this offline smoke profile. Normal PR
 CI builds local images, without publishing them or provisioning resources.
 
@@ -126,7 +126,7 @@ no Cloud Run access and needs no existing service.
 
 The existing release script only GETs an existing service and conditionally
 PATCHes its image/revision/traffic with its current etag. It never POSTs a service
-or substitutes first provision for404. Enabled publication binds the complete
+or substitutes first provision for 404. Enabled publication binds the complete
 image address to the target, project/region, artifact repository and build ID.
 Existing runtime settings and service identity remain owned by their separate
 configuration/infrastructure workflow.
@@ -275,8 +275,8 @@ ignore rules are a preventive layer, not a replacement for scanning or review.
 
 `.gitleaks.toml` extends the pinned defaults and records narrowly reviewed public
 exceptions: the named Firebase Web public-config assignment in its historical
-bootstrap path, and two exact public JWS payload fragments at the existing
-interoperability fixture path. The Firebase exception applies only to the two
+bootstrap path, two exact public JWS payload fragments at `services/common/tests/fixtures/encrypted_v2_node.json`,
+and two exact `"encrypted_key"` wrapped-key fixture lines in `services/common/tests/fixtures/persistent_content_node.json` under `generic-api-key`. The Firebase exception applies only to the two
 key detectors and that complete assignment line; another backend key or private
 key in the same file still fails. Other rules and unknown fixture values remain
 active. Firebase Web configuration is public client configuration, not an IAM

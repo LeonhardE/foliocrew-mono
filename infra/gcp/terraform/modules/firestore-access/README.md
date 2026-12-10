@@ -3,8 +3,7 @@
 This module exposes one internally fixed Firestore database IAM condition and,
 optionally, additive Datastore User membership for explicitly selected runtime
 service accounts. It neither creates nor discovers a database, service account,
-API, project or execution identity. No production root instantiates it in this
-foundation change.
+API, project or execution identity. Bootstrap roots instantiate it for Config `(default)`, Market `market-cache`, User `user-data`, Portfolio `portfolio`, and Agent Hub `agent-hub`.
 
 ## Interface
 
@@ -50,8 +49,8 @@ module "user_database_scope" {
 }
 ```
 
-A later User/Market/Config infrastructure PR can reference the condition output
-from its existing IAM resource address instead of declaring duplicate module IAM.
+Bootstrap roots reference either the scope-only `condition` output on an existing IAM resource
+address (Config on `(default)`) or additive runtime grants (`market-cache-runtime`, `user-data-access`, `portfolio`, `agent-hub`, and `agent-hub-retention`) instead of duplicating grants across addresses.
 Preserving a Terraform address does not promise the provider will avoid replacing
 the old unconditional membership: inspect that target's complete saved plan,
 imports and permission-removal path. Adding a conditional grant does not remove

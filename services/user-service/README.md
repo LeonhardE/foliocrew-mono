@@ -1,7 +1,6 @@
 # User service
 
-User owns verified identity, stock watchlists, and manually maintained YouTube
-channel follows. Channel follows use the existing User runtime/database and have
+User owns verified identity, stock watchlists, manual YouTube channel follows, currency follow preferences, workspace invitations/access requests, and private resource authority/recovery evidence. Channel follows use the existing User runtime/database and have
 no video discovery, subtitles, YouTube OAuth, network fetch, or model inference.
 
 ## Manual channel follows
@@ -63,9 +62,9 @@ change does not claim encrypted holdings or agent-readable list content,
 and it does not introduce a second editable list in Hub. The resource interfaces
 below supply version and authorization metadata only.
 
-During the INF-023 database handoff, `USER_LIST_WRITES_PAUSED=true`
-temporarily blocks changes to watchlists, currency follows, channel follows
-and new resource initializations. Current reads and valid committed
+When `USER_LIST_WRITES_PAUSED=true`, the service temporarily pauses mutations to
+watchlists, currency follows, channel follows and new resource initializations (for example
+during maintenance or database cutover windows). Current reads and valid committed
 initialization receipts remain available while the pause is active.
 
 ## Deployment instance
@@ -173,10 +172,9 @@ Production trust is disabled unless every explicit setting is valid:
 
 Missing/invalid configuration returns a fixed 503; health and existing private
 list routes remain available. Public keys may be cached by the shared verifier,
-but source state and authorization results are not cached. INF-007 must
-separately configure actual cloud trust; no production caller was enabled here.
-Run/source-fence consumers remain subsequent Hub work, not simulated by trusting
-self-reported Run claims.
+but source state and authorization results are not cached. Service startup runs non-fatal
+warmup hooks for Firebase, Firestore store, and caller/delegation verifiers, while
+`app/account_erasure.py` and `app/invitation_erasure.py` implement verified account removal.
 
 V2 failures use the shared closed `{contractVersion, error: {code, retryable,
 requestId}}` contract with no diagnostic message. Raw writes are limited to
@@ -191,3 +189,16 @@ Legacy User routes retain their existing success/error shapes.
 suppression of the current default pair. It shares the existing store with a distinct Owner key,
 leaves stock/channel lists and resource metadata unchanged, and performs no rate fetch or
 cross-service write. The ordered Web consumer composes the default pair at read time.
+
+## Workspace invitations and access requests
+
+When `FOLIOCREW_INVITATIONS_ENABLED=1`, admin-authenticated endpoints under
+`/api/v1/workspace-invitations` manage invitations (`capability`, list/create, `retry`, `revoke`,
+delete) and review access requests (`requests`, `approve`, `dismiss`, delete), while
+`/api/v1/workspace-invitations/workspace-access` reports restriction/admission status to the signed-in caller (`FOLIOCREW_INVITATION_ADMIN_UID`, `FOLIOCREW_WORKSPACE_ACCESS_RESTRICTED`, optional `FOLIOCREW_INVITATION_STAGING_ORIGIN`).
+
+Internal routes serve bounded access-request intake (`/internal/v2/workspace-invitations/requests` from the verified Web owner proxy with hourly anti-abuse quotas and admin email alerts) and identity-blocking checks (`/internal/v2/workspace-invitations/check` and `/bind`, invoked by `services/workspace-admission`).
+
+## Private resource authority and recovery
+
+`/api/v3/private-resources/vaults/*` provides owner-authorized recovery evidence, paginated registry history, current vault/directory reads, encrypted source display names, archive lifecycle transitions, holdings source registrations, key renewals, and registry advancement (`private_resources/api.py`), paired with internal report-source, fence, and source-revision routes. See [Private resource recovery evidence](docs/private-resource-recovery.md) and [Consistent source reads](docs/read-batches.md).

@@ -18,8 +18,7 @@ accepted. This input alone does not grant authority to create a missing service.
   Native imports select that project/region/account and `market-web`; independent
   reads fail if the service UID, public invocation mode or service-wide maximum
   of two changes. `prevent_destroy` and native `ignore_changes = all` remain.
-- Revision scaling remains 0–12, service-wide maximum two, with the existing
-  memory, concurrency, timeout and startup settings. No allUsers grant is added;
+- Revision scaling is `1–12` (`min_instances = 1`, `512Mi`, concurrency `80`, timeout `300s`, `startup_cpu_boost = true`), with service-wide maximum `2`. No allUsers grant is added;
   public invocation continues to use `invokerIamDisabled=true`.
 - The image pipeline owns images, revision names and traffic. The configuration
   controller reads current release fields and preserves rollback traffic. The
@@ -61,7 +60,7 @@ Git. Do not put a tfvars file in the root for the remote runner to discover.
 For administrator bootstrap, use the full compiler's `bootstrap-inputs.candidate.json`
 as reviewed explicit input so `deployment_configs["web"]` is present. Bootstrap
 binds Web to that project/region/repository, its adopted image-trigger UUID and
-exactly nine public build keys. The static catalog opts only Web into `trigger-v1`.
+exactly nine public build keys. In the static catalog, `web` (alongside `repo`, `market`, `user`, `config`, and `portfolio`) uses `trigger-v1`.
 Plan/apply read actual server Build/Trigger metadata and reject missing or
 invocation-overridden pins; no private local file is implicitly inherited.
 
@@ -97,9 +96,7 @@ and explicit combined-API migration routing are unchanged, with no UI change.
 
 ## INF-009 managed owner environment consumer
 
-The Web-only `web-owner.consumer.json` marker opts into `web-owner.v1` after the
-independent repo foundation. The nullable `owner_environment` map accepts exactly
-six nonsecret server fields. Null preserves the old empty environment. Explicit
+The Web-only `web-owner.consumer.json` marker opts into `web-owner.v1`. The nullable `owner_environment` map accepts the six base nonsecret server fields, plus optional User recovery fields (`FOLIOVIEW_USER_OWNER_ENABLED` and `FOLIOVIEW_USER_ORIGIN`, expanding to 8) and optional scoped User owner fields (`FOLIOVIEW_USER_HANDOVER_OWNER` and/or `FOLIOVIEW_USER_CURRENT_OWNER`, expanding up to 10). Null preserves the old empty environment. Explicit
 Portfolio and Hub booleans operate independently; disabled upstreams must be
 empty, enabled settings require this Firebase project and canonical numbered Run
 origins/audiences in the selected region. Both enabled origins must identify the
@@ -115,7 +112,7 @@ identical; no new public substitution or workload credential is introduced.
 After independently verifying Portfolio's private invocation, current image,
 revocation lookup and opaque-field policy, and Hub's owner/JWKS reachability,
 review the complete managed Web plan. Only the existing guarded configuration
-controller may be replaced to apply the six server fields. Preserve the native
+controller may be replaced to apply the server owner environment. Preserve the native
 service UID, keyless runtime, public invocation mode, service-wide maximum two,
 revision scaling and release-owned image/traffic. Use the exact saved plan and
 native approval; old source/configuration plans cannot be reused.
@@ -150,6 +147,10 @@ owner environment. Compare the existing image digest, traffic and service UID
 after apply. To disable branded proof admission, restore the previous reviewed
 profile and confirm the legacy origin still works.
 
+## Workspace invitation mode
+
+When `FOLIOVIEW_USER_OWNER_ENABLED == "true"`, optional `workspace_invitation_mode` (`"management"` or `"required"`, opted in via `web-invitations.consumer.json` / `web-invitations.v1`) emits `FOLIOCREW_INVITATION_UI_ENABLED = "1"` and `FOLIOCREW_WORKSPACE_ACCESS_RESTRICTED = "0"` (`"management"`) or `"1"` (`"required"`). Omit it unless Firebase Auth blocking triggers and User invitation endpoints are verified ready.
+
 ## Shared browser contract releases
 
 The existing Web image trigger also watches `packages/encrypted-workspace/**`,
@@ -161,8 +162,8 @@ new IAM or deployment gate.
 
 ## Personal Agent rollout
 
-Personal Agent authorization uses the existing Hub Owner origin and six-field
-server environment above. No Policy issuer, Executor address, public trust key,
+Personal Agent authorization uses the existing Hub Owner origin and reviewed
+server owner environment above. No Policy issuer, Executor address, public trust key,
 Agent private key or new public build substitution is required. The retired
 independent Agent pair is refused, even if disabled; profile-v5 projections are
 historical specifications and cannot be compiled or applied as current inputs.
@@ -176,11 +177,11 @@ After explicit deployment authorization, release a compatible Hub with its new
 capability closed, then the compatible Web image and reviewed existing-service
 configuration. Actual feature enablement belongs to Hub's explicit personal-mode
 switch, with real host readiness and synthetic acceptance checked separately.
-Do not reinterpret old browser flags or reuse an old eight-field saved plan.
+Do not reinterpret old browser flags or reuse an old profile-v5 independent-agent eight-field saved plan.
 Rollback may close the capability or select a reviewed compatible image, while
 retaining generations, revocations, encrypted history and original receipts.
 
-The existing scale-to-zero Web, five backend services and storage remain the
-complete topology. No extra service, warm minimum, VM, proxy, NAT, content key
+Web (`min_instances = 1`), the five backend services, `workspace-admission`, and isolated storage remain the
+complete topology. No extra service, VM, proxy, NAT, content key
 store or cloud project is introduced. This preparation performs no apply, image
 deployment or online validation; ordinary usage can still incur existing charges.

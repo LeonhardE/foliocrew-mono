@@ -6,12 +6,12 @@ apply workflow. Merging source does not automatically apply infrastructure. The
 `pipeline.json` contains only static protocol registration, toolchain version and plan-age policy.
 It contains no global project, region, source repository, state bucket or plan bucket defaults.
 
-| Target                            | Normal execution                                           | Administrator preparation                                                                                      |
-| --------------------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `repo`                            | Enabled, `trigger-v1`                                      | Existing foundation and execution identities                                                                   |
-| `market`, `user`, `config`, `web` | Enabled, `trigger-v1`                                      | Existing adopted service/client boundaries                                                                     |
-| `portfolio`                       | Disabled, `trigger-v1`; image publication stays build-only | Existing `service` stage must be preserved in operator inputs                                                  |
-| `agent-hub`                       | Disabled, `inactive-v1`; not runnable                      | `none` creates nothing; existing `execution`/`service` preparation remains separately administrator-controlled |
+| Target                            | Normal execution                                                                                                                                                              | Administrator preparation                                                                                      |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `repo`                            | Enabled, `trigger-v1`                                                                                                                                                         | Existing foundation and execution identities                                                                   |
+| `market`, `user`, `config`, `web` | Enabled, `trigger-v1`                                                                                                                                                         | Existing adopted service/client boundaries                                                                     |
+| `portfolio`                       | Disabled, `trigger-v1`; `plan_trigger_disabled = true`; image publication defaults to build-only unless `portfolio_image_deployment_enabled = true` is set at `service` stage | Existing `service` stage must be preserved in operator inputs                                                  |
+| `agent-hub`                       | Disabled, `inactive-v1`; not runnable; `plan_trigger_disabled = true` when staged                                                                                             | `none` creates nothing; existing `execution`/`service` preparation remains separately administrator-controlled |
 
 All six `trigger-v1` entries require an explicit canonical projection in
 `deployment_configs[target]`, including disabled Portfolio. Missing configuration fails closed.
@@ -75,9 +75,9 @@ terraform -chdir=infra/gcp/terraform/bootstrap plan \
   -out=/absolute/private/bootstrap-review/bootstrap.tfplan
 ```
 
-Review the full binary/text plan before a separate administrator apply. This catalog cleanup
-requires no resource creation, deletion, IAM change, database migration, stage change or normal
-target activation. Stop on any unexpected instance change. Do not use targeted plans or an ignored
+Review the full binary/text plan before a separate administrator apply: confirm no unexpected
+resource creation, deletion, IAM change, database migration, stage change, or unintended normal
+target activation occurs. Stop on any unexpected instance change. Do not use targeted plans or an ignored
 local profile as proof that Cloud Build received the right instance.
 
 Remote execution obtains `_DEPLOYMENT_CONFIG` and `_DEPLOYMENT_SHA256` from the existing managed
@@ -95,6 +95,8 @@ their separate installation work; do not run a historical local-state bootstrap 
 
 1. PR CI validates code without cloud credentials. No PR build creates an authenticated cloud plan.
 2. For an enabled target, `terraform-plan-<target>` runs on protected `main` as its own plan identity.
+   For staged disabled targets (`portfolio` or `agent-hub`), `bootstrap/targets.tf` sets
+   `plan_trigger_disabled = true` so their main-branch plan trigger stays paused while `enabled = false` in `pipeline.json`.
    Target-root changes select that target; shared policy/executor changes select affected targets.
    Documentation-only changes are ignored.
 3. Review the producer build and its private
@@ -177,7 +179,7 @@ adoption configuration before ordinary execution; changing `enabled` alone is in
 An administrator update provisions only the separately approved execution boundary and owned grants.
 Normal execution cannot grant itself permissions. First provisioning, image deployment, external
 OAuth/domain verification, secret payloads and emergency recovery retain their separate review.
-Portfolio's build-only mode and current service stage are not changed by this cleanup.
+Portfolio defaults to build-only unless administrator-only `portfolio_image_deployment_enabled = true` is explicitly set at `service` stage (preserving its existing stage, service UID, IAM, and named database).
 
 ## Validation and references
 

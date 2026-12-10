@@ -2,8 +2,7 @@
 
 Portfolio already has its private Cloud Run service, keyless runtime identity,
 named database and isolated state. The source catalog admits guarded updates to
-this existing service. Normal Terraform execution remains `enabled=false`;
-administrative operations use separately reviewed complete saved plans. The image
+this existing service. Normal Terraform execution remains `enabled=false` (so `bootstrap/targets.tf` keeps `terraform-plan-portfolio` paused via `plan_trigger_disabled = true` while `enabled = false` in `pipeline.json`); administrative operations use separately reviewed complete saved plans. The image
 trigger defaults to build-only until the explicit administrator-only
 `portfolio_image_deployment_enabled` switch is reviewed and enabled at the retained
 `service` stage. Preserve all other targets and their already-applied stages.
@@ -41,8 +40,10 @@ The business root retains its existing resource addresses for the runtime,
 A new read-only service boundary requires the inventoried UID, enabled invoker
 IAM checks (`invoker_iam_disabled=false`) and the existing service-wide maximum
 of 12. A missing/replaced service, absent identity/cap metadata or changed
-invocation mode fails the plan. The revision maximum remains 1; service-wide and
+invocation mode fails the plan. The revision maximum is `2` (`512Mi`, concurrency `20`, `startup_cpu_boost = true`); service-wide and
 revision limits are distinct existing settings. No invoker grant is added.
+
+Optional inputs additionally configure transferred-vault authority hints (`private_authority_owner` in `private-authority.tf`, emitting `PORTFOLIO_USER_AUTHORITY_OWNER` and `PORTFOLIO_USER_AUTHORITY_ORIGIN`) and invite-only admission checks (`require_workspace_admission` in `workspace-admission.tf` / `workspace-admission.consumer.json`).
 
 The shared controller continues to preserve the live image and release-owned
 traffic. Private identity/metadata reads do not grant database content access.
@@ -64,9 +65,8 @@ Use the existing isolated Portfolio backend from the operator profile; retain
 its bucket, prefix, lineage, serial and managed addresses. Do not initialize an
 empty state, change region/account, import another target, use `-target`, or
 reset an applied stage. Review complete business and administrator plans against the specific INF-008
-changes below. The business plan may create only the eleven opaque-field
-exemptions and replace its existing guarded local configuration controller for
-the five trust settings. The native service, runtime and named database must be
+changes below. The business plan manages the thirteen opaque-field
+exemptions, the snapshot-history composite index, and the guarded local configuration controller. The native service, runtime and named database must be
 retained. The administrator plan may update only Portfolio trigger metadata,
 its explicitly enabled image path, and the exact permissions described below.
 Other targets, private invocation and capacity must remain unchanged.
@@ -105,8 +105,8 @@ distinct. Portfolio retains IAM checks. IAM does not replace Firebase owner
 verification or internal workload-plus-delegation checks. Web receives no database,
 KMS, Secret, content key or token-creator permission.
 
-`storage.tf` exempts eleven implemented opaque string/map/array fields from
-single-field indexing (including snapshot `carrierJson` and `keyProofs`, public
+`storage.tf` exempts thirteen implemented opaque string/map/array fields from
+single-field indexing across six collections (including `portfolio_snapshot_notes` `noteCarrierJson` and `resourceRef`, snapshot `carrierJson` and `keyProofs`, public
 authority history/keys, receipts and source reference maps) and declares one
 composite index on `portfolio_snapshots` (`ownerSubject` ascending, `sourceId`
 ascending, `revision` descending) for bounded owner snapshot history pagination.
@@ -121,7 +121,7 @@ for the application's existing revoked-token checks. No user listing, management
 signing or content access is granted by that role.
 
 Enabling `portfolio_image_deployment_enabled` requires an explicit `service` stage
-and a complete administrator plan review. The dedicated image publisher receives
+and a complete administrator plan review. Separately, opt-in `bootstrap/portfolio-keepwarm.tf` (`portfolio_keepwarm_enabled`, default `false`, requires `service` stage, plus optional `portfolio_service_uri`) provisions `fa-portfolio-keepwarm`, service-scoped `roles/run.invoker`, and an 8-minute authenticated OIDC `/health` Cloud Scheduler job. The dedicated image publisher receives
 the existing service-scoped get/update-only role and attachment of this runtime.
 It also reads project build/trigger metadata through the existing one-permission
 foundation role to verify the producing build. It cannot queue/approve builds,
@@ -133,7 +133,7 @@ to update an existing service. The creation-image input remains creation-only an
 must not be rewritten to force a release.
 
 Apply storage/configuration before exposing the Web owner module. Preserve private
-service UID, runtime, named DB, service-wide maximum 12 and revision maximum 1.
+service UID, runtime, named DB, service-wide maximum 12, revision maximum 2, `512Mi`, concurrency `20`, and `startup_cpu_boost = true`.
 Review actual field metadata (no indexes, no TTL) and successful image provenance,
 then exercise Web owner and actual Hub caller paths. Synthetic Terraform tests do
 not replace those checks. Portfolio's remote fence ACK consumer is still separate

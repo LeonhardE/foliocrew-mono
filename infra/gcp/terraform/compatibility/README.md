@@ -1,18 +1,18 @@
 # Cloud Run configuration and release ownership
 
 The shared module uses a conditional configuration writer so Terraform configuration changes can
-coexist with image releases and traffic rollback. No production root is adopted by this foundation
-PR. The earlier [native-provider failures](native-ownership-findings.md) remain frozen regression
+coexist with image releases and traffic rollback; all six Cloud Run roots (`market`, `user`,
+`config`, `web`, `portfolio`, and `agent-hub`) now adopt it. The earlier [native-provider failures](native-ownership-findings.md) remain frozen regression
 coverage; passing those reproductions alone is not compatibility approval.
 
 ## Protocol
 
-| Owner                                                               | Responsibility                                                                                                                     |
-| ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| Native `google_cloud_run_v2_service.service`                        | Create/import identity, initial digest and defaults, deletion protection. `ignore_changes = all` prevents any native update PATCH. |
-| `terraform_data.configuration` and `configure_cloud_run_service.py` | Desired runtime settings, environment/secret references, ingress; fresh live read and conditional etag update at apply time.       |
-| `deploy_existing_service.py`                                        | Image release, deterministic release revision, build ordering markers and deliberate 100% latest traffic.                          |
-| Explicit rollback                                                   | Pin traffic to a chosen immutable revision. Configuration apply never edits traffic.                                               |
+| Owner                                                               | Responsibility                                                                                                                                                                                                            |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Native `google_cloud_run_v2_service.service`                        | Create/import identity, initial digest and defaults, deletion protection. `ignore_changes = all` prevents any native update PATCH.                                                                                        |
+| `terraform_data.configuration` and `configure_cloud_run_service.py` | Desired runtime settings, environment/secret references, ingress, plus optional `service_max_instances` (`scaling`) and `startup_probe_path` (`startupProbe`); fresh live read and conditional etag update at apply time. |
+| `deploy_existing_service.py`                                        | Image release, deterministic release revision, build ordering markers and deliberate 100% latest traffic.                                                                                                                 |
+| Explicit rollback                                                   | Pin traffic to a chosen immutable revision. Configuration apply never edits traffic.                                                                                                                                      |
 
 The configuration controller contains no image, traffic, revision or etag captured during planning.
 At execution it verifies the service UID, waits for settled reconciliation, copies the latest

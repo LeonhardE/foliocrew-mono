@@ -21,6 +21,7 @@ are rejected. No query parameters or server-side financial searches are supporte
 | `PUT /api/v2/holdings/sources/{sourceId}/snapshots/{snapshotId}`               | Verify and atomically save immutable ciphertext, operation/receipt and latest pointer  |
 | `GET /api/v2/holdings/sources/{sourceId}/snapshots/{snapshotId}`               | Authorized retained ciphertext, original receipt and historical public key proofs      |
 | `GET /api/v2/holdings/sources/{sourceId}/latest`                               | Latest authorized snapshot, or 404 if the source has no saved snapshot                 |
+| `POST /api/v2/holdings/sources/{sourceId}/view/query`                          | Combined owner metadata and latest snapshot view in one consistent read                |
 | `POST /api/v3/holdings/sources/{sourceId}/history/query`                       | Bounded descending page of public snapshot receipts (metadata only, no ciphertext)     |
 | `POST /api/v3/holdings/sources/{sourceId}/notes/query`                         | Batch read owner-signed encrypted edit notes for bounded snapshot IDs                  |
 | `PUT /api/v3/holdings/sources/{sourceId}/snapshots/{snapshotId}/note`          | Upsert or clear (`noteCarrier: null`) the encrypted edit note attached to one snapshot |
@@ -92,13 +93,7 @@ checks. The entire expanded authority row fits the existing 1 MiB read ceiling; 
 physical JSON and the actual SDK Document encoding must fit the unchanged 768 KiB storage limit
 before committing. Other collections retain their existing write limits.
 
-This writer rollout requires the compatible readers from PR300 to serve all traffic and the prior
-revision's maximum request duration to elapse first. Preserve that reader release as the rollback
-floor. Reads never migrate data; only an ordinary committing service operation changes its stored
-representation atomically. No history, revoked certificate or original signature bytes are removed;
-public APIs retain the original arrays and their existing response budgets. The separate Hub writer
-rollout must follow this Portfolio release so newly approved devices can synchronize their complete
-public authority without hitting the old expanded storage limit.
+Readers accept storage-v1, storage-v2, and transport-v1 authority history representations, while ordinary writers emit the bounded reference representation within the 768 KiB storage ceiling. Reads never rewrite historical documents; only committing service operations store the reference representation atomically without removing history, revoked certificates, or original signature bytes.
 
 Every committing transaction re-reads current authority, operation, snapshot and latest before
 staging writes. Firestore conflict retries re-run authorization and verification against changed
@@ -222,9 +217,7 @@ snapshot upload with revision CAS; real broker acquisition and refresh leases ar
 ## Read performance
 
 [Snapshot/receipt batch reads and transaction-local reuse](docs/read-performance.md)
-also covers the bounded owner read view that combines matching metadata and snapshot
-reads while retaining the original recovery and synchronization fallback.
-explain the current read budgets and freshness boundaries.
+explains the current read budgets and freshness boundaries, including the bounded owner read view (`view/query`), static metadata history proof reuse for transferred authorities, and non-fatal startup warmup hooks for Firebase, the Firestore store, and the delegation verifier.
 
 ## Internal source metadata producer
 
@@ -304,8 +297,7 @@ available, allowing producer deployment before a consumer adopts the combined re
 Trust requires explicit `PORTFOLIO_SERVICE_AUDIENCE`, matching versioned
 `PORTFOLIO_DELEGATION_AUDIENCE`, `PORTFOLIO_DELEGATION_ISSUER` and
 `PORTFOLIO_TRUSTED_HUB_CALLERS` (a bounded JSON subject-to-service-email map). Empty/malformed
-configuration fails closed with 503 before lookup or key fetch. This PR configures no deployed
-trust or IAM and never installs authority from a metadata request.
+configuration fails closed with 503 before lookup or key fetch; deployed trust and IAM are managed in Terraform.
 
 ## Storage and configuration
 
@@ -318,16 +310,14 @@ Cloud Run requires `PORTFOLIO_STORE_BACKEND=firestore`, explicit `FIREBASE_PROJE
 `FIRESTORE_DATABASE`. Default-database use, SQLite fallback and Firestore emulator are rejected in
 cloud mode. Attached runtime identity is used, without downloading a service-account key.
 
-Collections: `portfolio_authorities`, `portfolio_heads`, `portfolio_snapshots`, `portfolio_operations`,
-`portfolio_source_states`, `portfolio_source_mutations`.
+Collections: `portfolio_authorities`, `portfolio_heads`, `portfolio_snapshots`, `portfolio_snapshot_notes`, `portfolio_operations`,
+`portfolio_source_states`, `portfolio_source_mutations`, `portfolio_upload_cancellations`, and `portfolio_erasure_generation`.
 Hashed owner/source/object partitions are used. Snapshot, operation/receipt and latest pointer commit
 atomically. The carrier is one opaque `carrierJson` string, rather than a deeply indexed plaintext
 holdings map. Every complete write is checked against actual SDK Document bytes including its full
 resource name and field encoding, as well as application JSON bytes.
 
-Before private content is enabled, the target infrastructure work must exempt opaque carrier/public
-proof fields from indexing and configure only required metadata indexes/retention. This source PR
-creates no indexes, TTL, databases, IAM, secrets or other cloud resources.
+Target infrastructure in `infra/gcp/terraform/envs/prod/portfolio` owns the opaque-field index exemptions and composite snapshot-history index.
 
 ## Delivery and enablement
 
@@ -339,12 +329,8 @@ the official Cloud SDK image by digest and invokes its bundled Python interprete
 provide `python3` on `PATH`. Source, image, identity, ordering and traffic checks remain enforced
 by the unchanged `infra/gcp/deploy_existing_service.py` guard.
 
-Production also needs the planned authenticated Hub public projection/trust wiring, minimum Firebase
-user lookup permission for revocation checks, reviewed index policy, and an approved invocation path
-for browser Firebase tokens. A Firebase user token is not a Cloud Run IAM identity token; existing
-private invocation must not change implicitly. These gates belong to existing Hub/INF-008/INF-009/
-Web work, not a new generic validation prerequisite. Key management and CSV UX remain WEB-010/WEB-004.
-No live Wealthsimple compatibility, broker authorization or successful client import is implied.
+Production also depends on authenticated Hub public projection/trust wiring, minimum Firebase
+user lookup permission for revocation checks, reviewed index policy (all managed in Portfolio/Hub Terraform), and an approved same-origin BFF forwarding path in Web for browser Firebase tokens (plus Web key management and CSV UX). No live brokerage login or automatic import is implied.
 
 ## Verification
 
