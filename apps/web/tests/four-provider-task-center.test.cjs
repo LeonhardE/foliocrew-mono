@@ -2704,7 +2704,7 @@ test("Gemini execution helpers prefer free platform_trial ahead of personal api_
     exhausted: true,
   };
 
-  assert.deepEqual(helpers.resolveAvailableRoutes(dualGeminiGroup, availableTrial), [
+  assert.deepEqual(Array.from(helpers.resolveAvailableRoutes(dualGeminiGroup, availableTrial)), [
     "api_key",
     "platform_trial",
   ]);
