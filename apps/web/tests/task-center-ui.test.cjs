@@ -610,15 +610,22 @@ for (const locale of ["en", "zh", "zh-Hant"]) {
       currentAssignments: [{ assignment: muse }],
     };
     const initial = render({ locale, centerPatch: center });
-    assert.ok(initial.includes(messages.prepareManualPrompt));
-    assert.ok(initial.includes(messages.scheduleInstruction));
+    assert.ok(initial.includes(messages.readiness.museConciseLabel));
+    assert.ok(initial.replaceAll("&amp;", "&").includes(messages.readiness.queueTestRunAndCopy));
     assert.ok(initial.includes(messages.days[2]) && initial.includes(messages.days[5]));
     assert.match(initial, /22:00 · America\/Toronto/);
-    assert.match(initial, /reportPlanAssigned/);
-    assert.match(initial, /\binput\b/);
-    assert.match(initial, /publicationId/);
-    assert.match(initial, /\bsubmit\b/);
-    assert.match(initial, /\breceipt\b/);
+    for (const v4Tool of [
+      "list_due_runs",
+      "begin_task_run",
+      "read_task_inputs",
+      "submit_task_report",
+    ]) {
+      assert.match(initial, new RegExp(v4Tool));
+    }
+    assert.doesNotMatch(
+      initial,
+      /\/mcp\/v3|reportPlanAssigned|agent_connection|beginManual|dueAssigned|beginAssigned|publicationId/,
+    );
     const request = (version, stage) => ({
       [taskId]: [
         {
@@ -631,16 +638,24 @@ for (const locale of ["en", "zh", "zh-Hant"]) {
       ],
     });
     const waiting = render({ locale, centerPatch: { ...center, manual: request(2, "waiting") } });
-    assert.match(waiting, /agent_connection/);
-    assert.match(waiting, /beginManual/);
-    assert.match(waiting, /\binput\b/);
-    assert.match(waiting, /publicationId/);
-    assert.match(waiting, /\bsubmit\b/);
-    assert.match(waiting, /\breceipt\b/);
-    assert.match(waiting, /existing_request/);
+    for (const v4Tool of [
+      "list_due_runs",
+      "begin_task_run",
+      "read_task_inputs",
+      "submit_task_report",
+    ]) {
+      assert.match(waiting, new RegExp(v4Tool));
+    }
     assert.ok(!waiting.includes(messages.prepareManualPrompt));
+    assert.doesNotMatch(
+      waiting,
+      /\/mcp\/v3|reportPlanAssigned|agent_connection|beginManual|dueAssigned|beginAssigned|publicationId/,
+    );
     for (const manual of [request(1, "waiting"), request(2, "running")])
-      assert.doesNotMatch(render({ locale, centerPatch: { ...center, manual } }), /beginManual/);
+      assert.doesNotMatch(
+        render({ locale, centerPatch: { ...center, manual } }),
+        new RegExp(messages.manualInstruction),
+      );
     assert.doesNotMatch(
       render({
         locale,
@@ -649,11 +664,11 @@ for (const locale of ["en", "zh", "zh-Hant"]) {
           currentAssignments: [{ assignment: { ...muse, provider: "chatgpt" } }],
         },
       }),
-      /beginManual|reportPlanAssigned/,
+      new RegExp(messages.readiness.museConciseLabel),
     );
     assert.doesNotMatch(
       render({ locale, centerPatch: center, modelPatch: { historical: true } }),
-      /reportPlanAssigned/,
+      new RegExp(messages.readiness.museConciseLabel),
     );
     const manualOnly = render({
       locale,
@@ -663,12 +678,14 @@ for (const locale of ["en", "zh", "zh-Hant"]) {
       },
     });
     assert.ok(manualOnly.includes(messages.museSetSchedule));
-    assert.doesNotMatch(manualOnly, /reportPlanAssigned/);
+    assert.ok(manualOnly.includes(messages.prepareManualPrompt));
+    assert.doesNotMatch(manualOnly, new RegExp(messages.scheduleInstruction));
     const calls = [];
     render({
       locale,
       centerPatch: {
         ...center,
+        selectedRecord: { ...center.selectedRecord, rules: { definition: { schedule: null } } },
         currentAssignments: [
           ...center.currentAssignments,
           { assignment: { provider: "chatgpt", assignmentId: "other" } },

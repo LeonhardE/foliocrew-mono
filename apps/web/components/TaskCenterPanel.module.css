@@ -679,14 +679,6 @@ button.executorBadge {
   background: var(--panel);
   color: var(--text);
 }
-.legacyMuseDetails {
-  margin-top: 4px;
-  font-size: 12px;
-}
-.legacyMuseDetails summary {
-  cursor: pointer;
-  color: var(--muted);
-}
 @keyframes taskSpin {
   to {
     transform: rotate(360deg);

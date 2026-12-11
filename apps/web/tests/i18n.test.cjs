@@ -84,14 +84,61 @@ test("application errors and dynamic watchlist feedback use the chosen language"
   );
 });
 
-test("agent connection and work subscription prompts require explicit input reads and submission", () => {
+test("agent connection and task prompts use MCP v4 tools and omit legacy v3 operations", () => {
+  const v4Tools = ["list_due_runs", "begin_task_run", "read_task_inputs", "submit_task_report"];
+  const legacyTokens = [
+    "/mcp/v3",
+    "pendingManual",
+    "beginManual",
+    "dueAssigned",
+    "beginAssigned",
+    "reportPlanAssigned",
+    "agent_connection",
+    "publicationId",
+    "client.mjs",
+  ];
   for (const [locale, messages] of Object.entries(catalogs)) {
-    for (const key of ["workSubscriptionPrompt", "chatgptConnectionPrompt"]) {
+    for (const key of [
+      "workSubscriptionPrompt",
+      "workSubscriptionPromptV4",
+      "chatgptConnectionPrompt",
+      "museConnectionPrompt",
+      "museConnectionPromptWithClient",
+    ]) {
       const prompt = messages.agentAccess[key];
-      assert.match(prompt, /\binput\b/, `${locale}:agentAccess.${key}`);
-      assert.match(prompt, /publicationId/, `${locale}:agentAccess.${key}`);
-      assert.match(prompt, /\bsubmit\b/, `${locale}:agentAccess.${key}`);
-      assert.match(prompt, /\breceipt\b/, `${locale}:agentAccess.${key}`);
+      for (const tool of v4Tools) {
+        assert.match(prompt, new RegExp(`\\b${tool}\\b`), `${locale}:agentAccess.${key}:${tool}`);
+      }
+    }
+    for (const key of ["museManualPrompt", "museManualPromptV4", "museSchedulePrompt"]) {
+      const prompt = messages.taskCenter[key];
+      for (const tool of v4Tools) {
+        assert.match(prompt, new RegExp(`\\b${tool}\\b`), `${locale}:taskCenter.${key}:${tool}`);
+      }
+    }
+    for (const tool of v4Tools) {
+      assert.match(
+        messages.taskCenter.readiness.museConciseScheduledPrompt,
+        new RegExp(`\\b${tool}\\b`),
+        `${locale}:taskCenter.readiness.museConciseScheduledPrompt:${tool}`,
+      );
+    }
+    assert.equal(Object.hasOwn(messages.agentAccess, "geminiConnectHelp"), false, locale);
+    assert.equal(Object.hasOwn(messages.agentAccess, "geminiConnectionPrompt"), false, locale);
+    assert.equal(Object.hasOwn(messages.taskCenter.readiness, "museLegacyToggle"), false, locale);
+    assert.doesNotMatch(
+      messages.taskCenter.errors.gemini_trial_exhausted,
+      /MCP/,
+      `${locale}:gemini_trial_exhausted`,
+    );
+    for (const [leafKey, leafValue] of leaves(messages)) {
+      for (const legacy of legacyTokens) {
+        assert.equal(
+          leafValue.includes(legacy),
+          false,
+          `${locale}:${leafKey} should not contain legacy token ${legacy}`,
+        );
+      }
     }
   }
 });

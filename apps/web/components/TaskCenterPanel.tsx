@@ -285,7 +285,11 @@ export function TaskCenterView({
       if (chosen && (!routes.length || routes.includes(chosen))) return chosen;
       return defaultExecutionRoute(g, persistent?.geminiTrial, assigned?.executionRoute);
     }
-    return taskRoutes[provider] ?? (assigned?.executionRoute as ExecutionRoute) ?? "mcp";
+    return (
+      taskRoutes[provider] ??
+      (assigned?.executionRoute as ExecutionRoute) ??
+      (provider === "gemini" ? "platform_trial" : "mcp")
+    );
   };
   const resolvedTaskModel = (provider: string, route: ExecutionRoute): string | null => {
     if (route !== "api_key") return null;
@@ -1005,7 +1009,7 @@ export function TaskCenterView({
       const desiredModel = resolvedTaskModel(provider, desiredRoute);
       const savedRoute = g
         ? defaultExecutionRoute(g, persistent?.geminiTrial, row?.assignment.executionRoute)
-        : (row?.assignment.executionRoute ?? "mcp");
+        : (row?.assignment.executionRoute ?? (provider === "gemini" ? "platform_trial" : "mcp"));
       const savedModel = row?.assignment.modelId ?? null;
       const needsServerKeys =
         scheduled && (desiredRoute === "api_key" || desiredRoute === "platform_trial");
@@ -1077,7 +1081,8 @@ export function TaskCenterView({
     const g = groupByProvider[assignment.provider];
     return g
       ? defaultExecutionRoute(g, persistent?.geminiTrial, assignment.executionRoute)
-      : (assignment.executionRoute ?? "mcp");
+      : (assignment.executionRoute ??
+          (assignment.provider === "gemini" ? "platform_trial" : "mcp"));
   };
   const resolvedRunModel = (assignment: J, route: ExecutionRoute): string | null => {
     if (route !== "api_key") return null;
@@ -1686,11 +1691,8 @@ export function TaskCenterView({
           e.stage === "waiting",
       ),
     );
-  const museIsV4 = Boolean(groupByProvider.muse?.tracks.hasTokenSealedKeys);
-  const manualPrompt = (requestId: string) =>
-    museIsV4
-      ? t("museManualPromptV4", { task: task!, phrase: localizedPickupPhrase(locale) })
-      : t("museManualPrompt", { task: task!, request: requestId });
+  const manualPrompt = () =>
+    t("museManualPromptV4", { task: task!, phrase: localizedPickupPhrase(locale) });
   const prepareMuseRun = async () => {
     if (!task || !muse || busy || !canStartRun) return;
     try {
@@ -2203,7 +2205,9 @@ export function TaskCenterView({
                         const group = groupByProvider[provider];
                         const routes = group
                           ? resolveAvailableRoutes(group, persistent?.geminiTrial)
-                          : (["mcp"] as ExecutionRoute[]);
+                          : ([
+                              provider === "gemini" ? "platform_trial" : "mcp",
+                            ] as ExecutionRoute[]);
                         const route = resolvedTaskRoute(provider);
                         const modelId = resolvedTaskModel(provider, route);
                         const models = group?.availableModels?.length
@@ -2966,23 +2970,9 @@ export function TaskCenterView({
                                                 text={t("readiness.museConciseScheduledPrompt", {
                                                   task,
                                                   schedule: formatSchedule(savedSchedule),
+                                                  phrase: localizedPickupPhrase(locale),
                                                 })}
                                               />
-                                              {!museIsV4 && (
-                                                <details className={styles.legacyMuseDetails}>
-                                                  <summary>
-                                                    {t("readiness.museLegacyToggle")}
-                                                  </summary>
-                                                  <MusePrompt
-                                                    key={`${task}-legacy-${locale}`}
-                                                    label={t("scheduleInstruction")}
-                                                    text={t("museSchedulePrompt", {
-                                                      task,
-                                                      schedule: formatSchedule(savedSchedule),
-                                                    })}
-                                                  />
-                                                </details>
-                                              )}
                                               {currentAssignments.some(
                                                 (row) =>
                                                   row.assignment.assignmentId === item.assignmentId,
@@ -3207,9 +3197,13 @@ export function TaskCenterView({
                       writable &&
                       selected.status === "active" &&
                       !(
-                        (museIsV4 || runConnectionsPending) &&
                         Boolean(savedSchedule) &&
-                        !waitingForMuse(currentRequest)
+                        !waitingForMuse(currentRequest) &&
+                        (runConnectionsPending ||
+                          readinessItems.some(
+                            (item) =>
+                              item.provider === "muse" && item.actionKind === "confirm_muse_setup",
+                          ))
                       ) && (
                         <section
                           className={styles.museInstructions}
@@ -3221,7 +3215,7 @@ export function TaskCenterView({
                             <MusePrompt
                               key={currentRequest!.snapshot.requestId + locale}
                               label={t("manualInstruction")}
-                              text={manualPrompt(currentRequest!.snapshot.requestId)}
+                              text={manualPrompt()}
                             />
                           ) : (
                             <div>
@@ -3240,6 +3234,7 @@ export function TaskCenterView({
                               text={t("museSchedulePrompt", {
                                 task,
                                 schedule: formatSchedule(savedSchedule),
+                                phrase: localizedPickupPhrase(locale),
                               })}
                             />
                           ) : (
@@ -3360,7 +3355,8 @@ export function TaskCenterView({
                                         persistent?.geminiTrial,
                                         a.executionRoute,
                                       )
-                                    : ((a.executionRoute as ExecutionRoute) ?? "mcp");
+                                    : ((a.executionRoute as ExecutionRoute) ??
+                                      (a.provider === "gemini" ? "platform_trial" : "mcp"));
                                   nextRunRoutes[a.assignmentId] = r;
                                   const m = g
                                     ? resolveDefaultModelId(g, r, a.modelId)
@@ -3430,7 +3426,7 @@ export function TaskCenterView({
                 const checked = runAgents.includes(aid);
                 const routes = g
                   ? resolveAvailableRoutes(g, persistent?.geminiTrial)
-                  : (["mcp"] as ExecutionRoute[]);
+                  : ([provider === "gemini" ? "platform_trial" : "mcp"] as ExecutionRoute[]);
                 const r = resolvedRunRoute(a.assignment);
                 const m = resolvedRunModel(a.assignment, r);
                 const models = g?.availableModels?.length
@@ -3585,7 +3581,9 @@ export function TaskCenterView({
               (a) => a.assignment.assignmentId === e.assignmentId,
             )?.assignment;
             const provider = matched?.provider ?? "agent";
-            const r = (e.executionRoute ?? matched?.executionRoute ?? "mcp") as ExecutionRoute;
+            const r = (e.executionRoute ??
+              matched?.executionRoute ??
+              (provider === "gemini" ? "platform_trial" : "mcp")) as ExecutionRoute;
             const wakeCap = resolveWakeCapability(
               provider,
               r,
@@ -3609,7 +3607,7 @@ export function TaskCenterView({
                   <MusePrompt
                     key={progressRequest!.snapshot.requestId + locale}
                     label={t("manualInstruction")}
-                    text={manualPrompt(progressRequest!.snapshot.requestId)}
+                    text={manualPrompt()}
                   />
                 ) : e.stage === "waiting" && wakeCap === "conversational_pickup" ? (
                   <PickupPhraseCard

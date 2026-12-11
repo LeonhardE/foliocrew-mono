@@ -2718,4 +2718,76 @@ test("Gemini execution helpers prefer free platform_trial ahead of personal api_
     helpers.defaultExecutionRoute(dualGeminiGroup, exhaustedTrial, "platform_trial"),
     "api_key",
   );
+  assert.deepEqual(
+    Array.from(
+      helpers.resolveAvailableRoutes(
+        {
+          provider: "gemini",
+          current: { connection: { clientId: "client_gemini" } },
+          tracks: {
+            mcp: true,
+            apiKey: false,
+            platformTrial: true,
+            hasTokenSealedKeys: true,
+            hasServerSealedKeys: false,
+          },
+        },
+        availableTrial,
+      ),
+    ),
+    ["platform_trial"],
+  );
+});
+
+test("scheduled Muse task with waiting manual run renders only MCP v4 prompts and zero v3 tokens", () => {
+  const pState = makeProviderPersistentState();
+  const museAssignment = {
+    assignmentId: "assign_muse_sched",
+    assignmentVersion: 2,
+    provider: "muse",
+    executionRoute: "mcp",
+    status: "active",
+    credential: { connectionId: "conn_muse" },
+  };
+  const html = renderTaskCenter("zh", {
+    persistent: pState,
+    currentAssignments: [{ assignment: museAssignment, plan: { currentAssignment: true } }],
+    selectedRecord: {
+      taskId: "task_alpha",
+      taskVersion: 1,
+      executionEpoch: 1,
+      rules: {
+        definition: {
+          taskVersion: 1,
+          executionEpoch: 1,
+          ruleVersion: 1,
+          lifecycleEpoch: 1,
+          schedule: {
+            frequency: "daily",
+            days: [],
+            localTime: "09:00",
+            timeZone: "America/Toronto",
+          },
+        },
+      },
+      assignments: [{ assignment: museAssignment, plan: { currentAssignment: true } }],
+    },
+    manual: {
+      task_alpha: [
+        {
+          aggregate: { hasActiveExecutors: true },
+          snapshot: {
+            requestId: "req_muse_wait",
+            executors: [{ ...museAssignment, stage: "waiting" }],
+          },
+        },
+      ],
+    },
+  });
+  assert.match(html, /list_due_runs/);
+  assert.match(html, /submit_task_report/);
+  assert.doesNotMatch(
+    html,
+    /\/mcp\/v3|reportPlanAssigned|beginAssigned|dueAssigned|beginManual|pendingManual|agent_connection/,
+  );
 });

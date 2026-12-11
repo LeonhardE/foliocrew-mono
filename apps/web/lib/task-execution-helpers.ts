@@ -61,10 +61,11 @@ export function resolveAvailableRoutes(
   const routes: ExecutionRoute[] = [];
   const clientId = group.current?.connection.clientId ?? "";
   const hasMcp =
-    group.tracks.mcp ||
-    (Boolean(group.current) &&
-      group.tracks.hasTokenSealedKeys !== false &&
-      !clientId.startsWith("direct_"));
+    group.provider !== "gemini" &&
+    (group.tracks.mcp ||
+      (Boolean(group.current) &&
+        group.tracks.hasTokenSealedKeys !== false &&
+        !clientId.startsWith("direct_")));
   if (hasMcp) routes.push("mcp");
   if (group.tracks.apiKey) routes.push("api_key");
   if (
@@ -105,7 +106,7 @@ export function defaultExecutionRoute(
   }
   if (routes.includes("api_key")) return "api_key";
   if (routes.includes("platform_trial")) return "platform_trial";
-  return routes[0] ?? "mcp";
+  return routes[0] ?? (group.provider === "gemini" ? "platform_trial" : "mcp");
 }
 
 export function resolveDefaultModelId(
@@ -367,7 +368,8 @@ export function computeExecutorReadiness({
           geminiTrial,
           assignment.executionRoute as ExecutionRoute | undefined,
         )
-      : ((assignment.executionRoute as ExecutionRoute) ?? "mcp");
+      : ((assignment.executionRoute as ExecutionRoute) ??
+        (provider === "gemini" ? "platform_trial" : "mcp"));
     const modelId = route === "api_key" ? (assignment.modelId ?? g?.defaultModelId ?? null) : null;
     const connectionId = String(assignment.credential?.connectionId ?? "");
     const liveRuleVersion = activeRuleVersion ?? assignment.ruleVersion;
@@ -657,7 +659,8 @@ export function computeExecutorReadiness({
           geminiTrial,
           assignment.executionRoute as ExecutionRoute | undefined,
         )
-      : ((assignment.executionRoute as ExecutionRoute) ?? "mcp");
+      : ((assignment.executionRoute as ExecutionRoute) ??
+        (provider === "gemini" ? "platform_trial" : "mcp"));
     const modelId = route === "api_key" ? (assignment.modelId ?? g?.defaultModelId ?? null) : null;
     const hasActiveSlot = Boolean(
       (g?.current &&

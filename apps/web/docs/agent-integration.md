@@ -134,8 +134,7 @@ account link or pairing shown on that card. A canonical slot selects its exact v
 migration, one live credential may be shown; multiple live legacy credentials
 require review and never acquire an arbitrary winner. Expired history does not
 contradict the current card. Task links use in-workspace navigation to preserve
-the unlocked Worker. Claude and Gemini are explicitly unavailable. Provider badges
-are first-party typographic marks with adjacent text, without remote artwork or
+the unlocked Worker. Muse, ChatGPT, and Claude connect via `/mcp/v4` (and optional personal API keys), while Gemini uses the built-in platform free trial and/or personal Google AI Studio API keys. Provider badges are first-party typographic marks with adjacent text, without remote artwork or
 third-party logo dependencies.
 
 When the existing provider-slot capability is enabled, a fresh Agent offer is
