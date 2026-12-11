@@ -2852,7 +2852,7 @@ test("manual Claude MCP task hides scheduled checklist items, surfaces collapsib
   });
   assert.ok(html.includes(messages.readiness.allReadyBanner.replaceAll("{count}", "1")));
   assert.ok(html.includes(messages.readiness.claudeManualUpgradeSummary));
-  assert.ok(html.includes("https://claude.ai/code/routines"));
+  assert.match(html, /href="https:\/\/claude\.ai\/code\/routines"/);
   assert.equal(html.includes(messages.readiness.queueTestRunAndCopy), false);
   assert.equal(html.includes(messages.readiness.verifyAndMarkReady), false);
   assert.equal(html.includes(messages.readiness.actions.confirm_pickup.todo), false);
@@ -2932,4 +2932,36 @@ test("manual Claude MCP task hides scheduled checklist items, surfaces collapsib
     assert.equal(openClaudeLink.props.children, "打开 Claude");
     assert.equal(openClaudeLink.props.target, expectedTarget);
   }
+
+  // Scheduled Claude MCP task Option 2 clarifies Free limitation and provides copyable Claude schedule prompt for Pro/Max.
+  const scheduledClaudeHtml = renderTaskCenter("zh", {
+    persistent: pState,
+    currentAssignments: [{ assignment: claudeAssignment, plan: { currentAssignment: true } }],
+    selectedRecord: {
+      taskId: "task_alpha",
+      taskVersion: 1,
+      executionEpoch: 1,
+      rules: {
+        definition: {
+          taskVersion: 1,
+          executionEpoch: 1,
+          ruleVersion: 1,
+          lifecycleEpoch: 1,
+          schedule: {
+            frequency: "daily",
+            days: [],
+            localTime: "09:00",
+            timeZone: "America/Toronto",
+          },
+        },
+      },
+      assignments: [{ assignment: claudeAssignment, plan: { currentAssignment: true } }],
+    },
+  });
+  assert.ok(scheduledClaudeHtml.includes(messages.readiness.claudeManualFreeNote));
+  assert.ok(scheduledClaudeHtml.includes(messages.readiness.claudeSchedulePromptLabel));
+  assert.match(
+    scheduledClaudeHtml,
+    /list_due_runs.*begin_task_run.*read_task_inputs.*submit_task_report/,
+  );
 });

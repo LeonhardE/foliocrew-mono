@@ -3,6 +3,7 @@ import {
   BrowserEncryptedStorage,
   channelFollowsAgentSyncKey,
   clearUnlockSessionCache,
+  hasActiveUnlockSessionCache,
   holdingsAgentSyncPrefix,
   notifyUnlockBroadcast,
   restoreUnlockSessionCache,
@@ -256,8 +257,21 @@ export class EncryptedVaultSession {
     }
   }
   static watchUnlock(uid: string, available: () => void, locked: () => void) {
-    if (typeof SharedWorker === "undefined") return watchUnlockBroadcast(uid, available, locked);
     let disposed = false;
+    if (supportsUnlockSessionCache()) {
+      void ownerSubjectForUid(uid)
+        .then((owner) => {
+          if (!disposed && hasActiveUnlockSessionCache(owner)) available();
+        })
+        .catch(() => {});
+    }
+    if (typeof SharedWorker === "undefined") {
+      const stopBroadcast = watchUnlockBroadcast(uid, available, locked);
+      return () => {
+        disposed = true;
+        stopBroadcast();
+      };
+    }
     let active: ReturnType<typeof ownerPort> | null = null;
     const disconnect = () => {
       if (!active) return;

@@ -1505,7 +1505,8 @@ export function TaskCenterView({
       if (
         item.actionKind === "upgrade_gemini_byok" ||
         item.actionKind === "select_available_model" ||
-        item.actionKind === "reconnect_agent"
+        item.actionKind === "reconnect_agent" ||
+        item.actionKind === "upgrade_mcp_v4"
       ) {
         if (item.actionKind === "select_available_model") {
           onNavigate?.("agents");
@@ -2944,12 +2945,29 @@ export function TaskCenterView({
                                             <div className={styles.readinessOptionBox}>
                                               <strong>{t("readiness.claudeManualTitle")}</strong>
                                               <small className={styles.hint}>
+                                                {t("readiness.claudeManualFreeNote")}
+                                              </small>
+                                              <small className={styles.hint}>
                                                 {t("readiness.claudeManualTimingHint")}
                                               </small>
                                               <PickupPhraseCard
                                                 provider={label}
                                                 phrase={localizedPickupPhrase(locale)}
                                               />
+                                              {task && savedSchedule && (
+                                                <MusePrompt
+                                                  key={`${task}-claude-concise-${locale}`}
+                                                  label={t("readiness.claudeSchedulePromptLabel")}
+                                                  text={t(
+                                                    "readiness.claudeConciseScheduledPrompt",
+                                                    {
+                                                      task: form?.name?.trim() || task,
+                                                      schedule: formatSchedule(savedSchedule),
+                                                      phrase: localizedPickupPhrase(locale),
+                                                    },
+                                                  )}
+                                                />
+                                              )}
                                               <div className={styles.readinessStepRow}>
                                                 {currentAssignments.some(
                                                   (row) =>
@@ -3077,7 +3095,8 @@ export function TaskCenterView({
                                         <div className={styles.readinessItemActions}>
                                           {(item.actionKind === "enable_chatgpt_work" ||
                                             item.actionKind === "upgrade_gemini_byok" ||
-                                            item.actionKind === "reconnect_agent") && (
+                                            item.actionKind === "reconnect_agent" ||
+                                            item.actionKind === "upgrade_mcp_v4") && (
                                             <button
                                               type="button"
                                               onClick={() => onNavigate?.("agents")}

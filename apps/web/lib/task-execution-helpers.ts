@@ -35,6 +35,7 @@ export function providerDisplayName(provider: string): string {
 export type ExecutorGroupView = {
   provider: ProviderId;
   current: PersistentConnectionView | null;
+  legacyMcp?: boolean;
   availableModels: ByokModelInfo[];
   defaultModelId: string | null;
   preferredRoute: ExecutionRoute | null;
@@ -152,16 +153,32 @@ export function isClaudeRoutineActive(
   );
 }
 
+export function isLegacyMcpConnection(
+  group?:
+    (Pick<ExecutorGroupView, "provider" | "current" | "tracks"> & { legacyMcp?: boolean }) | null,
+): boolean {
+  if (!group || group.provider === "gemini" || !group.current) return false;
+  if (typeof group.legacyMcp === "boolean") return group.legacyMcp;
+  return Boolean(group.tracks.mcp && group.tracks.hasTokenSealedKeys === false);
+}
+
 export function resolveWakeCapability(
   provider: string,
   route: ExecutionRoute,
-  group: Pick<ExecutorGroupView, "routineTrigger" | "tracks"> | undefined,
+  group:
+    | (Pick<ExecutorGroupView, "provider" | "current" | "routineTrigger" | "tracks"> & {
+        legacyMcp?: boolean;
+      })
+    | undefined,
   workState?: string | null,
   geminiTrial?: GeminiTrialQuota | null,
 ): "auto_wake" | "conversational_pickup" {
   if (route === "api_key") return "auto_wake";
   if (provider === "gemini" && route === "platform_trial") {
     return effectiveGeminiTrialRemaining(geminiTrial) > 0 ? "auto_wake" : "conversational_pickup";
+  }
+  if (route === "mcp" && isLegacyMcpConnection(group)) {
+    return "conversational_pickup";
   }
   if (provider === "chatgpt" && route === "mcp") {
     return workState === "ready" ? "auto_wake" : "conversational_pickup";
@@ -312,6 +329,7 @@ export type ReadinessActionKind =
   | "upgrade_gemini_byok"
   | "select_available_model"
   | "reconnect_agent"
+  | "upgrade_mcp_v4"
   | "enable_chatgpt_work"
   | "configure_claude_routine"
   | "confirm_muse_setup"
@@ -481,6 +499,16 @@ export function computeExecutorReadiness({
         tone: "negative",
         source: null,
         actionKind: "reconnect_agent",
+        autoWake: false,
+        canRevoke: false,
+        confirmationKind: null,
+      });
+    }
+    if (!connectionsPending && route === "mcp" && isLegacyMcpConnection(g)) {
+      return make({
+        tone: "negative",
+        source: null,
+        actionKind: "upgrade_mcp_v4",
         autoWake: false,
         canRevoke: false,
         confirmationKind: null,

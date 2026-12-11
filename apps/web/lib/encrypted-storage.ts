@@ -1634,6 +1634,28 @@ export async function saveUnlockSessionCache(args: {
   }
 }
 
+function isUnlockCacheShape(value: unknown): value is CachedSessionRecord {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const r = value as Partial<CachedSessionRecord>;
+  return (
+    r.v === 1 &&
+    typeof r.keyId === "string" &&
+    r.keyId.length > 0 &&
+    typeof r.ownerSubject === "string" &&
+    r.ownerSubject.length > 0 &&
+    typeof r.vaultId === "string" &&
+    typeof r.rootKeyId === "string" &&
+    typeof r.credentialId === "string" &&
+    typeof r.prfSalt === "string" &&
+    typeof r.archiveIv === "string" &&
+    Number.isSafeInteger(r.issuedAt) &&
+    Number.isSafeInteger(r.hardExpiresAt) &&
+    Number.isSafeInteger(r.idleExpiresAt) &&
+    typeof r.iv === "string" &&
+    typeof r.ciphertext === "string"
+  );
+}
+
 function isValidUnlockRecord(
   value: unknown,
   args: {
@@ -1646,27 +1668,50 @@ function isValidUnlockRecord(
   },
   now: number,
 ): value is CachedSessionRecord {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const r = value as Partial<CachedSessionRecord>;
+  if (!isUnlockCacheShape(value)) return false;
   return (
-    r.v === 1 &&
-    typeof r.keyId === "string" &&
-    r.keyId.length > 0 &&
-    r.ownerSubject === args.ownerSubject &&
-    r.vaultId === args.vaultId &&
-    r.rootKeyId === args.rootKeyId &&
-    r.credentialId === args.credentialId &&
-    r.prfSalt === args.prfSalt &&
-    r.archiveIv === args.archiveIv &&
-    Number.isSafeInteger(r.issuedAt) &&
-    Number.isSafeInteger(r.hardExpiresAt) &&
-    Number.isSafeInteger(r.idleExpiresAt) &&
-    r.issuedAt! <= now + 60_000 &&
-    now < r.idleExpiresAt! &&
-    now < r.hardExpiresAt! &&
-    typeof r.iv === "string" &&
-    typeof r.ciphertext === "string"
+    value.ownerSubject === args.ownerSubject &&
+    value.vaultId === args.vaultId &&
+    value.rootKeyId === args.rootKeyId &&
+    value.credentialId === args.credentialId &&
+    value.prfSalt === args.prfSalt &&
+    value.archiveIv === args.archiveIv &&
+    value.issuedAt <= now + 60_000 &&
+    now < value.idleExpiresAt &&
+    now < value.hardExpiresAt
   );
+}
+
+export function hasActiveUnlockSessionCache(ownerSubject: string, nowMs?: number): boolean {
+  if (!supportsUnlockSessionCache() || !ownerSubject) return false;
+  let raw: string | null = null;
+  try {
+    raw = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+  } catch {
+    return false;
+  }
+  if (!raw) return false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    void clearUnlockSessionCache();
+    return false;
+  }
+  if (!isUnlockCacheShape(parsed)) {
+    void clearUnlockSessionCache();
+    return false;
+  }
+  const now = Math.floor(nowMs ?? Date.now());
+  if (
+    parsed.issuedAt > now + 60_000 ||
+    now >= parsed.idleExpiresAt ||
+    now >= parsed.hardExpiresAt
+  ) {
+    void clearUnlockSessionCache();
+    return false;
+  }
+  return parsed.ownerSubject === ownerSubject;
 }
 
 export async function restoreUnlockSessionCache(args: {

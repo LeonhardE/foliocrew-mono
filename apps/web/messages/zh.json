@@ -1698,7 +1698,10 @@
     "expiring": "即将到期",
     "reauthorize": "需要重新授权",
     "notConnected": "未连接",
+    "upgradeNeeded": "需升级连接",
     "reauthorizeButton": "重新授权",
+    "upgradeMcpV4Button": "升级至 /mcp/v4 连接",
+    "legacyMcpUpgradeNotice": "当前 {provider} 仍为旧版连接（依赖宿主临时目录保存本地私有凭证，容器重置后会导致后台任务提示「未能恢复本地私有凭证」）。请点下方「升级至 /mcp/v4 连接」，将 Connector 地址更换为 /mcp/v4 重新授权；若启用了 ChatGPT Work，请在新对话重新发送一次下方订阅指令并停用旧监听对话。",
     "disconnect": "解除账号关联",
     "revokeAccess": "取消授权",
     "expires": "有效至 {date}",
@@ -2054,7 +2057,10 @@
       "claudeAutoTitle": "方式一：定时自动唤醒（Claude Pro / Max）",
       "claudeAutoStep1": "点击下方按钮在 Claude 新建 Routine，开启 Foliocrew 连接并写入执行口令：{phrase}",
       "claudeAutoStep2": "在该 Routine 中创建 API Trigger，将生成的 curl 命令粘贴到下方并保存：",
-      "claudeManualTitle": "方式二：对话触发 / Claude 内置定时（Free 版可用）",
+      "claudeManualTitle": "方式二：到点对话手动领单（Free 版可用）或 Claude 侧自带定时（Pro / Max）",
+      "claudeManualFreeNote": "说明：Claude Free 版官方不支持定时任务，到点后打开 Claude 发送下方短口令即可手动领单执行（若需免手动无人值守定时，可在任务设置改用个人 API Key 或免费 Gemini 试用）。",
+      "claudeSchedulePromptLabel": "Claude 侧自带定时指令（Pro / Max 免配 API Trigger 可选）",
+      "claudeConciseScheduledPrompt": "请使用已连接的 Foliocrew 应用为任务「{task}」创建定期任务（{schedule}）：每次到点执行「{phrase}」，依次调用 list_due_runs、begin_task_run、read_task_inputs 完成分析后调用 submit_task_report 加密写回报告（对话中不输出持仓明细）。",
       "claudeManualTimingHint": "注意：若当前未到每日定时时间且尚未发起手动运行，直接粘贴口令时 Claude 会提示「没有待办任务」。想立刻测试，请先点下方按钮发起试跑。",
       "queueTestRunAndCopy": "立即发起试跑并复制口令",
       "testRunQueuedNotice": "已为 {provider} 发起试跑并复制口令「{phrase}」，请直接前往对话粘贴发送。",
@@ -2079,6 +2085,10 @@
         "reconnect_agent": {
           "todo": "{provider} 连接凭证已过期或被吊销，请前往 Agent 管理重新授权。",
           "skipped": "重新连接前，{provider} 无法执行或提交报告。"
+        },
+        "upgrade_mcp_v4": {
+          "todo": "当前 {provider} 仍为旧版连接（容器重置后会报「未能恢复本地私有凭证」）。请前往 Agent 管理升级为 /mcp/v4 连接（ChatGPT Work 用户升级后请在新对话重发一次订阅指令并停用旧监听对话）。",
+          "skipped": "未升级至 /mcp/v4 前，{provider} 后台环境重置后将因找不到本地私有凭证而无法认领运行或提交报告。"
         },
         "resync_server_keys": {
           "todo": "同步服务器端托管的执行密钥，以便 {provider} 在闭窗定时时无人值守解密输入。",

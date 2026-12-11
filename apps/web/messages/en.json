@@ -1698,7 +1698,10 @@
     "expiring": "Expires soon",
     "reauthorize": "Authorization needed",
     "notConnected": "Not connected",
+    "upgradeNeeded": "Upgrade needed",
     "reauthorizeButton": "Authorize again",
+    "upgradeMcpV4Button": "Upgrade to /mcp/v4",
+    "legacyMcpUpgradeNotice": "This {provider} connection still uses an older local-directory credential format that breaks whenever {provider}'s background container resets. Click \"Upgrade to /mcp/v4\" below to switch your connector URL to /mcp/v4 (cloud-hosted stateless decryption), and if you use ChatGPT Work, send the subscription prompt below in a new Work chat and turn off the old listener chat.",
     "disconnect": "Unlink account",
     "revokeAccess": "Revoke access",
     "expires": "Valid until {date}",
@@ -2054,7 +2057,10 @@
       "claudeAutoTitle": "Option 1: Scheduled auto-wake (Claude Pro / Max)",
       "claudeAutoStep1": "Open Claude Routines, enable the Foliocrew connector, and set the routine prompt to: {phrase}",
       "claudeAutoStep2": "Create an API Trigger inside that Routine, then paste its curl command below and save:",
-      "claudeManualTitle": "Option 2: Chat trigger / Claude schedule (Free plan works)",
+      "claudeManualTitle": "Option 2: Manual chat pickup (Free plan) or Claude-side schedule (Pro / Max)",
+      "claudeManualFreeNote": "Claude Free does not include scheduled tasks: after the scheduled time, open Claude and send the short pickup phrase below to run manually (for unattended scheduled runs without Pro / Max, switch this task to a personal API key or free Gemini trial).",
+      "claudeSchedulePromptLabel": "Claude-side schedule prompt (Pro / Max without API Trigger)",
+      "claudeConciseScheduledPrompt": "Use my connected Foliocrew app to set up a recurring scheduled task for \"{task}\" ({schedule}): at each scheduled time run \"{phrase}\" and call list_due_runs, begin_task_run, read_task_inputs, then complete the analysis and call submit_task_report to deliver the encrypted report (keep raw holdings out of chat replies).",
       "claudeManualTimingHint": "Note: Sending the pickup phrase before the daily schedule time (without a queued manual run) makes Claude report no due tasks. Click below to queue a test run first.",
       "queueTestRunAndCopy": "Queue test run & copy phrase",
       "testRunQueuedNotice": "Queued a test run for {provider} and copied \"{phrase}\". Paste it in your chat now.",
@@ -2079,6 +2085,10 @@
         "reconnect_agent": {
           "todo": "{provider} connection credential has expired or been revoked. Reconnect in Agents.",
           "skipped": "{provider} cannot run or submit reports until reconnected."
+        },
+        "upgrade_mcp_v4": {
+          "todo": "Your {provider} connector still uses the older local-directory credential format, which fails after background container resets. Go to Agent Access and upgrade the connector URL to /mcp/v4 (and re-send the ChatGPT Work subscription prompt in a new chat).",
+          "skipped": "Background and scheduled runs in {provider} will fail with missing local credentials whenever its container resets."
         },
         "resync_server_keys": {
           "todo": "Synchronize server-sealed execution keys for unattended scheduled {provider} runs.",

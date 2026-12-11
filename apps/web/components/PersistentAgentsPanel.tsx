@@ -53,6 +53,7 @@ function stateBadgeTone(stateKey: string): "connected" | "warning" | "danger" | 
     case "expiring":
     case "accountConnecting":
     case "pairingNeeded":
+    case "upgradeNeeded":
     case "passkeyRequired":
       return "warning";
     case "reauthorize":
@@ -781,19 +782,31 @@ export function PersistentAgentsPanel({
                 (!view && !group.accountStep && hasDirectTrack),
             pending = connected || relink ? null : group.pending,
             expiry = credentialExpiry(view, relink),
+            needsMcpV4Upgrade =
+              !isGemini &&
+              Boolean(
+                group.legacyMcp && view && status(view) === "connected" && !group.accountStep,
+              ),
             action =
-              (view && status(view) === "connected" && !group.accountStep) ||
-              isGemini ||
-              confirmingLink ||
-              returningToProvider
-                ? null
-                : group.accountStep
-                  ? accountAction[group.accountStep]
-                  : view?.connection.status === "active"
-                    ? "reauthorizeButton"
-                    : "connect",
+              needsMcpV4Upgrade && !confirmingLink && !returningToProvider
+                ? "upgradeMcpV4Button"
+                : (view && status(view) === "connected" && !group.accountStep) ||
+                    isGemini ||
+                    confirmingLink ||
+                    returningToProvider
+                  ? null
+                  : group.accountStep
+                    ? accountAction[group.accountStep]
+                    : view?.connection.status === "active"
+                      ? "reauthorizeButton"
+                      : "connect",
             rawStatus = view ? status(view) : hasDirectTrack ? "connected" : "notConnected",
-            providerStatus = isGemini && !hasApiKey ? "notConnected" : rawStatus,
+            providerStatus =
+              isGemini && !hasApiKey
+                ? "notConnected"
+                : needsMcpV4Upgrade && !hasApiKey
+                  ? "upgradeNeeded"
+                  : rawStatus,
             value = !model.unlocked
               ? "unlockStatus"
               : !ready
@@ -853,6 +866,11 @@ export function PersistentAgentsPanel({
                 </div>
               )}
               {expiry && (!group.accountStep || relink) && <p className={styles.note}>{expiry}</p>}
+              {needsMcpV4Upgrade && showProviderDetails && (
+                <p className={styles.fallbackNotice} role="status">
+                  {t("legacyMcpUpgradeNotice", { provider: providerName(group.provider) })}
+                </p>
+              )}
               {group.provider === "claude" &&
                 showProviderDetails &&
                 (group.autoWakeStatus === "quota_limited" ||

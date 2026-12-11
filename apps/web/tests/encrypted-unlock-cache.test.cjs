@@ -492,6 +492,41 @@ test("unlock session cache enforces 2h idle / 8h hard TTL, closed-tab orphan swe
     bridge.EncryptedVaultSession.lockSharedUnlock("uid_bc");
     assert.equal(lockedCalls, 1);
     stopWatch();
+
+    // hasActiveUnlockSessionCache + watchUnlock immediately surface an active cache on reload (/market).
+    const secret2 = crypto.getRandomValues(new Uint8Array(32));
+    const tSave = Date.now();
+    await nativeStorage.saveUnlockSessionCache({
+      ...baseArgs,
+      secretBytes: secret2,
+      nowMs: tSave,
+    });
+    assert.equal(
+      nativeStorage.hasActiveUnlockSessionCache(baseArgs.ownerSubject, tSave + 1000),
+      true,
+    );
+    assert.equal(nativeStorage.hasActiveUnlockSessionCache("other_owner", tSave + 1000), false);
+    const uidDigest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("uid_market"));
+    const uidOwner = [...new Uint8Array(uidDigest)]
+      .map((v) => v.toString(16).padStart(2, "0"))
+      .join("");
+    await nativeStorage.saveUnlockSessionCache({
+      ...baseArgs,
+      ownerSubject: uidOwner,
+      secretBytes: crypto.getRandomValues(new Uint8Array(32)),
+      nowMs: Date.now(),
+    });
+    let marketAvailable = 0;
+    const stopMarketWatch = bridge.EncryptedVaultSession.watchUnlock(
+      "uid_market",
+      () => marketAvailable++,
+      () => {},
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(marketAvailable, 1);
+    stopMarketWatch();
+    bridge.EncryptedVaultSession.lockSharedUnlock("uid_market");
+    assert.equal(nativeStorage.hasActiveUnlockSessionCache(uidOwner), false);
   } finally {
     env.cleanup();
   }

@@ -1698,7 +1698,10 @@
     "expiring": "即將到期",
     "reauthorize": "需要重新授權",
     "notConnected": "未連線",
+    "upgradeNeeded": "需升級連線",
     "reauthorizeButton": "重新授權",
+    "upgradeMcpV4Button": "升級至 /mcp/v4 連線",
+    "legacyMcpUpgradeNotice": "目前 {provider} 仍為舊版連線（依賴宿主臨時目錄保存本地私有憑證，容器重置後會導致背景任務提示「未能恢復本地私有憑證」）。請點下方「升級至 /mcp/v4 連線」，將 Connector 位址更換為 /mcp/v4 重新授權；若啟用了 ChatGPT Work，請在新對話重新傳送一次下方訂閱指令並停用舊監聽對話。",
     "disconnect": "解除帳號連結",
     "revokeAccess": "取消授權",
     "expires": "有效至 {date}",
@@ -2054,7 +2057,10 @@
       "claudeAutoTitle": "方式一：定時自動喚醒（Claude Pro / Max）",
       "claudeAutoStep1": "點擊下方按鈕在 Claude 建立 Routine，開啟 Foliocrew 連線並寫入執行口令：{phrase}",
       "claudeAutoStep2": "在該 Routine 中建立 API Trigger，將產生的 curl 指令貼到下方並儲存：",
-      "claudeManualTitle": "方式二：對話觸發 / Claude 內建定時（Free 版可用）",
+      "claudeManualTitle": "方式二：到點對話手動領單（Free 版可用）或 Claude 側內建定時（Pro / Max）",
+      "claudeManualFreeNote": "說明：Claude Free 版官方不支援定時任務，到點後打開 Claude 傳送下方短口令即可手動領單執行（若需免手動無人值守定時，可在任務設定改用個人 API Key 或免費 Gemini 試用）。",
+      "claudeSchedulePromptLabel": "Claude 側內建定時指令（Pro / Max 免配 API Trigger 可選）",
+      "claudeConciseScheduledPrompt": "請使用已連線的 Foliocrew 應用程式為任務「{task}」建立定期任務（{schedule}）：每次到點執行「{phrase}」，依序呼叫 list_due_runs、begin_task_run、read_task_inputs 完成分析後呼叫 submit_task_report 加密寫回報告（對話中不輸出持倉明細）。",
       "claudeManualTimingHint": "注意：若目前未到每日定時時間且尚未發起手動執行，直接貼上口令時 Claude 會提示「沒有待辦任務」。想立刻測試，請先點下方按鈕發起試跑。",
       "queueTestRunAndCopy": "立即發起試跑並複製口令",
       "testRunQueuedNotice": "已為 {provider} 發起試跑並複製口令「{phrase}」，請直接前往對話貼上發送。",
@@ -2079,6 +2085,10 @@
         "reconnect_agent": {
           "todo": "{provider} 連線憑證已過期或被撤銷，請前往 Agent 管理重新授權。",
           "skipped": "重新連線前，{provider} 無法執行或提交報告。"
+        },
+        "upgrade_mcp_v4": {
+          "todo": "目前 {provider} 仍為舊版連線（容器重置後會報「未能恢復本地私有憑證」）。請前往 Agent 管理升級為 /mcp/v4 連線（ChatGPT Work 使用者升級後請在新對話重發一次訂閱指令並停用舊監聽對話）。",
+          "skipped": "未升級至 /mcp/v4 前，{provider} 背景環境重置後將因找不到本地私有憑證而無法認領執行或提交報告。"
         },
         "resync_server_keys": {
           "todo": "同步伺服器端託管的執行金鑰，以便 {provider} 在閉窗定時時無人值守解密輸入。",

@@ -401,4 +401,34 @@ test("manual tasks do not emit scheduled setup blockers and check active Claude 
   });
   assert.equal(blockedManual[0].tone, "negative");
   assert.equal(blockedManual[0].actionKind, "approve_consent");
+
+  // Legacy /mcp/v3 connections (hasTokenSealedKeys === false) must never report ready even when Work is subscribed.
+  const legacyChatgpt = makeGroup("chatgpt", {
+    tracks: {
+      mcp: true,
+      apiKey: false,
+      platformTrial: false,
+      hasTokenSealedKeys: false,
+      hasServerSealedKeys: false,
+    },
+  });
+  assert.equal(helpers.isLegacyMcpConnection(legacyChatgpt), true);
+  assert.equal(
+    helpers.resolveWakeCapability("chatgpt", "mcp", legacyChatgpt, "ready"),
+    "conversational_pickup",
+  );
+  const legacyItems = helpers.computeExecutorReadiness({
+    currentAssignments: [makeAssignment("chatgpt")],
+    scheduled: true,
+    activeRuleVersion: 3,
+    groupByProvider: { chatgpt: legacyChatgpt },
+    workState: "ready",
+    geminiTrial: null,
+    pendingConsentProviders: [],
+    readinessState: null,
+    connectionsPending: false,
+  });
+  assert.equal(legacyItems[0].tone, "negative");
+  assert.equal(legacyItems[0].actionKind, "upgrade_mcp_v4");
+  assert.equal(legacyItems[0].autoWake, false);
 });

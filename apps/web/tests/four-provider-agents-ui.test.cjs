@@ -861,6 +861,10 @@ test("ChatGPT background auto-run uses an inline collapsible drawer matching Cla
         promptArea.props.value,
         /pendingManual|beginManual|dueAssigned|beginAssigned/,
       );
+      const cardText = JSON.stringify(chatgptCard);
+      assert.ok(cardText.includes(enMessages.upgradeNeeded));
+      assert.ok(cardText.includes(enMessages.upgradeMcpV4Button));
+      assert.ok(cardText.includes("container resets"));
     },
   });
 
