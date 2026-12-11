@@ -710,4 +710,16 @@ class McpV4WorkEventsTests(unittest.IsolatedAsyncioTestCase):
                         },
                     )
                     self.assertEqual(res.status_code, 200, res.text)
-                    self.assertEqual(res.json()["result"]["events"], [work_events.DEFINITION])
+                    events = res.json()["result"]["events"]
+                    self.assertEqual(events, [work_events.DEFINITION_V4])
+                    desc = events[0]["description"]
+                    for v4_tool in ("begin_task_run", "read_task_inputs", "submit_task_report"):
+                        self.assertIn(v4_tool, desc)
+                    for legacy_token in (
+                        "pendingManual",
+                        "beginManual",
+                        "dueAssigned",
+                        "beginAssigned",
+                        "publicationId",
+                    ):
+                        self.assertNotIn(legacy_token, desc)
