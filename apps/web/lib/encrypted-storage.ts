@@ -1379,3 +1379,485 @@ export class BrowserEncryptedStorage implements EncryptedStorage {
     });
   }
 }
+
+/** Ephemeral 2-split encrypted unlock session (non-extractable IDB key + sessionStorage ciphertext). */
+
+export const SESSION_STORAGE_KEY = "folioview.unlock-session.v1";
+export const UNLOCK_IDB_NAME = "folioview.unlock-session.v1";
+export const UNLOCK_IDB_STORE = "keys";
+export const UNLOCK_IDB_SLOT_KEY = "active";
+export const UNLOCK_SESSION_IDLE_TTL_MS = 2 * 60 * 60 * 1000;
+export const UNLOCK_SESSION_HARD_TTL_MS = 8 * 60 * 60 * 1000;
+export const UNLOCK_BROADCAST_PREFIX = "folioview-owner-unlock-bc-v1:";
+
+const unlockUtf8 = new TextEncoder();
+
+type CachedSessionRecord = {
+  v: 1;
+  keyId: string;
+  ownerSubject: string;
+  vaultId: string;
+  rootKeyId: string;
+  credentialId: string;
+  prfSalt: string;
+  archiveIv: string;
+  issuedAt: number;
+  hardExpiresAt: number;
+  idleExpiresAt: number;
+  iv: string;
+  ciphertext: string;
+};
+
+type CachedKeyRow = {
+  keyId: string;
+  key: CryptoKey;
+  ownerSubject: string;
+  hardExpiresAt: number;
+};
+
+function cacheB64(bytes: Uint8Array): string {
+  let s = "";
+  for (const byte of bytes) s += String.fromCharCode(byte);
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function cacheUnb64(value: string, max = 4096): Uint8Array | null {
+  if (
+    typeof value !== "string" ||
+    !value ||
+    value.length > max * 2 ||
+    !/^[A-Za-z0-9_-]+$/.test(value)
+  )
+    return null;
+  try {
+    const out = Uint8Array.from(
+      atob(
+        value
+          .replace(/-/g, "+")
+          .replace(/_/g, "/")
+          .padEnd(Math.ceil(value.length / 4) * 4, "="),
+      ),
+      (c) => c.charCodeAt(0),
+    );
+    return out.length <= max && cacheB64(out) === value ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+function buildUnlockCacheAad(fields: {
+  v: 1;
+  keyId: string;
+  ownerSubject: string;
+  vaultId: string;
+  rootKeyId: string;
+  credentialId: string;
+  prfSalt: string;
+  archiveIv: string;
+  issuedAt: number;
+  hardExpiresAt: number;
+}): Uint8Array {
+  return unlockUtf8.encode(
+    JSON.stringify({
+      v: fields.v,
+      keyId: fields.keyId,
+      ownerSubject: fields.ownerSubject,
+      vaultId: fields.vaultId,
+      rootKeyId: fields.rootKeyId,
+      credentialId: fields.credentialId,
+      prfSalt: fields.prfSalt,
+      archiveIv: fields.archiveIv,
+      issuedAt: fields.issuedAt,
+      hardExpiresAt: fields.hardExpiresAt,
+    }),
+  );
+}
+
+function openUnlockKeyDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(UNLOCK_IDB_NAME, 1);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains(UNLOCK_IDB_STORE))
+        request.result.createObjectStore(UNLOCK_IDB_STORE);
+    };
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => db.close();
+      resolve(db);
+    };
+    request.onerror = () => reject(request.error ?? new Error("idb_unavailable"));
+    request.onblocked = () => reject(new Error("idb_blocked"));
+  });
+}
+
+async function runUnlockKeyIdb<T>(
+  mode: IDBTransactionMode,
+  action: (store: IDBObjectStore, done: (value: T) => void, fail: (err: unknown) => void) => void,
+): Promise<T> {
+  const db = await openUnlockKeyDb();
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      let settled = false;
+      const done = (value: T) => {
+        if (!settled) {
+          settled = true;
+          resolve(value);
+        }
+      };
+      const fail = (err: unknown) => {
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      };
+      const tx = db.transaction(UNLOCK_IDB_STORE, mode);
+      tx.onerror = () => fail(tx.error ?? new Error("idb_tx_failed"));
+      tx.onabort = () => fail(tx.error ?? new Error("idb_tx_aborted"));
+      action(tx.objectStore(UNLOCK_IDB_STORE), done, fail);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export function supportsUnlockSessionCache(): boolean {
+  if (
+    typeof window === "undefined" ||
+    typeof indexedDB === "undefined" ||
+    typeof crypto === "undefined" ||
+    !crypto.subtle
+  )
+    return false;
+  try {
+    void window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function clearUnlockSessionCache(): Promise<void> {
+  try {
+    if (typeof window !== "undefined") window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors (e.g., restricted private browsing contexts).
+  }
+  if (typeof indexedDB === "undefined") return;
+  try {
+    await runUnlockKeyIdb<void>("readwrite", (store, done, fail) => {
+      const req = store.clear();
+      req.onsuccess = () => done();
+      req.onerror = () => fail(req.error);
+    });
+  } catch {
+    // Best-effort cleanup.
+  }
+}
+
+export async function saveUnlockSessionCache(args: {
+  ownerSubject: string;
+  vaultId: string;
+  rootKeyId: string;
+  credentialId: string;
+  prfSalt: string;
+  archiveIv: string;
+  secretBytes: Uint8Array;
+  nowMs?: number;
+  isCancelled?: () => boolean;
+}): Promise<void> {
+  if (!supportsUnlockSessionCache() || args.secretBytes.byteLength !== 32 || args.isCancelled?.())
+    return;
+  const now = args.nowMs ?? Date.now();
+  const issuedAt = Math.floor(now);
+  const hardExpiresAt = issuedAt + UNLOCK_SESSION_HARD_TTL_MS;
+  const idleExpiresAt = Math.min(hardExpiresAt, issuedAt + UNLOCK_SESSION_IDLE_TTL_MS);
+  const keyId = cacheB64(crypto.getRandomValues(new Uint8Array(16)));
+  try {
+    const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
+      "encrypt",
+      "decrypt",
+    ]);
+    if (args.isCancelled?.()) return;
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const aad = buildUnlockCacheAad({
+      v: 1,
+      keyId,
+      ownerSubject: args.ownerSubject,
+      vaultId: args.vaultId,
+      rootKeyId: args.rootKeyId,
+      credentialId: args.credentialId,
+      prfSalt: args.prfSalt,
+      archiveIv: args.archiveIv,
+      issuedAt,
+      hardExpiresAt,
+    });
+    const encrypted = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: aad as BufferSource },
+      key,
+      args.secretBytes as BufferSource,
+    );
+    if (args.isCancelled?.()) return;
+    const keyRow: CachedKeyRow = {
+      keyId,
+      key,
+      ownerSubject: args.ownerSubject,
+      hardExpiresAt,
+    };
+    await runUnlockKeyIdb<void>("readwrite", (store, done, fail) => {
+      const req = store.put(keyRow, UNLOCK_IDB_SLOT_KEY);
+      req.onsuccess = () => done();
+      req.onerror = () => fail(req.error);
+    });
+    if (args.isCancelled?.()) {
+      await clearUnlockSessionCache();
+      return;
+    }
+    const record: CachedSessionRecord = {
+      v: 1,
+      keyId,
+      ownerSubject: args.ownerSubject,
+      vaultId: args.vaultId,
+      rootKeyId: args.rootKeyId,
+      credentialId: args.credentialId,
+      prfSalt: args.prfSalt,
+      archiveIv: args.archiveIv,
+      issuedAt,
+      hardExpiresAt,
+      idleExpiresAt,
+      iv: cacheB64(iv),
+      ciphertext: cacheB64(new Uint8Array(encrypted)),
+    };
+    window.sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(record));
+    if (args.isCancelled?.()) await clearUnlockSessionCache();
+  } catch {
+    await clearUnlockSessionCache();
+  }
+}
+
+function isUnlockCacheShape(value: unknown): value is CachedSessionRecord {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const r = value as Partial<CachedSessionRecord>;
+  return (
+    r.v === 1 &&
+    typeof r.keyId === "string" &&
+    r.keyId.length > 0 &&
+    typeof r.ownerSubject === "string" &&
+    r.ownerSubject.length > 0 &&
+    typeof r.vaultId === "string" &&
+    typeof r.rootKeyId === "string" &&
+    typeof r.credentialId === "string" &&
+    typeof r.prfSalt === "string" &&
+    typeof r.archiveIv === "string" &&
+    Number.isSafeInteger(r.issuedAt) &&
+    Number.isSafeInteger(r.hardExpiresAt) &&
+    Number.isSafeInteger(r.idleExpiresAt) &&
+    typeof r.iv === "string" &&
+    typeof r.ciphertext === "string"
+  );
+}
+
+function isValidUnlockRecord(
+  value: unknown,
+  args: {
+    ownerSubject: string;
+    vaultId: string;
+    rootKeyId: string;
+    credentialId: string;
+    prfSalt: string;
+    archiveIv: string;
+  },
+  now: number,
+): value is CachedSessionRecord {
+  if (!isUnlockCacheShape(value)) return false;
+  return (
+    value.ownerSubject === args.ownerSubject &&
+    value.vaultId === args.vaultId &&
+    value.rootKeyId === args.rootKeyId &&
+    value.credentialId === args.credentialId &&
+    value.prfSalt === args.prfSalt &&
+    value.archiveIv === args.archiveIv &&
+    value.issuedAt <= now + 60_000 &&
+    now < value.idleExpiresAt &&
+    now < value.hardExpiresAt
+  );
+}
+
+export function hasActiveUnlockSessionCache(ownerSubject: string, nowMs?: number): boolean {
+  if (!supportsUnlockSessionCache() || !ownerSubject) return false;
+  let raw: string | null = null;
+  try {
+    raw = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+  } catch {
+    return false;
+  }
+  if (!raw) return false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    void clearUnlockSessionCache();
+    return false;
+  }
+  if (!isUnlockCacheShape(parsed)) {
+    void clearUnlockSessionCache();
+    return false;
+  }
+  const now = Math.floor(nowMs ?? Date.now());
+  if (
+    parsed.issuedAt > now + 60_000 ||
+    now >= parsed.idleExpiresAt ||
+    now >= parsed.hardExpiresAt
+  ) {
+    void clearUnlockSessionCache();
+    return false;
+  }
+  return parsed.ownerSubject === ownerSubject;
+}
+
+export async function restoreUnlockSessionCache(args: {
+  ownerSubject: string;
+  vaultId: string;
+  rootKeyId: string;
+  credentialId: string;
+  prfSalt: string;
+  archiveIv: string;
+  nowMs?: number;
+}): Promise<ArrayBuffer | null> {
+  if (!supportsUnlockSessionCache()) return null;
+  let raw: string | null = null;
+  try {
+    raw = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+  if (!raw) {
+    // Sweep any orphaned non-extractable key from a previous closed tab.
+    await clearUnlockSessionCache();
+    return null;
+  }
+  const now = Math.floor(args.nowMs ?? Date.now());
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    await clearUnlockSessionCache();
+    return null;
+  }
+  if (!isValidUnlockRecord(parsed, args, now)) {
+    await clearUnlockSessionCache();
+    return null;
+  }
+  const iv = cacheUnb64(parsed.iv, 12);
+  const ciphertext = cacheUnb64(parsed.ciphertext, 128);
+  if (!iv || iv.length !== 12 || !ciphertext || ciphertext.length < 16) {
+    await clearUnlockSessionCache();
+    return null;
+  }
+  let row: CachedKeyRow | undefined;
+  try {
+    row = await runUnlockKeyIdb<CachedKeyRow | undefined>("readonly", (store, done, fail) => {
+      const req = store.get(UNLOCK_IDB_SLOT_KEY);
+      req.onsuccess = () => done(req.result as CachedKeyRow | undefined);
+      req.onerror = () => fail(req.error);
+    });
+  } catch {
+    await clearUnlockSessionCache();
+    return null;
+  }
+  if (
+    !row ||
+    row.keyId !== parsed.keyId ||
+    row.ownerSubject !== args.ownerSubject ||
+    !Number.isSafeInteger(row.hardExpiresAt) ||
+    now >= row.hardExpiresAt ||
+    !row.key
+  ) {
+    await clearUnlockSessionCache();
+    return null;
+  }
+  try {
+    const aad = buildUnlockCacheAad({
+      v: 1,
+      keyId: parsed.keyId,
+      ownerSubject: parsed.ownerSubject,
+      vaultId: parsed.vaultId,
+      rootKeyId: parsed.rootKeyId,
+      credentialId: parsed.credentialId,
+      prfSalt: parsed.prfSalt,
+      archiveIv: parsed.archiveIv,
+      issuedAt: parsed.issuedAt,
+      hardExpiresAt: parsed.hardExpiresAt,
+    });
+    const decrypted = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: iv as BufferSource, additionalData: aad as BufferSource },
+      row.key,
+      ciphertext as BufferSource,
+    );
+    if (decrypted.byteLength !== 32) {
+      new Uint8Array(decrypted).fill(0);
+      await clearUnlockSessionCache();
+      return null;
+    }
+    const nextIdleExpiresAt = Math.min(parsed.hardExpiresAt, now + UNLOCK_SESSION_IDLE_TTL_MS);
+    try {
+      window.sessionStorage.setItem(
+        SESSION_STORAGE_KEY,
+        JSON.stringify({ ...parsed, idleExpiresAt: nextIdleExpiresAt }),
+      );
+    } catch {
+      new Uint8Array(decrypted).fill(0);
+      await clearUnlockSessionCache();
+      return null;
+    }
+    return decrypted;
+  } catch {
+    await clearUnlockSessionCache();
+    return null;
+  }
+}
+
+export function notifyUnlockBroadcast(uid: string, event: "available" | "locked"): void {
+  if (
+    typeof SharedWorker !== "undefined" ||
+    typeof BroadcastChannel === "undefined" ||
+    !uid ||
+    uid.length > 128
+  )
+    return;
+  try {
+    const channel = new BroadcastChannel(UNLOCK_BROADCAST_PREFIX + uid);
+    channel.postMessage({ event, uid });
+    channel.close();
+  } catch {
+    // Ignore broadcast failures in restricted contexts.
+  }
+}
+
+export function watchUnlockBroadcast(
+  uid: string,
+  available: () => void,
+  locked: () => void,
+): () => void {
+  if (
+    typeof SharedWorker !== "undefined" ||
+    typeof BroadcastChannel === "undefined" ||
+    !uid ||
+    uid.length > 128
+  )
+    return () => {};
+  try {
+    const channel = new BroadcastChannel(UNLOCK_BROADCAST_PREFIX + uid);
+    channel.onmessage = (message) => {
+      const data = message?.data;
+      if (!data || data.uid !== uid) return;
+      if (data.event === "available") available();
+      else if (data.event === "locked") locked();
+    };
+    return () => {
+      channel.onmessage = null;
+      channel.close();
+    };
+  } catch {
+    return () => {};
+  }
+}

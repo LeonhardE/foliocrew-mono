@@ -95,9 +95,16 @@ export function providerGroups(
       mcp: Boolean(current),
       apiKey: false,
       platformTrial: false,
-      hasTokenSealedKeys: false,
+      hasTokenSealedKeys: Boolean(current),
       hasServerSealedKeys: false,
     }) as ProviderTracks;
+    const legacyMcp = Boolean(
+      state?.tracks &&
+      provider !== "gemini" &&
+      current &&
+      state.tracks.mcp === true &&
+      state.tracks.hasTokenSealedKeys === false,
+    );
     const apiKey = (state?.apiKey ?? {
       configured: false,
       keyHint: null,
@@ -117,6 +124,7 @@ export function providerGroups(
       accountStep,
       pending,
       reviewRequired,
+      legacyMcp,
       dispatchMode,
       autoWakeStatus,
       preferredRoute,

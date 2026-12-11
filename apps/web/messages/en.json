@@ -1698,7 +1698,10 @@
     "expiring": "Expires soon",
     "reauthorize": "Authorization needed",
     "notConnected": "Not connected",
+    "upgradeNeeded": "Upgrade needed",
     "reauthorizeButton": "Authorize again",
+    "upgradeMcpV4Button": "Upgrade to /mcp/v4",
+    "legacyMcpUpgradeNotice": "This {provider} connection still uses an older local-directory credential format that breaks whenever {provider}'s background container resets. Click \"Upgrade to /mcp/v4\" below to switch your connector URL to /mcp/v4 (cloud-hosted stateless decryption), and if you use ChatGPT Work, send the subscription prompt below in a new Work chat and turn off the old listener chat.",
     "disconnect": "Unlink account",
     "revokeAccess": "Revoke access",
     "expires": "Valid until {date}",
@@ -1743,7 +1746,7 @@
     "workSubscriptionHelp": "In ChatGPT Work, send the message below and confirm the subscription. Return here and refresh to check it.",
     "workSubscriptionPrompt": "Use my connected Foliocrew app to subscribe to foliocrew.task_due. When notified or asked to \"Run my due Foliocrew tasks\", call list_due_runs, claim with begin_task_run, read latest inputs via read_task_inputs, complete the requested analysis and research, and deliver the encrypted report with submit_task_report (keep raw holdings out of chat replies). Confirm subscription status.",
     "workSubscriptionPromptV4": "Use my connected Foliocrew app to subscribe to foliocrew.task_due. When notified or asked to \"Run my due Foliocrew tasks\", call list_due_runs, claim with begin_task_run, read latest inputs via read_task_inputs, complete the requested analysis and research, and deliver the encrypted report with submit_task_report (keep raw holdings out of chat replies). Confirm subscription status.",
-    "claudeConnectHelp": "In Claude, open Settings → Connectors → Add custom connector, enter the address below, and authorize in one step.",
+    "claudeConnectHelp": "In Claude, click \"+\" on the left of the chat input → Connectors → Add custom connector, enter the address below, and authorize in one step (if the mobile app doesn't show Add custom connector, add it once on web and it syncs to the app's \"+\" menu).",
     "claudeConnectionPrompt": "Connect to Foliocrew using this MCP endpoint:\n{address}\nAuthorize the connection and help me run tasks in Foliocrew.",
     "mcpV4Title": "Authorize {provider} access",
     "mcpV4ScopeSummary": "Allow {provider} to prepare authorized tasks and save encrypted research reports for your workspace.",
@@ -1774,16 +1777,16 @@
     "geminiFreeTierLink": "Google AI Studio & Gemini API terms",
     "geminiFreeTierPoint3": "To keep prompts out of Google model training on your own key, enable Paid Tier billing in Google AI Studio.",
     "chatgptWorkSummary": "Background schedule setup (ChatGPT Work)",
-    "claudeRoutineSummary": "Background schedule setup (Free vs. Pro)",
-    "claudeRoutineHelp": "To let Foliocrew wake Claude automatically with a Pro/Max routine webhook, paste the generated curl command below. Free-plan users can skip this step and start runs manually in chat.",
+    "claudeRoutineSummary": "Cloud auto-wake setup (direct & scheduled runs, Pro / Max)",
+    "claudeRoutineHelp": "Create a Routine with an API Trigger at claude.ai/code/routines and paste its curl command below so Foliocrew can wake Claude directly for both manual Request run clicks and scheduled runs—no chat phrase needed. Free-plan users can skip this and trigger runs in chat.",
     "claudeRoutineActive": "Automatic background wake-up enabled ({hint}).",
     "claudeRoutineCurlLabel": "Claude routine curl command",
     "claudeRoutineCurlPlaceholder": "curl -X POST https://api.anthropic.com/... -H 'Authorization: Bearer ...'",
-    "claudeRoutineSave": "Save routine trigger",
-    "claudeRoutineRemove": "Remove routine trigger",
+    "claudeRoutineSave": "Save auto-wake trigger",
+    "claudeRoutineRemove": "Remove auto-wake trigger",
     "claudeStatusQuotaLimited": "Claude usage quota is temporarily full. Background tasks stay safe — open Claude manually in chat or use your own API key below.",
-    "claudeStatusNeedsRelink": "Claude routine trigger stopped working. Paste an updated routine curl below or continue manually in chat.",
-    "claudeStatusNeedsSubscription": "Automatic background triggers require Claude Pro/Max. You can still start runs manually in chat or add a personal API key.",
+    "claudeStatusNeedsRelink": "Claude auto-wake trigger stopped working. Paste an updated routine curl below or continue manually in chat.",
+    "claudeStatusNeedsSubscription": "Cloud auto-wake triggers require Claude Pro/Max. You can still start runs in chat or add a personal API key.",
     "geminiTrialQuota": "{remaining} of {limit} free trial runs left this month ({model})",
     "geminiTrialGlobalExhausted": "This month's shared free trial quota has been reached. Quota resets next month, or add your own API key below.",
     "geminiTrialEnable": "Start free Gemini trial",
@@ -1967,9 +1970,10 @@
     "geminiTrialExhaustedBlock": "Monthly free Gemini trial quota has been exhausted. Bind your own Gemini API key in Agents to run or schedule this task.",
     "goToAgents": "Go to Agents",
     "pickupInstructionTitle": "Conversational pickup",
-    "pickupHint": "Paste this short phrase in {provider} to run your due Foliocrew tasks:",
+    "pickupHint": "Send this phrase in {provider} to run your Foliocrew task:",
     "pickupPhrase": "Run my due Foliocrew tasks",
     "copyPickupPhrase": "Copy phrase",
+    "openProviderAction": "Open {provider}",
     "pendingConsentTitle": "Pending holdings access approval",
     "pendingConsentBody": "An agent task requested access to private holdings for {providers}. Approve consent and sync encrypted inputs so it can run.",
     "approveConsentAction": "Approve & sync inputs",
@@ -2011,6 +2015,7 @@
     "workSetup": "Set up background reports",
     "workSchedule": "Foliocrew sends this schedule to ChatGPT Work.",
     "workRunHint": "Foliocrew will notify ChatGPT Work for this run. The report appears in this task’s Results.",
+    "autoWakeRunHint": "Foliocrew will wake the selected executors directly in the cloud—no chat message needed. Reports will appear in Results.",
     "readiness": {
       "checklistTitle": "Next steps checklist",
       "checklistSubtitle": "{ready} of {total} executors ready · {pending} need setup or action",
@@ -2020,7 +2025,8 @@
       "readySource": {
         "auto_wake_verified": "Auto-wake",
         "agent_reported": "Schedule reported",
-        "owner_confirmed": "Confirmed ready"
+        "owner_confirmed": "Confirmed ready",
+        "manual_pickup": "Chat pickup"
       },
       "pill": {
         "positive": "Ready",
@@ -2051,7 +2057,10 @@
       "claudeAutoTitle": "Option 1: Scheduled auto-wake (Claude Pro / Max)",
       "claudeAutoStep1": "Open Claude Routines, enable the Foliocrew connector, and set the routine prompt to: {phrase}",
       "claudeAutoStep2": "Create an API Trigger inside that Routine, then paste its curl command below and save:",
-      "claudeManualTitle": "Option 2: Chat trigger / Claude schedule (Free plan works)",
+      "claudeManualTitle": "Option 2: Manual chat pickup (Free plan) or Claude-side schedule (Pro / Max)",
+      "claudeManualFreeNote": "Claude Free does not include scheduled tasks: after the scheduled time, open Claude and send the short pickup phrase below to run manually (for unattended scheduled runs without Pro / Max, switch this task to a personal API key or free Gemini trial).",
+      "claudeSchedulePromptLabel": "Claude-side schedule prompt (Pro / Max without API Trigger)",
+      "claudeConciseScheduledPrompt": "Use my connected Foliocrew app to set up a recurring scheduled task for \"{task}\" ({schedule}): at each scheduled time run \"{phrase}\" and call list_due_runs, begin_task_run, read_task_inputs, then complete the analysis and call submit_task_report to deliver the encrypted report (keep raw holdings out of chat replies).",
       "claudeManualTimingHint": "Note: Sending the pickup phrase before the daily schedule time (without a queued manual run) makes Claude report no due tasks. Click below to queue a test run first.",
       "queueTestRunAndCopy": "Queue test run & copy phrase",
       "testRunQueuedNotice": "Queued a test run for {provider} and copied \"{phrase}\". Paste it in your chat now.",
@@ -2076,6 +2085,10 @@
         "reconnect_agent": {
           "todo": "{provider} connection credential has expired or been revoked. Reconnect in Agents.",
           "skipped": "{provider} cannot run or submit reports until reconnected."
+        },
+        "upgrade_mcp_v4": {
+          "todo": "Your {provider} connector still uses the older local-directory credential format, which fails after background container resets. Go to Agent Access and upgrade the connector URL to /mcp/v4 (and re-send the ChatGPT Work subscription prompt in a new chat).",
+          "skipped": "Background and scheduled runs in {provider} will fail with missing local credentials whenever its container resets."
         },
         "resync_server_keys": {
           "todo": "Synchronize server-sealed execution keys for unattended scheduled {provider} runs.",
@@ -2108,8 +2121,11 @@
         "chatgpt_work": "ChatGPT Work background wake verified.",
         "claude_routine": "Claude Routine background wake configured.",
         "agent_reported": "Agent reported active recurring schedule.",
-        "owner_confirmed": "Confirmed ready for current schedule & route."
-      }
+        "owner_confirmed": "Confirmed ready for current schedule & route.",
+        "manual_pickup": "Ready for manual runs: click Request run, then send the pickup phrase in {provider}."
+      },
+      "claudeManualUpgradeSummary": "Want to start Claude directly from Foliocrew without sending a chat message?",
+      "claudeManualUpgradeBody": "Standard MCP only lets Claude pull pending tasks; with Claude Pro / Max, configure a Routine API trigger once below so clicking Request run wakes Claude directly from Foliocrew (or switch to a personal API key in task settings)."
     }
   },
   "taskResults": {

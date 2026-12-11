@@ -322,3 +322,113 @@ test("computeExecutorReadiness surfaces reconnected superseded assignments for 1
   assert.equal(pendingItems[0].actionKind, "none");
   assert.equal(pendingItems[0].trialRemaining, undefined);
 });
+
+test("manual tasks do not emit scheduled setup blockers and check active Claude routine status", () => {
+  const assignments = [
+    makeAssignment("muse"),
+    makeAssignment("chatgpt"),
+    makeAssignment("claude"),
+    makeAssignment("gemini", { assignment: { executionRoute: "platform_trial" } }),
+  ];
+  const groups = {
+    muse: makeGroup("muse"),
+    chatgpt: makeGroup("chatgpt"),
+    claude: makeGroup("claude", {
+      routineTrigger: { configured: true, autoWakeStatus: "needs_relink" },
+    }),
+    gemini: makeGroup("gemini", {
+      tracks: { mcp: false, apiKey: false, platformTrial: true, hasServerSealedKeys: false },
+    }),
+  };
+  const trial = {
+    enabled: true,
+    month: "2026-12",
+    model: "gemini-4-hydrogen",
+    userLimit: 3,
+    userUsed: 0,
+    globalLimit: 60,
+    globalUsed: 0,
+    remainingRuns: 3,
+    exhausted: false,
+    globalExhausted: false,
+  };
+
+  assert.equal(helpers.isClaudeRoutineActive(groups.claude), false);
+  assert.equal(
+    helpers.isClaudeRoutineActive(
+      makeGroup("claude", { routineTrigger: { configured: true, autoWakeStatus: "active" } }),
+    ),
+    true,
+  );
+  assert.equal(
+    helpers.resolveWakeCapability("claude", "mcp", groups.claude),
+    "conversational_pickup",
+  );
+
+  const manualItems = helpers.computeExecutorReadiness({
+    currentAssignments: assignments,
+    scheduled: false,
+    activeRuleVersion: 3,
+    groupByProvider: groups,
+    workState: "needs_subscription",
+    geminiTrial: trial,
+    pendingConsentProviders: [],
+    readinessState: null,
+    connectionsPending: false,
+  });
+  for (const item of manualItems) {
+    assert.equal(item.tone, "positive", `${item.provider} manual should be positive`);
+    assert.equal(item.actionKind, "none", `${item.provider} manual should have no blocker`);
+  }
+  const byProvider = Object.fromEntries(manualItems.map((i) => [i.provider, i]));
+  assert.equal(byProvider.claude.source, "manual_pickup");
+  assert.equal(byProvider.chatgpt.source, "manual_pickup");
+  assert.equal(byProvider.muse.source, "manual_pickup");
+  assert.equal(byProvider.gemini.source, "auto_wake_verified");
+  const manualSummary = helpers.summarizeScheduleReadiness(manualItems, false);
+  assert.equal(manualSummary.mode, "manual");
+  assert.equal(manualSummary.needSetupCount, 0);
+
+  // Genuine blockers (consent / revoked / superseded) still surface in manual mode.
+  const blockedManual = helpers.computeExecutorReadiness({
+    currentAssignments: [makeAssignment("claude")],
+    scheduled: false,
+    activeRuleVersion: 3,
+    groupByProvider: groups,
+    pendingConsentProviders: ["claude"],
+    readinessState: null,
+    connectionsPending: false,
+  });
+  assert.equal(blockedManual[0].tone, "negative");
+  assert.equal(blockedManual[0].actionKind, "approve_consent");
+
+  // Legacy /mcp/v3 connections (hasTokenSealedKeys === false) must never report ready even when Work is subscribed.
+  const legacyChatgpt = makeGroup("chatgpt", {
+    tracks: {
+      mcp: true,
+      apiKey: false,
+      platformTrial: false,
+      hasTokenSealedKeys: false,
+      hasServerSealedKeys: false,
+    },
+  });
+  assert.equal(helpers.isLegacyMcpConnection(legacyChatgpt), true);
+  assert.equal(
+    helpers.resolveWakeCapability("chatgpt", "mcp", legacyChatgpt, "ready"),
+    "conversational_pickup",
+  );
+  const legacyItems = helpers.computeExecutorReadiness({
+    currentAssignments: [makeAssignment("chatgpt")],
+    scheduled: true,
+    activeRuleVersion: 3,
+    groupByProvider: { chatgpt: legacyChatgpt },
+    workState: "ready",
+    geminiTrial: null,
+    pendingConsentProviders: [],
+    readinessState: null,
+    connectionsPending: false,
+  });
+  assert.equal(legacyItems[0].tone, "negative");
+  assert.equal(legacyItems[0].actionKind, "upgrade_mcp_v4");
+  assert.equal(legacyItems[0].autoWake, false);
+});

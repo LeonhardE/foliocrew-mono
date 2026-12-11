@@ -861,6 +861,10 @@ test("ChatGPT background auto-run uses an inline collapsible drawer matching Cla
         promptArea.props.value,
         /pendingManual|beginManual|dueAssigned|beginAssigned/,
       );
+      const cardText = JSON.stringify(chatgptCard);
+      assert.ok(cardText.includes(enMessages.upgradeNeeded));
+      assert.ok(cardText.includes(enMessages.upgradeMcpV4Button));
+      assert.ok(cardText.includes("container resets"));
     },
   });
 
@@ -1028,4 +1032,165 @@ test("new users see /mcp/v4 dialogs for Muse, ChatGPT, and Claude and never see 
   });
   const geminiNoMcpCard = (geminiNoMcpHtml.match(/<article[^>]*>[\s\S]*?<\/article>/g) ?? [])[3];
   assert.doesNotMatch(geminiNoMcpCard, /Connect Gemini|Authorize again|<option value="mcp"/);
+});
+
+test("mobile vs desktop links use native Universal/App Links on mobile and updated Claude + Connectors copy", async () => {
+  const providerLinks = compile("../lib/provider-links.ts");
+  assert.equal(
+    providerLinks.isMobileClient("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", 5),
+    true,
+  );
+  assert.equal(providerLinks.isMobileClient("Mozilla/5.0 (Linux; Android 15; Pixel 9)", 5), true);
+  assert.equal(
+    providerLinks.isMobileClient("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", 5),
+    true,
+  );
+  assert.equal(
+    providerLinks.isMobileClient("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", 0),
+    false,
+  );
+  assert.equal(
+    providerLinks.providerOutboundUrl("claude", "connect", true),
+    "https://claude.ai/new",
+  );
+  assert.equal(
+    providerLinks.providerOutboundUrl("chatgpt", "connect", true),
+    "https://chatgpt.com/",
+  );
+  assert.equal(
+    providerLinks.providerOutboundUrl("chatgpt", "connect", false),
+    "https://chatgpt.com/plugins",
+  );
+  assert.equal(Object.keys(providerLinks.providerLinkTargetProps(true)).length, 0);
+  assert.deepEqual(
+    { ...providerLinks.providerLinkTargetProps(false) },
+    {
+      target: "_blank",
+      rel: "noopener noreferrer",
+    },
+  );
+
+  // Verify updated trilingual Claude "+" -> Connectors instructions.
+  for (const locale of ["en", "zh", "zh-Hant"]) {
+    const msg = require(`../messages/${locale}.json`).agentAccess;
+    assert.ok(msg.claudeConnectHelp.includes("+"), `${locale} should mention +`);
+    assert.ok(msg.claudeConnectHelp.includes("Connectors"), `${locale} should mention Connectors`);
+    assert.doesNotMatch(
+      msg.claudeConnectHelp,
+      /Settings → Connectors|设置 → Connectors|設定 → Connectors/,
+    );
+  }
+
+  const mobileNav = {
+    userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)",
+    maxTouchPoints: 5,
+  };
+  const desktopNav = {
+    userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+    maxTouchPoints: 0,
+  };
+  const makeUiHarness = (nav) => {
+    const ui = hooks();
+    const messages = require("../messages/en.json");
+    const components = compile(
+      "../components/PersistentAgentsPanel.tsx",
+      {
+        react: ui.react,
+        "next-intl": {
+          useLocale: () => "en",
+          useTranslations: (ns) => createSimpleTranslator(messages, ns),
+        },
+        "react/jsx-runtime": { jsx: testJsx, jsxs: testJsx },
+        "@/lib/provider-groups": providerGroupsModule,
+        "@/lib/provider-links": compile("../lib/provider-links.ts", {}, { navigator: nav }),
+        "@/lib/agent-connections": connectionContracts,
+        "@/lib/native-owner-bridge": {},
+        "@/lib/agent-authorization": { agentAuthorizationHandoff: () => null },
+        "@/lib/persistent-experience-controller": {
+          DEFAULT_CONNECTION_SECONDS: 7776000,
+          TEMPORARY_CONNECTION_SECONDS: 900,
+        },
+        "./AuthProvider": { useAuth: () => ({}) },
+        "./ProviderMark": { ProviderMark: () => null },
+        "./ReportDialog": {
+          ReportDialog: ({ open, id, title, children }) =>
+            open ? testJsx("div", { "data-dialog": id, title, children }) : null,
+        },
+        "./useWorkSubscription": { useWorkSubscription: () => ({ state: "ready", refresh() {} }) },
+        "./WorkspaceFeedback": { LoadingIndicator: () => null, InlineError: () => null },
+        "./AgentsPanel.module.css": new Proxy({}, { get: (_t, k) => String(k) }),
+      },
+      {
+        Intl,
+        navigator: nav,
+        window: { location: { hash: "", search: "" }, history: { replaceState() {} } },
+        setTimeout: () => 0,
+        clearTimeout: () => {},
+      },
+    );
+    return { ui, Panel: components.PersistentAgentsPanel };
+  };
+
+  for (const [label, nav, expectedChatgptConnect, expectedTarget] of [
+    ["mobile", mobileNav, "https://chatgpt.com/", undefined],
+    ["desktop", desktopNav, "https://chatgpt.com/plugins", "_blank"],
+  ]) {
+    const { ui, Panel } = makeUiHarness(nav);
+    const props = {
+      workspace: {
+        authenticated: true,
+        owner: "owner_A",
+        vaultGeneration: 1,
+        phase: "unlocked",
+        canWriteState: true,
+        busy: false,
+        vault: { vaultId: "vault_A" },
+      },
+      model: {
+        owner: "owner_A",
+        unlocked: true,
+        loaded: true,
+        enabled: true,
+        busy: false,
+        loading: false,
+        loadError: false,
+        displayState: "ready",
+        views: [],
+        providerStates: {},
+        geminiTrial: null,
+        reload: async () => {},
+        expectProviderReturn: () => {},
+      },
+      origin: "https://hub.foliocrew.app",
+      brandOrigin: "https://mcp.foliocrew.app",
+      active: true,
+    };
+    const tree1 = ui.render(() => Panel(props));
+    const connectClaude = all(
+      tree1,
+      (n) => n.type === "button" && n.props.children === "Connect Claude",
+    )[0];
+    connectClaude.props.onClick();
+    const treeClaude = ui.render(() => Panel(props));
+    const claudeLink = all(
+      treeClaude,
+      (n) => n.type === "a" && n.props.children === "Open Claude",
+    )[0];
+    assert.equal(claudeLink.props.href, "https://claude.ai/new", `${label} Claude href`);
+    assert.equal(claudeLink.props.target, expectedTarget, `${label} Claude target`);
+
+    const connectChatgpt = all(
+      treeClaude,
+      (n) => n.type === "button" && n.props.children === "Connect ChatGPT",
+    )[0];
+    connectChatgpt.props.onClick();
+    const treeChatgpt = ui.render(() => Panel(props));
+    const chatgptLink = all(
+      treeChatgpt,
+      (n) => n.type === "a" && n.props.children === "Open ChatGPT",
+    )[0];
+    assert.equal(chatgptLink.props.href, expectedChatgptConnect, `${label} ChatGPT href`);
+    assert.equal(chatgptLink.props.target, expectedTarget, `${label} ChatGPT target`);
+    ui.close();
+  }
 });

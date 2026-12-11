@@ -10,6 +10,7 @@ import { defaultTask } from "@/lib/task-forms";
 import { nextCenterOccurrence } from "@/lib/task-center-schedule";
 import { bindingKey } from "@/lib/task-types";
 import { providerGroups } from "@/lib/provider-groups";
+import { isMobileClient, providerLinkTargetProps, providerOutboundUrl } from "@/lib/provider-links";
 import type { ExecutionRoute, ProviderId } from "@/lib/connection-summary";
 import {
   buildChatGptFreePacket,
@@ -57,8 +58,19 @@ function taskSchedule(
   return { frequency: cadence === "daily" ? "daily" : "weekly", days, localTime, timeZone };
 }
 const providerName = providerDisplayName;
-function PickupPhraseCard({ provider, phrase }: { provider: string; phrase: string }) {
+function PickupPhraseCard({
+  provider,
+  providerId,
+  phrase,
+  showOpenLink = false,
+}: {
+  provider: string;
+  providerId?: string;
+  phrase: string;
+  showOpenLink?: boolean;
+}) {
   const t = useTranslations("taskCenter");
+  const mobileClient = isMobileClient();
   const [feedback, setFeedback] = useState<"copied" | "clipboard_unavailable" | null>(null);
   const copy = async () => {
     try {
@@ -77,6 +89,15 @@ function PickupPhraseCard({ provider, phrase }: { provider: string; phrase: stri
         <button type="button" onClick={() => void copy()}>
           {t("copyPickupPhrase")}
         </button>
+        {showOpenLink && providerId && ["claude", "chatgpt", "muse"].includes(providerId) && (
+          <a
+            className={styles.buttonLink}
+            href={providerOutboundUrl(providerId, "chat", mobileClient)}
+            {...providerLinkTargetProps(mobileClient)}
+          >
+            {t("openProviderAction", { provider })}
+          </a>
+        )}
         {feedback && (
           <small role="status">
             {t(feedback === "copied" ? "copied" : "errors.clipboard_unavailable")}
@@ -167,6 +188,8 @@ export function TaskCenterView({
 }) {
   const t = useTranslations("taskCenter"),
     locale = useLocale();
+  const mobileClient = isMobileClient();
+  const linkTargetProps = providerLinkTargetProps(mobileClient);
   const [choosingRun, setChoosingRun] = useState(false),
     [runAgents, setRunAgents] = useState<string[]>([]);
   const [mode, setMode] = useState<"browse" | "edit" | "trash">("browse"),
@@ -1482,7 +1505,8 @@ export function TaskCenterView({
       if (
         item.actionKind === "upgrade_gemini_byok" ||
         item.actionKind === "select_available_model" ||
-        item.actionKind === "reconnect_agent"
+        item.actionKind === "reconnect_agent" ||
+        item.actionKind === "upgrade_mcp_v4"
       ) {
         if (item.actionKind === "select_available_model") {
           onNavigate?.("agents");
@@ -1593,7 +1617,11 @@ export function TaskCenterView({
       });
       await navigator.clipboard.writeText(packetText);
       setPacketCopyNotice("copied");
-      window.open("https://chatgpt.com", "_blank", "noopener,noreferrer");
+      if (mobileClient) {
+        window.location.assign(providerOutboundUrl("chatgpt", "chat", true));
+      } else {
+        window.open("https://chatgpt.com", "_blank", "noopener,noreferrer");
+      }
     } catch {
       setPacketCopyNotice("error");
       setLocalError("clipboard_unavailable");
@@ -1702,6 +1730,48 @@ export function TaskCenterView({
       // Submission and recovery errors are shown by the task center.
     }
   };
+  const renderClaudeRoutineSteps = () => (
+    <ol className={styles.readinessSteps}>
+      <li>
+        <span>
+          {t("readiness.claudeAutoStep1", {
+            phrase: localizedPickupPhrase(locale),
+          })}
+        </span>
+        <div className={styles.readinessStepRow}>
+          <a
+            className={styles.buttonLink}
+            href={providerOutboundUrl("claude", "routines", mobileClient)}
+            {...linkTargetProps}
+          >
+            {t("readiness.openClaudeRoutines")}
+          </a>
+        </div>
+      </li>
+      <li>
+        <span>{t("readiness.claudeAutoStep2")}</span>
+        <div className={styles.inlineRoutineForm}>
+          <div className={styles.inlineRoutineRow}>
+            <input
+              type="text"
+              aria-label={t("readiness.inlineRoutineLabel")}
+              value={inlineRoutineCurl}
+              placeholder={t("readiness.inlineRoutinePlaceholder")}
+              onChange={(e) => setInlineRoutineCurl(e.target.value)}
+            />
+            <button
+              type="button"
+              disabled={savingRoutineInline || !inlineRoutineCurl.trim()}
+              onClick={() => void submitInlineRoutine()}
+            >
+              {t("readiness.inlineRoutineSave")}
+            </button>
+          </div>
+          {inlineRoutineError && <small role="alert">{inlineRoutineError}</small>}
+        </div>
+      </li>
+    </ol>
+  );
   const failure = localError || center.error || model.error;
   const failureLabel = failure
     ? t.has(`errors.${failure}`)
@@ -2814,23 +2884,27 @@ export function TaskCenterView({
                                     {item.tone === "positive" ? (
                                       <div className={styles.readinessItemActions}>
                                         <small className={styles.hint}>
-                                          {item.source === "agent_reported"
-                                            ? t("readiness.readySummary.agent_reported")
-                                            : item.source === "owner_confirmed"
-                                              ? t("readiness.readySummary.owner_confirmed")
-                                              : item.provider === "gemini" &&
-                                                  item.route === "platform_trial"
-                                                ? t("readiness.readySummary.platform_trial", {
-                                                    remaining: item.trialRemaining ?? "—",
-                                                    limit: item.trialLimit ?? 5,
-                                                  })
-                                                : item.route === "api_key"
-                                                  ? t("readiness.readySummary.api_key", {
-                                                      model: item.modelId ?? "API",
+                                          {item.source === "manual_pickup"
+                                            ? t("readiness.readySummary.manual_pickup", {
+                                                provider: label,
+                                              })
+                                            : item.source === "agent_reported"
+                                              ? t("readiness.readySummary.agent_reported")
+                                              : item.source === "owner_confirmed"
+                                                ? t("readiness.readySummary.owner_confirmed")
+                                                : item.provider === "gemini" &&
+                                                    item.route === "platform_trial"
+                                                  ? t("readiness.readySummary.platform_trial", {
+                                                      remaining: item.trialRemaining ?? "—",
+                                                      limit: item.trialLimit ?? 5,
                                                     })
-                                                  : item.provider === "chatgpt"
-                                                    ? t("readiness.readySummary.chatgpt_work")
-                                                    : t("readiness.readySummary.claude_routine")}
+                                                  : item.route === "api_key"
+                                                    ? t("readiness.readySummary.api_key", {
+                                                        model: item.modelId ?? "API",
+                                                      })
+                                                    : item.provider === "chatgpt"
+                                                      ? t("readiness.readySummary.chatgpt_work")
+                                                      : t("readiness.readySummary.claude_routine")}
                                         </small>
                                         {item.canRevoke && (
                                           <button
@@ -2866,63 +2940,13 @@ export function TaskCenterView({
                                           <div className={styles.readinessOptionGrid}>
                                             <div className={styles.readinessOptionBox}>
                                               <strong>{t("readiness.claudeAutoTitle")}</strong>
-                                              <ol className={styles.readinessSteps}>
-                                                <li>
-                                                  <span>
-                                                    {t("readiness.claudeAutoStep1", {
-                                                      phrase: localizedPickupPhrase(locale),
-                                                    })}
-                                                  </span>
-                                                  <div className={styles.readinessStepRow}>
-                                                    <a
-                                                      className={styles.buttonLink}
-                                                      href="https://claude.ai/code/routines"
-                                                      target="_blank"
-                                                      rel="noopener noreferrer"
-                                                    >
-                                                      {t("readiness.openClaudeRoutines")}
-                                                    </a>
-                                                  </div>
-                                                </li>
-                                                <li>
-                                                  <span>{t("readiness.claudeAutoStep2")}</span>
-                                                  <div className={styles.inlineRoutineForm}>
-                                                    <div className={styles.inlineRoutineRow}>
-                                                      <input
-                                                        type="text"
-                                                        aria-label={t(
-                                                          "readiness.inlineRoutineLabel",
-                                                        )}
-                                                        value={inlineRoutineCurl}
-                                                        placeholder={t(
-                                                          "readiness.inlineRoutinePlaceholder",
-                                                        )}
-                                                        onChange={(e) =>
-                                                          setInlineRoutineCurl(e.target.value)
-                                                        }
-                                                      />
-                                                      <button
-                                                        type="button"
-                                                        disabled={
-                                                          savingRoutineInline ||
-                                                          !inlineRoutineCurl.trim()
-                                                        }
-                                                        onClick={() => void submitInlineRoutine()}
-                                                      >
-                                                        {t("readiness.inlineRoutineSave")}
-                                                      </button>
-                                                    </div>
-                                                    {inlineRoutineError && (
-                                                      <small role="alert">
-                                                        {inlineRoutineError}
-                                                      </small>
-                                                    )}
-                                                  </div>
-                                                </li>
-                                              </ol>
+                                              {renderClaudeRoutineSteps()}
                                             </div>
                                             <div className={styles.readinessOptionBox}>
                                               <strong>{t("readiness.claudeManualTitle")}</strong>
+                                              <small className={styles.hint}>
+                                                {t("readiness.claudeManualFreeNote")}
+                                              </small>
                                               <small className={styles.hint}>
                                                 {t("readiness.claudeManualTimingHint")}
                                               </small>
@@ -2930,6 +2954,20 @@ export function TaskCenterView({
                                                 provider={label}
                                                 phrase={localizedPickupPhrase(locale)}
                                               />
+                                              {task && savedSchedule && (
+                                                <MusePrompt
+                                                  key={`${task}-claude-concise-${locale}`}
+                                                  label={t("readiness.claudeSchedulePromptLabel")}
+                                                  text={t(
+                                                    "readiness.claudeConciseScheduledPrompt",
+                                                    {
+                                                      task: form?.name?.trim() || task,
+                                                      schedule: formatSchedule(savedSchedule),
+                                                      phrase: localizedPickupPhrase(locale),
+                                                    },
+                                                  )}
+                                                />
+                                              )}
                                               <div className={styles.readinessStepRow}>
                                                 {currentAssignments.some(
                                                   (row) =>
@@ -2950,9 +2988,12 @@ export function TaskCenterView({
                                                 )}
                                                 <a
                                                   className={styles.buttonLink}
-                                                  href="https://claude.ai/new"
-                                                  target="_blank"
-                                                  rel="noopener noreferrer"
+                                                  href={providerOutboundUrl(
+                                                    "claude",
+                                                    "chat",
+                                                    mobileClient,
+                                                  )}
+                                                  {...linkTargetProps}
                                                 >
                                                   {t("readiness.openClaudeChat")}
                                                 </a>
@@ -3054,7 +3095,8 @@ export function TaskCenterView({
                                         <div className={styles.readinessItemActions}>
                                           {(item.actionKind === "enable_chatgpt_work" ||
                                             item.actionKind === "upgrade_gemini_byok" ||
-                                            item.actionKind === "reconnect_agent") && (
+                                            item.actionKind === "reconnect_agent" ||
+                                            item.actionKind === "upgrade_mcp_v4") && (
                                             <button
                                               type="button"
                                               onClick={() => onNavigate?.("agents")}
@@ -3087,6 +3129,26 @@ export function TaskCenterView({
                           </div>
                         </section>
                       ))}
+                    {!savedSchedule &&
+                      writable &&
+                      !model.dirty &&
+                      selected.status === "active" &&
+                      center.executors.status === "ready" &&
+                      readinessItems.some(
+                        (item) =>
+                          item.provider === "claude" &&
+                          item.route === "mcp" &&
+                          !item.autoWake &&
+                          item.tone === "positive",
+                      ) && (
+                        <details className={styles.manualWakeDrawer}>
+                          <summary>{t("readiness.claudeManualUpgradeSummary")}</summary>
+                          <div className={styles.manualWakeBody}>
+                            <p style={{ margin: 0 }}>{t("readiness.claudeManualUpgradeBody")}</p>
+                            {renderClaudeRoutineSteps()}
+                          </div>
+                        </details>
+                      )}
                     {byokRunNotice && (
                       <p className={styles.notice} role="status">
                         {t(byokRunNotice.done ? "byokComplete" : "byokRunning", {
@@ -3403,15 +3465,44 @@ export function TaskCenterView({
         <div className={styles.form}>
           <p className={styles.hint}>
             {t(
-              directRun.some(
-                (a) =>
-                  runAgents.includes(a.assignment.assignmentId) &&
-                  a.assignment.provider === "chatgpt" &&
-                  resolvedRunRoute(a.assignment) === "mcp" &&
-                  work.state === "ready",
-              )
-                ? "workRunHint"
-                : "requestRunHint",
+              (() => {
+                if (runConnectionsPending) return "requestRunHint";
+                const selectedRows = directRun.filter((a) =>
+                  runAgents.includes(a.assignment.assignmentId),
+                );
+                if (!selectedRows.length) return "requestRunHint";
+                const allAutoWake = selectedRows.every(
+                  (a) =>
+                    resolveWakeCapability(
+                      a.assignment.provider,
+                      resolvedRunRoute(a.assignment),
+                      groupByProvider[a.assignment.provider],
+                      work.state,
+                      persistent?.geminiTrial,
+                    ) === "auto_wake",
+                );
+                if (!allAutoWake) return "requestRunHint";
+                if (
+                  selectedRows.every(
+                    (a) =>
+                      a.assignment.provider === "chatgpt" &&
+                      resolvedRunRoute(a.assignment) === "mcp" &&
+                      work.state === "ready",
+                  )
+                ) {
+                  return "workRunHint";
+                }
+                if (
+                  selectedRows.some(
+                    (a) =>
+                      a.assignment.provider === "claude" &&
+                      resolvedRunRoute(a.assignment) === "mcp",
+                  )
+                ) {
+                  return "autoWakeRunHint";
+                }
+                return "requestRunHint";
+              })(),
             )}
           </p>
           {runConnectionsPending ? (
@@ -3612,7 +3703,9 @@ export function TaskCenterView({
                 ) : e.stage === "waiting" && wakeCap === "conversational_pickup" ? (
                   <PickupPhraseCard
                     provider={providerName(provider)}
+                    providerId={provider}
                     phrase={localizedPickupPhrase(locale)}
+                    showOpenLink
                   />
                 ) : null}
               </div>
