@@ -314,7 +314,9 @@ def create_mcp_v4_server(oauth, *, catalogue_factory=None):
             required_scopes=[MCP_V4_SCOPE],
             validate_token_resource=True,
         ),
-        extensions=[work_events.sdk_extension(oauth)] if work_events.configured() else [],
+        extensions=[work_events.sdk_extension(oauth, definition=work_events.DEFINITION_V4)]
+        if work_events.configured()
+        else [],
         subscriptions=False,
         log_level="CRITICAL",
     )

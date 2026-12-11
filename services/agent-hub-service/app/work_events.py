@@ -54,6 +54,27 @@ DEFINITION = {
         "additionalProperties": False,
     },
 }
+DEFINITION_V4 = {
+    "name": EVENT,
+    "description": (
+        "Run the specified due Foliocrew MCP v4 task. "
+        "Call begin_task_run with the event's taskId, triggerId, and kind ('manual' or "
+        "'scheduled') (or list_due_runs if recovery is needed), then call read_task_inputs with "
+        "runId to read the task instructions and every authorized input. Complete the requested "
+        "analysis (including any external research), encrypt and submit the full Markdown report "
+        "on that same runId via submit_task_report (never submit a receipt-only stub, and keep "
+        "raw holdings details out of chat replies). Honor explicit access or assignment errors, "
+        "and skip already-completed duplicate events."
+    ),
+    "delivery": ["webhook"],
+    "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    "payloadSchema": {
+        "type": "object",
+        "properties": FIELDS,
+        "required": list(FIELDS),
+        "additionalProperties": False,
+    },
+}
 
 
 def configured():
@@ -185,7 +206,7 @@ def enabled_for(native, client_id):
     return False
 
 
-def sdk_extension(oauth):
+def sdk_extension(oauth, *, definition=None):
     from mcp.server.auth.middleware.auth_context import get_access_token
     from mcp.server.extension import Extension, MethodBinding
     from mcp.shared.exceptions import MCPError
@@ -201,7 +222,7 @@ def sdk_extension(oauth):
         cursor: str | None = None
         ttlMs: int | None = None
 
-    service = WorkEvents(oauth)
+    service = WorkEvents(oauth, definition=definition)
 
     def handler(method):
         async def run(ctx, params):
@@ -236,8 +257,13 @@ def sdk_extension(oauth):
 
 
 class WorkEvents:
-    def __init__(self, native, callback=send_callback):
+    def __init__(self, native, callback=send_callback, *, definition=None):
         self.native, self.callback = native, callback
+        self.definition = (
+            definition
+            if definition is not None
+            else (DEFINITION if hasattr(native, "principal") else DEFINITION_V4)
+        )
 
     def principal(self, unit, token, *, preflight=None):
         if hasattr(self.native, "principal"):
@@ -273,7 +299,7 @@ class WorkEvents:
 
         principal, path, old = store.transact(context)
         if method == "events/list":
-            return {"events": [DEFINITION]}
+            return {"events": [self.definition]}
         if method not in {"events/subscribe", "events/unsubscribe"}:
             raise ValueError("invalid_method")
         if (
