@@ -537,9 +537,9 @@ test("successful approval offers a copyable final step in every workbench langua
   }
 });
 
-test("Agent connection messages copy the exact localized text and the branded address", async () => {
+test("Agent connection messages copy the exact localized text and the branded v4 address", async () => {
   const brand = connectionContracts.BRANDED_AGENT_ORIGIN;
-  const endpoint = brand + "/mcp/v3";
+  const endpoint = brand + "/mcp/v4";
   const writes = [];
   const button = (tree, label) =>
     all(tree, (node) => node.type === "button" && node.props.children === label)[0];
@@ -559,20 +559,24 @@ test("Agent connection messages copy the exact localized text and the branded ad
     async interact(view) {
       button(view(), "连接 Muse").props.onClick();
       const muse = message(view());
-      assert.match(muse, /^请帮我添加/);
+      assert.match(muse, /^请帮我使用 OAuth 添加/);
       assert.equal(addressFromMessage(muse), endpoint);
       assert.match(muse, /foliocrew-muse-prod/);
+      assert.match(muse, /list_due_runs/);
       await button(view(), "复制消息").props.onClick();
       assert.deepEqual(writes, [muse]);
       assert.ok(button(view(), "已复制"));
 
       button(view(), "连接 ChatGPT").props.onClick();
       const chatgpt = message(view());
-      assert.match(chatgpt, /^请帮我在 ChatGPT/);
+      assert.match(chatgpt, /^请帮我在 ChatGPT 通过 OAuth/);
       assert.equal(addressFromMessage(chatgpt), endpoint);
-      assert.doesNotMatch(chatgpt, /foliocrew-muse-prod|val010/);
-      assert.match(chatgpt, /打开原来的连接并重新授权/);
-      assert.match(chatgpt, /联系 Foliocrew 管理员获取已登记的 ChatGPT 专用 Client ID/);
+      assert.doesNotMatch(
+        chatgpt,
+        /foliocrew-muse-prod|val010|pendingManual|beginManual|Client ID/,
+      );
+      assert.match(chatgpt, /打开原连接并重新授权/);
+      assert.match(chatgpt, /submit_task_report/);
       await button(view(), "复制消息").props.onClick();
       assert.deepEqual(writes, [muse, chatgpt]);
     },
@@ -585,9 +589,9 @@ test("Agent connection messages copy the exact localized text and the branded ad
       assert.match(guide, /^Help me add/);
       assert.equal(
         addressFromMessage(guide),
-        "https://agent-hub-api-123456789.northamerica-northeast2.run.app/mcp/v3",
+        "https://agent-hub-api-123456789.northamerica-northeast2.run.app/mcp/v4",
       );
-      assert.doesNotMatch(guide, /Client ID/);
+      assert.doesNotMatch(guide, /Client ID|\/mcp\/v3/);
     },
   });
 });
@@ -683,9 +687,11 @@ test("slow or failed connection reads never render an invented disconnection or 
     assert.ok(
       empty
         .match(/<article[^>]*>[\s\S]*?<\/article>/g)
-        .slice(0, 4)
+        .slice(0, 3)
         .every((card) => !card.match(/<button[^>]*>/)[0].includes("disabled")),
     );
+    const geminiEmptyCard = empty.match(/<article[^>]*>[\s\S]*?<\/article>/g)[3];
+    assert.doesNotMatch(geminiEmptyCard, /Connect Gemini|连接 Gemini|Authorize again|重新授权/);
   }
 });
 
@@ -819,7 +825,7 @@ test("expiry changes at the exact credential deadline and account unlinking foll
 
 test("connector dialogs open the official provider and copy Muse setup details in each locale", async () => {
   const brandOrigin = connectionContracts.BRANDED_AGENT_ORIGIN;
-  const endpoint = brandOrigin + "/mcp/v3";
+  const endpoint = brandOrigin + "/mcp/v4";
   const clientId = "foliocrew-muse-prod";
   for (const [locale, connect, open, copy, guide, copyClientId, clientIdHelp] of [
     [

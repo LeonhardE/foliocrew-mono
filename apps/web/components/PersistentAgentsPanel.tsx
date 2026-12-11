@@ -372,34 +372,26 @@ export function PersistentAgentsPanel({
   const helpIsPairing = helpGroup?.accountStep === "pairingNeeded";
   const helpIsRelink = helpGroup?.accountStep === "accountRelinkNeeded";
   const connectorOrigin = brandOrigin ?? origin;
-  const connectorAddressFor = (provider: string) =>
-    connectorOrigin &&
-    (provider === "claude" || provider === "gemini"
-      ? `${connectorOrigin}/mcp/v4`
-      : `${connectorOrigin}/mcp/v3`);
-  const connectorAddress = connectorAddressFor(help ?? "muse");
+  const connectorAddress = connectorOrigin ? `${connectorOrigin}/mcp/v4` : null;
   const museClientId =
     help === "muse" && !helpIsPairing && !helpIsRelink && connectorOrigin === BRANDED_AGENT_ORIGIN
       ? PUBLIC_MUSE_CLIENT_ID
       : null;
-  const workSubscriptionPromptLegacy = t("workSubscriptionPrompt");
   const workSubscriptionPromptV4 = t("workSubscriptionPromptV4");
   const connectionPrompt =
     help && helpIsPairing
       ? t("pairingPrompt")
-      : connectorAddress && help
+      : connectorAddress && help && help !== "gemini"
         ? help === "chatgpt"
           ? t("chatgptConnectionPrompt", { address: connectorAddress })
           : help === "claude"
             ? t("claudeConnectionPrompt", { address: connectorAddress })
-            : help === "gemini"
-              ? t("geminiConnectionPrompt", { address: connectorAddress })
-              : museClientId
-                ? t("museConnectionPromptWithClient", {
-                    address: connectorAddress,
-                    clientId: museClientId,
-                  })
-                : t("museConnectionPrompt", { address: connectorAddress })
+            : museClientId
+              ? t("museConnectionPromptWithClient", {
+                  address: connectorAddress,
+                  clientId: museClientId,
+                })
+              : t("museConnectionPrompt", { address: connectorAddress })
         : null;
   const finishConnectionMessage = t("finishConnectionPrompt");
   const copyMessage = async (message: string) => {
@@ -788,7 +780,7 @@ export function PersistentAgentsPanel({
             expiry = credentialExpiry(view, relink),
             action =
               (view && status(view) === "connected" && !group.accountStep) ||
-              (isGemini && hasApiKey) ||
+              isGemini ||
               confirmingLink ||
               returningToProvider
                 ? null
@@ -816,18 +808,19 @@ export function PersistentAgentsPanel({
               : geminiTrial.remainingRuns
             : 0;
           const activeRoute: ExecutionRoute =
-            group.preferredRoute ??
-            (group.tracks.mcp
-              ? "mcp"
-              : group.provider === "gemini" &&
-                  group.tracks.platformTrial &&
-                  effectiveTrialRemaining > 0
-                ? "platform_trial"
-                : group.tracks.apiKey
-                  ? "api_key"
-                  : group.tracks.platformTrial
-                    ? "platform_trial"
-                    : "mcp");
+            group.preferredRoute && (!isGemini || group.preferredRoute !== "mcp")
+              ? group.preferredRoute
+              : !isGemini && group.tracks.mcp
+                ? "mcp"
+                : isGemini && group.tracks.platformTrial && effectiveTrialRemaining > 0
+                  ? "platform_trial"
+                  : group.tracks.apiKey
+                    ? "api_key"
+                    : group.tracks.platformTrial
+                      ? "platform_trial"
+                      : isGemini
+                        ? "platform_trial"
+                        : "mcp";
           const showProviderDetails =
             ready && !readError && !confirmingLink && !returningToProvider && model.enabled;
           return (
@@ -912,9 +905,7 @@ export function PersistentAgentsPanel({
                 {action && (
                   <button
                     className={styles.primary}
-                    disabled={
-                      !connectorAddressFor(group.provider) || !model.enabled || !canChangeConnection
-                    }
+                    disabled={!connectorAddress || !model.enabled || !canChangeConnection}
                     onClick={() => {
                       setHelp(group.provider);
                       setCopiedMessage(null);
@@ -968,7 +959,7 @@ export function PersistentAgentsPanel({
                     <span className={styles.note}>{t("geminiTrialActive")}</span>
                   ) : (
                     <button
-                      className={styles.secondary}
+                      className={!hasApiKey && !view ? styles.primary : styles.secondary}
                       disabled={
                         !canChangeConnection ||
                         !workspace.canWriteState ||
@@ -1007,9 +998,7 @@ export function PersistentAgentsPanel({
                       )}
                       {(work.state === "needs_subscription" || work.state === "ready") &&
                         (() => {
-                          const drawerWorkPrompt = group.tracks.hasTokenSealedKeys
-                            ? workSubscriptionPromptV4
-                            : workSubscriptionPromptLegacy;
+                          const drawerWorkPrompt = workSubscriptionPromptV4;
                           return (
                             <>
                               <label className={styles.drawerField}>
@@ -1304,7 +1293,9 @@ export function PersistentAgentsPanel({
                         </ul>
                       </>
                     )}
-                    {(group.tracks.mcp || group.tracks.apiKey || group.tracks.platformTrial) && (
+                    {((!isGemini && group.tracks.mcp) ||
+                      group.tracks.apiKey ||
+                      group.tracks.platformTrial) && (
                       <label className={styles.drawerField}>
                         {t("routePreferenceLabel")}
                         <select
@@ -1322,7 +1313,7 @@ export function PersistentAgentsPanel({
                               });
                           }}
                         >
-                          {group.tracks.mcp && (
+                          {!isGemini && group.tracks.mcp && (
                             <option value="mcp">{t("routePreferenceMcp")}</option>
                           )}
                           {group.tracks.apiKey && (
@@ -1347,7 +1338,7 @@ export function PersistentAgentsPanel({
       </div>
       <ReportDialog
         id="connect-agent"
-        open={Boolean(help)}
+        open={Boolean(help && help !== "gemini")}
         identity={`${model.owner}:${help}`}
         title={t(helpIsRelink ? "relinkAccount" : "connect", {
           provider: providerName(help ?? "muse"),
@@ -1355,7 +1346,7 @@ export function PersistentAgentsPanel({
         closeLabel={t("close")}
         onClose={() => setHelp(null)}
       >
-        {help && connectionPrompt && (
+        {help && help !== "gemini" && connectionPrompt && (
           <>
             <div className={styles.actions}>
               <a
@@ -1365,9 +1356,7 @@ export function PersistentAgentsPanel({
                     ? "https://chatgpt.com/plugins"
                     : help === "claude"
                       ? "https://claude.ai/"
-                      : help === "gemini"
-                        ? "https://gemini.google.com/"
-                        : "https://muse.ai/"
+                      : "https://muse.ai/"
                 }
                 target="_blank"
                 rel="noopener noreferrer"
@@ -1386,11 +1375,9 @@ export function PersistentAgentsPanel({
                       ? "chatgptConnectHelp"
                       : help === "claude"
                         ? "claudeConnectHelp"
-                        : help === "gemini"
-                          ? "geminiConnectHelp"
-                          : helpHasConnection
-                            ? "reconnectHelp"
-                            : "connectHelp",
+                        : helpHasConnection
+                          ? "reconnectHelp"
+                          : "connectHelp",
                 {
                   provider: providerName(help),
                 },

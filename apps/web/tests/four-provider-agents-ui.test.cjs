@@ -856,7 +856,11 @@ test("ChatGPT background auto-run uses an inline collapsible drawer matching Cla
     interact(view) {
       const chatgptCard = all(view(), (n) => n.type === "article")[1];
       const [promptArea] = all(chatgptCard, (n) => n.type === "textarea");
-      assert.equal(promptArea.props.value, enMessages.workSubscriptionPrompt);
+      assert.equal(promptArea.props.value, enMessages.workSubscriptionPromptV4);
+      assert.doesNotMatch(
+        promptArea.props.value,
+        /pendingManual|beginManual|dueAssigned|beginAssigned/,
+      );
     },
   });
 
@@ -949,4 +953,79 @@ test("public trilingual Privacy Policy HTML includes EN/ZH/ZH-Hant and zero inli
   assert.ok(html.includes("never inspects, logs, or stores plaintext brokerage holdings"));
   assert.ok(html.includes("绝不人工审阅、记录或持久化存储用户的明文持仓数据"));
   assert.ok(html.includes("絕不人工檢視、記錄或持久化儲存使用者的明文持倉資料"));
+});
+
+test("new users see /mcp/v4 dialogs for Muse, ChatGPT, and Claude and never see Gemini MCP connect UI or mcp route", async () => {
+  const brandOrigin = "https://mcp.foliocrew.app";
+  const newUserModel = {
+    views: [],
+    providerStates: {},
+    geminiTrial: {
+      enabled: true,
+      month: "2026-12",
+      model: "gemini-4-hydrogen",
+      userLimit: 5,
+      userUsed: 0,
+      globalLimit: 60,
+      globalUsed: 2,
+      remainingRuns: 5,
+      exhausted: false,
+      globalExhausted: false,
+    },
+  };
+  const enHtml = renderPanel("en", { brandOrigin, model: newUserModel });
+  const cards = enHtml.match(/<article[^>]*>[\s\S]*?<\/article>/g) ?? [];
+  assert.equal(cards.length, 4);
+  const geminiCard = cards[3];
+  assert.doesNotMatch(geminiCard, /Connect Gemini|Authorize again/);
+  assert.match(geminiCard, /Start free Gemini trial/);
+
+  const zhHtml = renderPanel("zh", { brandOrigin, model: newUserModel });
+  assert.doesNotMatch(zhHtml, /连接 Gemini|\/mcp\/v3/);
+  assert.match(zhHtml, /开启免费 Gemini 试用/);
+
+  for (const provider of ["Muse", "ChatGPT", "Claude"]) {
+    await renderPanel("en", {
+      brandOrigin,
+      model: newUserModel,
+      interact(view) {
+        const connectBtn = all(
+          view(),
+          (n) => n.type === "button" && n.props.children === `Connect ${provider}`,
+        )[0];
+        assert.ok(connectBtn, `Connect ${provider} button should exist`);
+        connectBtn.props.onClick();
+        const tree = view();
+        const [promptArea] = all(tree, (n) => n.type === "textarea");
+        assert.ok(promptArea);
+        assert.ok(promptArea.props.value.includes(`${brandOrigin}/mcp/v4`));
+        assert.doesNotMatch(
+          promptArea.props.value,
+          /\/mcp\/v3|pendingManual|beginManual|dueAssigned|beginAssigned|publicationId/,
+        );
+      },
+    });
+  }
+
+  const geminiNoMcpHtml = renderPanel("en", {
+    brandOrigin,
+    model: {
+      views: [],
+      providerStates: {
+        gemini: makeV2ProviderState({
+          preferredRoute: "mcp",
+          tracks: {
+            mcp: true,
+            apiKey: true,
+            platformTrial: true,
+            hasTokenSealedKeys: false,
+            hasServerSealedKeys: false,
+          },
+        }),
+      },
+      geminiTrial: newUserModel.geminiTrial,
+    },
+  });
+  const geminiNoMcpCard = (geminiNoMcpHtml.match(/<article[^>]*>[\s\S]*?<\/article>/g) ?? [])[3];
+  assert.doesNotMatch(geminiNoMcpCard, /Connect Gemini|Authorize again|<option value="mcp"/);
 });
