@@ -1743,7 +1743,7 @@
     "workSubscriptionHelp": "在 ChatGPT Work 傳送下方指令並確認訂閱，回到此頁點選「重新整理」即可查看狀態。",
     "workSubscriptionPrompt": "請使用我已連線的 Foliocrew 應用程式訂閱 foliocrew.task_due 事件。收到通知或執行「執行我的 Foliocrew 待辦」時，依序呼叫 list_due_runs 查看待辦、begin_task_run 領單、read_task_inputs 解密讀取最新授權輸入，按要求完成真實分析與檢索後呼叫 submit_task_report 加密寫回任務報告（對話中不輸出持倉明細）。請確認訂閱狀態。",
     "workSubscriptionPromptV4": "請使用我已連線的 Foliocrew 應用程式訂閱 foliocrew.task_due 事件。收到通知或執行「執行我的 Foliocrew 待辦」時，依序呼叫 list_due_runs 查看待辦、begin_task_run 領單、read_task_inputs 解密讀取最新授權輸入，按要求完成真實分析與檢索後呼叫 submit_task_report 加密寫回任務報告（對話中不輸出持倉明細）。請確認訂閱狀態。",
-    "claudeConnectHelp": "在 Claude 開啟「設定 → Connectors → 新增自訂 Connector」，填入下方位址即可一步完成授權。",
+    "claudeConnectHelp": "在 Claude 對話輸入框左側點擊「+」→「Connectors」→ 新增自訂 Connector，填入下方位址即可一步完成授權（若手機 App 內無新增入口，於網頁版新增一次後會自動同步至 App 的「+」選單）。",
     "claudeConnectionPrompt": "請使用此 MCP 位址連線 Foliocrew：\n{address}\n完成授權後協助我在 Foliocrew 執行研究任務。",
     "mcpV4Title": "授權 {provider} 存取權限",
     "mcpV4ScopeSummary": "允許 {provider} 為你的工作區準備已授權任務並寫回加密研究報告。",
@@ -1774,16 +1774,16 @@
     "geminiFreeTierLink": "Google AI Studio 與 Gemini API 條款",
     "geminiFreeTierPoint3": "若希望請求完全退出模型訓練，請在 Google AI Studio 啟用 Paid Tier 付費計費。",
     "chatgptWorkSummary": "背景排程設定（ChatGPT Work）",
-    "claudeRoutineSummary": "背景排程設定（Free 與 Pro）",
-    "claudeRoutineHelp": "若你擁有 Claude Pro/Max 排程 Webhook，可在下方貼上產生的 curl 指令以啟用背景自動喚醒；Free 版用戶可略過此步並直接在對話中手動執行。",
+    "claudeRoutineSummary": "雲端自動喚醒設定（支援平台直接執行與定時，Pro / Max）",
+    "claudeRoutineHelp": "於 claude.ai/code/routines 建立含 API Trigger 的 Routine 並貼上 curl 指令後，無論在平台內手動點擊「請求執行」或定時任務，皆可直接從雲端喚醒 Claude，無需回對話傳送口令。Free 版用戶無需設定，於對話中傳送口令執行即可。",
     "claudeRoutineActive": "已啟用背景自動喚醒（{hint}）。",
     "claudeRoutineCurlLabel": "Claude Routine curl 指令",
     "claudeRoutineCurlPlaceholder": "curl -X POST https://api.anthropic.com/... -H 'Authorization: Bearer ...'",
-    "claudeRoutineSave": "儲存排程觸發器",
-    "claudeRoutineRemove": "移除排程觸發器",
+    "claudeRoutineSave": "儲存自動喚醒觸發器",
+    "claudeRoutineRemove": "移除自動喚醒觸發器",
     "claudeStatusQuotaLimited": "Claude 目前用量額度已滿，任務本身不受影響——你可以直接在對話中手動執行，或改用下方個人 API 金鑰。",
-    "claudeStatusNeedsRelink": "Claude 排程觸發器已失效，請在下方重新貼上 curl 指令，或回到對話中手動繼續。",
-    "claudeStatusNeedsSubscription": "自動背景排程觸發需要 Claude Pro/Max；你仍可在對話中手動執行或設定個人 API 金鑰。",
+    "claudeStatusNeedsRelink": "Claude 自動喚醒觸發器已失效，請於下方重新貼上 curl 指令，或回到對話中手動繼續。",
+    "claudeStatusNeedsSubscription": "雲端自動喚醒需要 Claude Pro / Max；你仍可在對話中傳送口令執行或設定個人 API 金鑰。",
     "geminiTrialQuota": "本月剩餘免費試用 {remaining} / {limit} 次（{model}）",
     "geminiTrialGlobalExhausted": "本月平台共享免費試用額度已達上限，下月初自動重設，或於下方新增你的個人 API 金鑰。",
     "geminiTrialEnable": "啟用免費 Gemini 試用",
@@ -1967,9 +1967,10 @@
     "geminiTrialExhaustedBlock": "本月免費 Gemini 試用額度已耗盡。請前往 Agent 管理綁定自己的 Gemini API Key 後再執行或定時設定。",
     "goToAgents": "前往 Agent 管理",
     "pickupInstructionTitle": "對話觸發",
-    "pickupHint": "請在 {provider} 對話中傳送以下短語以執行到期的 Foliocrew 任務：",
+    "pickupHint": "請在 {provider} 對話中傳送以下短語以執行本次 Foliocrew 任務：",
     "pickupPhrase": "執行我的 Foliocrew 待辦",
     "copyPickupPhrase": "複製短語",
+    "openProviderAction": "開啟 {provider}",
     "pendingConsentTitle": "待核准持倉存取權限",
     "pendingConsentBody": "Agent 協同建立的任務請求為 {providers} 授權存取私有持倉。點擊下方按鈕核准並同步加密輸入後即可執行。",
     "approveConsentAction": "一鍵核准並同步輸入",
@@ -2011,6 +2012,7 @@
     "workSetup": "設定背景報告",
     "workSchedule": "Foliocrew 會按此時間通知 ChatGPT Work。",
     "workRunHint": "Foliocrew 會通知 ChatGPT Work 執行本次任務，報告將出現在原任務的「結果」中。",
+    "autoWakeRunHint": "平台將直接在雲端喚醒所選執行者執行本次任務，無需回對話傳送口令；報告完成後將出現在「結果」中。",
     "readiness": {
       "checklistTitle": "下一步待辦清單",
       "checklistSubtitle": "{ready} / {total} 個執行者已就緒 · {pending} 個需完成設定或確認",
@@ -2020,7 +2022,8 @@
       "readySource": {
         "auto_wake_verified": "自動喚醒",
         "agent_reported": "已報排程",
-        "owner_confirmed": "已確認就緒"
+        "owner_confirmed": "已確認就緒",
+        "manual_pickup": "對話領單"
       },
       "pill": {
         "positive": "已就緒",
@@ -2108,8 +2111,11 @@
         "chatgpt_work": "ChatGPT Work 背景自動喚醒已驗證。",
         "claude_routine": "Claude Routine 背景自動喚醒已設定。",
         "agent_reported": "Agent 已回報啟用定時執行計劃。",
-        "owner_confirmed": "已按目前排程與通道確認就緒。"
-      }
+        "owner_confirmed": "已按目前排程與通道確認就緒。",
+        "manual_pickup": "手動模式已就緒：點擊「請求執行」後在 {provider} 對話傳送口令即可執行。"
+      },
+      "claudeManualUpgradeSummary": "想從平台內直接喚醒 Claude 執行（無需回對話傳送口令）？",
+      "claudeManualUpgradeBody": "標準 MCP 連線僅允許 Claude 主動拉取待辦；若你有 Claude Pro / Max，於此設定一次 Routine API 觸發器後，點擊「請求執行」即可直接從平台雲端喚醒 Claude（也可在任務設定中改用個人 API Key）。"
     }
   },
   "taskResults": {

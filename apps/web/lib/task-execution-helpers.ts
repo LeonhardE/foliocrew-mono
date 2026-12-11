@@ -143,6 +143,15 @@ export function isGeminiTrialBlocked(
   return effectiveGeminiTrialRemaining(geminiTrial) <= 0;
 }
 
+export function isClaudeRoutineActive(
+  group: Pick<ExecutorGroupView, "routineTrigger"> | undefined,
+): boolean {
+  return Boolean(
+    group?.routineTrigger?.configured &&
+    (!group.routineTrigger.autoWakeStatus || group.routineTrigger.autoWakeStatus === "active"),
+  );
+}
+
 export function resolveWakeCapability(
   provider: string,
   route: ExecutionRoute,
@@ -158,7 +167,7 @@ export function resolveWakeCapability(
     return workState === "ready" ? "auto_wake" : "conversational_pickup";
   }
   if (provider === "claude" && route === "mcp") {
-    return group?.routineTrigger?.configured ? "auto_wake" : "conversational_pickup";
+    return isClaudeRoutineActive(group) ? "auto_wake" : "conversational_pickup";
   }
   return "conversational_pickup";
 }
@@ -295,7 +304,8 @@ export function detectPendingConsent({
 }
 
 export type ReadinessTone = "positive" | "warning" | "negative";
-export type ReadinessSourceKind = "auto_wake_verified" | "agent_reported" | "owner_confirmed";
+export type ReadinessSourceKind =
+  "auto_wake_verified" | "agent_reported" | "owner_confirmed" | "manual_pickup";
 export type ReadinessActionKind =
   | "none"
   | "approve_consent"
@@ -542,6 +552,18 @@ export function computeExecutorReadiness({
           confirmationKind: null,
         });
       }
+      if (!scheduled) {
+        return make({
+          tone: "positive",
+          source: "manual_pickup",
+          actionKind: "none",
+          stale: false,
+          staleReasons: [],
+          autoWake: false,
+          canRevoke: false,
+          confirmationKind: null,
+        });
+      }
       const kind = "conversational_pickup" as const;
       if (validAck) {
         return make({
@@ -556,7 +578,7 @@ export function computeExecutorReadiness({
       return make({
         tone: "warning",
         source: null,
-        actionKind: scheduled ? "enable_chatgpt_work" : "confirm_pickup",
+        actionKind: "enable_chatgpt_work",
         autoWake: false,
         canRevoke: false,
         confirmationKind: kind,
@@ -564,7 +586,7 @@ export function computeExecutorReadiness({
     }
 
     if (provider === "claude" && route === "mcp") {
-      if (g?.routineTrigger?.configured) {
+      if (isClaudeRoutineActive(g)) {
         return make({
           tone: "positive",
           source: "auto_wake_verified",
@@ -576,10 +598,20 @@ export function computeExecutorReadiness({
           confirmationKind: null,
         });
       }
-      const expectedKind = scheduled
-        ? ("external_schedule" as const)
-        : ("conversational_pickup" as const);
-      if (validAck && (!scheduled || ack?.confirmationKind === "external_schedule")) {
+      if (!scheduled) {
+        return make({
+          tone: "positive",
+          source: "manual_pickup",
+          actionKind: "none",
+          stale: false,
+          staleReasons: [],
+          autoWake: false,
+          canRevoke: false,
+          confirmationKind: null,
+        });
+      }
+      const expectedKind = "external_schedule" as const;
+      if (validAck && ack?.confirmationKind === "external_schedule") {
         return make({
           tone: "positive",
           source: "owner_confirmed",
@@ -592,7 +624,7 @@ export function computeExecutorReadiness({
       return make({
         tone: "warning",
         source: null,
-        actionKind: scheduled ? "configure_claude_routine" : "confirm_pickup",
+        actionKind: "configure_claude_routine",
         autoWake: false,
         canRevoke: false,
         confirmationKind: expectedKind,
@@ -612,10 +644,20 @@ export function computeExecutorReadiness({
           confirmationKind: null,
         });
       }
-      const expectedKind = scheduled
-        ? ("external_schedule" as const)
-        : ("conversational_pickup" as const);
-      if (validAck && (!scheduled || ack?.confirmationKind === "external_schedule")) {
+      if (!scheduled) {
+        return make({
+          tone: "positive",
+          source: "manual_pickup",
+          actionKind: "none",
+          stale: false,
+          staleReasons: [],
+          autoWake: false,
+          canRevoke: false,
+          confirmationKind: null,
+        });
+      }
+      const expectedKind = "external_schedule" as const;
+      if (validAck && ack?.confirmationKind === "external_schedule") {
         return make({
           tone: "positive",
           source: "owner_confirmed",
@@ -628,10 +670,23 @@ export function computeExecutorReadiness({
       return make({
         tone: "warning",
         source: null,
-        actionKind: scheduled ? "confirm_muse_setup" : "confirm_pickup",
+        actionKind: "confirm_muse_setup",
         autoWake: false,
         canRevoke: false,
         confirmationKind: expectedKind,
+      });
+    }
+
+    if (!scheduled) {
+      return make({
+        tone: "positive",
+        source: "manual_pickup",
+        actionKind: "none",
+        stale: false,
+        staleReasons: [],
+        autoWake: false,
+        canRevoke: false,
+        confirmationKind: null,
       });
     }
 

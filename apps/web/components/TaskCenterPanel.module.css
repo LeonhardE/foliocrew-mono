@@ -679,6 +679,23 @@ button.executorBadge {
   background: var(--panel);
   color: var(--text);
 }
+.manualWakeDrawer {
+  padding: 12px 16px;
+  margin-bottom: 18px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  font-size: 13px;
+}
+.manualWakeDrawer > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.manualWakeBody {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
 @keyframes taskSpin {
   to {
     transform: rotate(360deg);

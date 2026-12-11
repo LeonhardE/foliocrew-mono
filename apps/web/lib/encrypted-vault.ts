@@ -2,8 +2,14 @@
 import {
   BrowserEncryptedStorage,
   channelFollowsAgentSyncKey,
+  clearUnlockSessionCache,
   holdingsAgentSyncPrefix,
+  notifyUnlockBroadcast,
+  restoreUnlockSessionCache,
   sameEncryptedRecord,
+  saveUnlockSessionCache,
+  supportsUnlockSessionCache,
+  watchUnlockBroadcast,
   watchlistAgentSyncKey,
   type EncryptedStorage,
 } from "./encrypted-storage";
@@ -222,7 +228,7 @@ export class EncryptedVaultSession {
     }
   }
   static supportsSharedUnlock() {
-    return typeof SharedWorker !== "undefined";
+    return typeof SharedWorker !== "undefined" || supportsUnlockSessionCache();
   }
 
   async hasPendingArchiveWork() {
@@ -237,7 +243,9 @@ export class EncryptedVaultSession {
     return Boolean(archive || renewal);
   }
   static lockSharedUnlock(uid: string) {
-    if (!this.supportsSharedUnlock()) return;
+    void clearUnlockSessionCache();
+    notifyUnlockBroadcast(uid, "locked");
+    if (typeof SharedWorker === "undefined") return;
     try {
       const { port } = ownerPort(uid);
       port.postMessage({ action: "lock", uid });
@@ -248,7 +256,7 @@ export class EncryptedVaultSession {
     }
   }
   static watchUnlock(uid: string, available: () => void, locked: () => void) {
-    if (!this.supportsSharedUnlock()) return () => {};
+    if (typeof SharedWorker === "undefined") return watchUnlockBroadcast(uid, available, locked);
     let disposed = false;
     let active: ReturnType<typeof ownerPort> | null = null;
     const disconnect = () => {
@@ -290,6 +298,8 @@ export class EncryptedVaultSession {
     };
   }
   private readonly worker: OwnerWorker;
+  private readonly uid: string;
+  private readonly sessionCacheEnabled: boolean;
   readonly sharedUnlock: boolean;
   private readonly storage: EncryptedStorage;
   private readonly started: Promise<void>;
@@ -323,11 +333,15 @@ export class EncryptedVaultSession {
       readOriginalRegistryHead?: EncryptedVaultSession["readOriginalRegistryHead"];
     } = {},
   ) {
+    this.uid = uid;
     this.readOriginalRegistryPage = options.readOriginalRegistryPage;
     this.readOriginalRegistryHead = options.readOriginalRegistryHead;
     this.storage = options.storage ?? new BrowserEncryptedStorage();
     const shared = options.sharedUnlock && !options.workerFactory ? sharedOwnerWorker(uid) : null;
-    this.sharedUnlock = Boolean(shared);
+    this.sessionCacheEnabled = Boolean(
+      options.sharedUnlock && !options.workerFactory && supportsUnlockSessionCache(),
+    );
+    this.sharedUnlock = Boolean(shared || this.sessionCacheEnabled);
     this.worker =
       options.workerFactory?.() ??
       shared ??
@@ -350,26 +364,59 @@ export class EncryptedVaultSession {
     this.started = this.send("init", { uid }).then((value) => {
       this.owner = value.ownerSubject;
     });
+    this.started.catch(() => {});
   }
   publishUnlock() {
     this.worker.publish?.();
+    if (this.sharedUnlock) notifyUnlockBroadcast(this.uid, "available");
   }
   async resumeUnlock(vault: Vault): Promise<{ canWriteState: boolean } | null> {
-    if (!this.sharedUnlock) return null;
+    if (!this.sharedUnlock || !vault.archive) return null;
+    const g = this.generation;
     const status = await this.rpc("ownerUnlockStatus", {});
+    this.assert(g);
+    const archive = requireArchive(vault.archive);
     if (
-      !status.unlocked ||
-      status.vaultId !== vault.vaultId ||
-      status.rootKeyId !== vault.rootKeyId
-    )
+      status.unlocked &&
+      status.vaultId === vault.vaultId &&
+      status.rootKeyId === vault.rootKeyId
+    ) {
+      this.storage.setArchiveContext?.(
+        this.owner,
+        archive.credentialId,
+        archive.prfSalt,
+        archive.iv,
+      );
+      return this.acceptResultVault(vault);
+    }
+    if (!this.sessionCacheEnabled) return null;
+    const secret = await restoreUnlockSessionCache({
+      ownerSubject: this.owner,
+      vaultId: vault.vaultId,
+      rootKeyId: vault.rootKeyId,
+      credentialId: archive.credentialId,
+      prfSalt: archive.prfSalt,
+      archiveIv: archive.iv,
+    });
+    if (!secret) return null;
+    try {
+      this.assert(g);
+      await this.unlockForResults(
+        vault,
+        { credentialId: archive.credentialId, prfSalt: archive.prfSalt, secret },
+        { skipSessionCache: true },
+      );
+      this.assert(g);
+      const accepted = await this.acceptResultVault(vault);
+      this.assert(g);
+      this.publishUnlock();
+      return accepted;
+    } catch {
+      if (!this.closed) await clearUnlockSessionCache();
       return null;
-    this.storage.setArchiveContext?.(
-      this.owner,
-      requireArchive(vault.archive).credentialId,
-      requireArchive(vault.archive).prfSalt,
-      requireArchive(vault.archive).iv,
-    );
-    return this.acceptResultVault(vault);
+    } finally {
+      if (secret.byteLength) new Uint8Array(secret).fill(0);
+    }
   }
   private send(method: string, args: any, transfer: Transferable[] = []): Promise<any> {
     if (this.closed) return Promise.reject(new VaultError("locked"));
@@ -546,21 +593,38 @@ export class EncryptedVaultSession {
     vault: Vault,
     material: PasskeyMaterial,
   ): Promise<{ needsDeviceRegistration: boolean }> {
+    let secretCopy: Uint8Array | null = null;
     try {
       const g = this.generation;
       const local = await this.local(vault.vaultId, vault.archive);
       await this.verifyOriginalRegistryBridge(vault, local.pin, true);
+      const archive = requireArchive(vault.archive);
       this.storage.setArchiveContext?.(
         this.owner,
-        requireArchive(vault.archive).credentialId,
-        requireArchive(vault.archive).prfSalt,
-        requireArchive(vault.archive).iv,
+        archive.credentialId,
+        archive.prfSalt,
+        archive.iv,
       );
+      if (this.sessionCacheEnabled) secretCopy = new Uint8Array(material.secret).slice();
       const value = await this.rpc("unlock", { vault, material, local }, [material.secret]);
       this.assert(g);
+      if (secretCopy) {
+        await saveUnlockSessionCache({
+          ownerSubject: this.owner,
+          vaultId: vault.vaultId,
+          rootKeyId: vault.rootKeyId,
+          credentialId: archive.credentialId,
+          prfSalt: archive.prfSalt,
+          archiveIv: archive.iv,
+          secretBytes: secretCopy,
+          isCancelled: () => this.closed || g !== this.generation,
+        });
+        this.assert(g);
+      }
       this.vaultId = vault.vaultId;
       return value;
     } finally {
+      if (secretCopy) secretCopy.fill(0);
       if (material.secret.byteLength) new Uint8Array(material.secret).fill(0);
     }
   }
@@ -591,24 +655,43 @@ export class EncryptedVaultSession {
   async unlockForResults(
     vault: Vault,
     material: PasskeyMaterial,
+    internalOptions?: { skipSessionCache?: boolean },
   ): Promise<{ canWriteState: boolean }> {
+    let secretCopy: Uint8Array | null = null;
     try {
       const g = this.generation;
       const local = await this.local(vault.vaultId, vault.archive);
       await this.verifyOriginalRegistryBridge(vault, local.pin, true);
+      const archive = requireArchive(vault.archive);
       this.storage.setArchiveContext?.(
         this.owner,
-        requireArchive(vault.archive).credentialId,
-        requireArchive(vault.archive).prfSalt,
-        requireArchive(vault.archive).iv,
+        archive.credentialId,
+        archive.prfSalt,
+        archive.iv,
       );
+      if (this.sessionCacheEnabled && !internalOptions?.skipSessionCache)
+        secretCopy = new Uint8Array(material.secret).slice();
       const result = await this.rpc("unlockForResults", { vault, material, local }, [
         material.secret,
       ]);
       this.assert(g);
+      if (secretCopy) {
+        await saveUnlockSessionCache({
+          ownerSubject: this.owner,
+          vaultId: vault.vaultId,
+          rootKeyId: vault.rootKeyId,
+          credentialId: archive.credentialId,
+          prfSalt: archive.prfSalt,
+          archiveIv: archive.iv,
+          secretBytes: secretCopy,
+          isCancelled: () => this.closed || g !== this.generation,
+        });
+        this.assert(g);
+      }
       this.vaultId = vault.vaultId;
       return result;
     } finally {
+      if (secretCopy) secretCopy.fill(0);
       if (material.secret.byteLength) new Uint8Array(material.secret).fill(0);
     }
   }
@@ -3344,6 +3427,10 @@ export class EncryptedVaultSession {
     this.closed = true;
     this.generation++;
     this.lifetime.abort();
+    if (!detach && this.sharedUnlock) {
+      void clearUnlockSessionCache();
+      notifyUnlockBroadcast(this.uid, "locked");
+    }
     if (detach && this.worker.release) this.worker.release();
     else this.worker.terminate();
     for (const request of this.pending.values()) request.reject(new VaultError("locked"));

@@ -75,6 +75,11 @@ function renderTaskCenter(locale = "en", state = {}) {
       "@/lib/task-center-schedule": { nextCenterOccurrence: () => null },
       "@/lib/task-types": { bindingKey: JSON.stringify },
       "@/lib/provider-groups": compile("../lib/provider-groups.ts"),
+      "@/lib/provider-links": compile(
+        "../lib/provider-links.ts",
+        {},
+        { navigator: state.navigator },
+      ),
       "@/lib/connection-summary": compile("../lib/connection-summary.ts"),
       "@/lib/task-execution-helpers": helpers,
       "./ReportDialog": {
@@ -2790,4 +2795,141 @@ test("scheduled Muse task with waiting manual run renders only MCP v4 prompts an
     html,
     /\/mcp\/v3|reportPlanAssigned|beginAssigned|dueAssigned|beginManual|pendingManual|agent_connection/,
   );
+});
+
+test("manual Claude MCP task hides scheduled checklist items, surfaces collapsible cloud auto-wake setup, and opens Claude link when waiting", () => {
+  const baseState = makeProviderPersistentState();
+  const pState = {
+    ...baseState,
+    providerStates: {
+      ...baseState.providerStates,
+      claude: {
+        ...baseState.providerStates.claude,
+        dispatchMode: "conversational_pickup",
+        autoWakeStatus: null,
+        routineTrigger: { configured: false },
+      },
+    },
+  };
+  const claudeAssignment = {
+    assignmentId: "assign_claude_manual",
+    assignmentVersion: 1,
+    provider: "claude",
+    executionRoute: "mcp",
+    status: "active",
+    credential: { connectionId: "conn_claude" },
+  };
+  const messages = require("../messages/zh.json").taskCenter;
+  const html = renderTaskCenter("zh", {
+    persistent: pState,
+    currentAssignments: [{ assignment: claudeAssignment, plan: { currentAssignment: true } }],
+    selectedRecord: {
+      taskId: "task_alpha",
+      taskVersion: 1,
+      executionEpoch: 1,
+      rules: {
+        definition: {
+          taskVersion: 1,
+          executionEpoch: 1,
+          ruleVersion: 1,
+          lifecycleEpoch: 1,
+          schedule: null,
+        },
+      },
+      assignments: [{ assignment: claudeAssignment, plan: { currentAssignment: true } }],
+    },
+    manual: {
+      task_alpha: [
+        {
+          aggregate: { hasActiveExecutors: true },
+          snapshot: {
+            requestId: "req_claude_wait",
+            executors: [{ ...claudeAssignment, stage: "waiting" }],
+          },
+        },
+      ],
+    },
+  });
+  assert.ok(html.includes(messages.readiness.allReadyBanner.replaceAll("{count}", "1")));
+  assert.ok(html.includes(messages.readiness.claudeManualUpgradeSummary));
+  assert.ok(html.includes("https://claude.ai/code/routines"));
+  assert.equal(html.includes(messages.readiness.queueTestRunAndCopy), false);
+  assert.equal(html.includes(messages.readiness.verifyAndMarkReady), false);
+  assert.equal(html.includes(messages.readiness.actions.confirm_pickup.todo), false);
+
+  for (const [label, nav, expectedTarget] of [
+    [
+      "desktop",
+      {
+        clipboard: { writeText: async () => {} },
+        userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+      },
+      "_blank",
+    ],
+    [
+      "mobile",
+      {
+        clipboard: { writeText: async () => {} },
+        userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X)",
+      },
+      undefined,
+    ],
+  ]) {
+    let cardTree;
+    renderTaskCenter("zh", {
+      navigator: nav,
+      persistent: pState,
+      currentAssignments: [{ assignment: claudeAssignment, plan: { currentAssignment: true } }],
+      selectedRecord: {
+        taskId: "task_alpha",
+        taskVersion: 1,
+        executionEpoch: 1,
+        rules: {
+          definition: {
+            taskVersion: 1,
+            executionEpoch: 1,
+            ruleVersion: 1,
+            lifecycleEpoch: 1,
+            schedule: null,
+          },
+        },
+        assignments: [{ assignment: claudeAssignment, plan: { currentAssignment: true } }],
+      },
+      manual: {
+        task_alpha: [
+          {
+            aggregate: { hasActiveExecutors: true },
+            snapshot: {
+              requestId: "req_claude_wait",
+              executors: [{ ...claudeAssignment, stage: "waiting" }],
+            },
+          },
+        ],
+      },
+      interact(draw) {
+        const tree = draw();
+        const viewProgressBtn = all(
+          tree,
+          (n) => n.type === "button" && n.props.children === messages.viewProgress,
+        )[0];
+        assert.ok(viewProgressBtn);
+        viewProgressBtn.props.onClick();
+        const dialogTree = draw();
+        const cardNode = all(
+          dialogTree,
+          (n) => typeof n.type === "function" && n.type.name === "PickupPhraseCard",
+        )[0];
+        assert.ok(cardNode, `${label} PickupPhraseCard node`);
+        cardTree = cardNode.type(cardNode.props);
+        return dialogTree;
+      },
+    });
+    const openClaudeLink = all(
+      cardTree,
+      (n) => n.type === "a" && n.props.href === "https://claude.ai/new",
+    )[0];
+    assert.ok(openClaudeLink, `${label} openClaudeLink`);
+    assert.equal(openClaudeLink.props.children, "打开 Claude");
+    assert.equal(openClaudeLink.props.target, expectedTarget);
+  }
 });
