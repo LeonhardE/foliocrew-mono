@@ -1839,9 +1839,9 @@ export function TaskCenterView({
           ? "loading"
           : "ready";
   const deleteExecutorMap = new Map<string, ExecutionRoute>();
-  for (const row of [...currentAssignments, ...supersededAssignments]) {
-    const p = row.assignment.provider;
-    if (!deleteExecutorMap.has(p)) {
+  for (const row of [...(currentAssignments ?? []), ...(supersededAssignments ?? [])]) {
+    const p = row?.assignment?.provider;
+    if (p && !deleteExecutorMap.has(p)) {
       deleteExecutorMap.set(
         p,
         (row.assignment.executionRoute as ExecutionRoute) ??
@@ -1850,7 +1850,7 @@ export function TaskCenterView({
     }
   }
   if (deleteExecutorMap.size === 0 && !record?.rules) {
-    for (const p of center.executors.providers ?? []) {
+    for (const p of center.executors?.providers ?? []) {
       if (!deleteExecutorMap.has(p)) {
         deleteExecutorMap.set(p, p === "gemini" ? "platform_trial" : "mcp");
       }
@@ -1865,7 +1865,7 @@ export function TaskCenterView({
   const deleteIsScheduled = Boolean(savedSchedule);
   const deleteNeedsExternalCancel = deleteHasMuseMcp || deleteHasClaudeMcp;
   const deleteTaskTitle =
-    (selected ? model.taskNames[selected.taskId] : undefined)?.trim() || form?.name?.trim() || "";
+    (selected ? model.taskNames?.[selected.taskId] : undefined)?.trim() || form?.name?.trim() || "";
   const deleteCancelPrompt = deleteTaskTitle
     ? t("deleteCancelSchedulePromptNamed", { title: deleteTaskTitle })
     : t("deleteCancelSchedulePromptUnnamed");

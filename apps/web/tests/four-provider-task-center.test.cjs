@@ -3183,4 +3183,11 @@ test("delete task dialog surfaces context-aware external schedule guidance and s
   const manualHtml = extractStrings(manualDialog);
   assert.ok(manualHtml.includes(zhMessages.deleteManualAgentCronHint));
   assert.equal(manualHtml.includes(zhMessages.deleteAgentActionTitle), false);
+
+  // Minimal mock omitting center.executors and model.selected renders cleanly without throwing.
+  const minimalHtml = renderTaskCenter("en", {
+    modelPatch: { selected: null, form: null },
+    centerPatch: { currentAssignments: [], executors: undefined },
+  });
+  assert.ok(minimalHtml.includes("Task center"));
 });
