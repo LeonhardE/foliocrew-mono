@@ -46,6 +46,7 @@ def _synthetic_claude_token(suffix: str = "01") -> str:
 
 class ClaudeRoutineTriggerTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, {}))
         self.v4 = mcp_v4_cases.McpV4ServerTests()
         self.v4.setUp()
         self.addCleanup(self.v4.doCleanups)

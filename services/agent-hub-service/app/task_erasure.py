@@ -263,7 +263,19 @@ def _shared_page(unit, owner, vault, task, after):
 
 
 def _task_page(unit, owner, vault, task, after):
-    from .task_center_results import index_path, page_path, stored_page
+    from .byok_executor import (
+        byok_result_content_path,
+        byok_result_operation_path,
+        byok_result_path,
+    )
+    from .task_center_results import (
+        index_path,
+        local_import_content_path,
+        local_import_operation_path,
+        local_import_path,
+        page_path,
+        stored_page,
+    )
 
     if after is None:
         head = unit.get(index_path(owner, vault, task))
@@ -271,6 +283,33 @@ def _task_page(unit, owner, vault, task, after):
             return None
         after = head["pageId"]
     page = stored_page(unit, owner, vault, task, after)
+    result_ids = page["resultIds"]
+    lookup_paths = []
+    for rid in result_ids:
+        if rid.startswith("bresult_"):
+            lookup_paths.append(byok_result_path(owner, vault, rid))
+        elif rid.startswith("lresult_"):
+            lookup_paths.append(local_import_path(owner, vault, rid))
+    rows = unit.get_many(lookup_paths) if lookup_paths else {}
+    for rid in result_ids:
+        if rid.startswith("bresult_"):
+            rpath = byok_result_path(owner, vault, rid)
+            row = rows.get(rpath)
+            if row is not None:
+                unit.delete(rpath)
+                unit.delete(byok_result_content_path(owner, vault, rid))
+                op = (row.get("receipt") or {}).get("stableOperationId")
+                if isinstance(op, str) and op:
+                    unit.delete(byok_result_operation_path(owner, vault, task, op))
+        elif rid.startswith("lresult_"):
+            rpath = local_import_path(owner, vault, rid)
+            row = rows.get(rpath)
+            if row is not None:
+                unit.delete(rpath)
+                unit.delete(local_import_content_path(owner, vault, rid))
+                op = (row.get("receipt") or {}).get("stableOperationId")
+                if isinstance(op, str) and op:
+                    unit.delete(local_import_operation_path(owner, vault, task, op))
     unit.delete(page_path(owner, vault, task, after))
     if page["previous"] is None:
         unit.delete(index_path(owner, vault, task))
@@ -280,7 +319,10 @@ def _task_page(unit, owner, vault, task, after):
 def _version_page(unit, owner, vault, task, after):
     from .tasks import _paths
 
-    last = _index(unit, owner, vault)["tasks"][task]["taskVersion"]
+    meta = _index(unit, owner, vault)["tasks"].get(task)
+    if meta is None:
+        return None
+    last = meta["taskVersion"]
     first = 1 if after is None else int(after) + 1
     stop = min(last, first + 3)
     for version in range(first, stop + 1):
@@ -295,7 +337,9 @@ def _finish(unit, owner, vault, task, row, *, review):
     from .tasks import _paths
 
     index = _index(unit, owner, vault)
-    meta = index["tasks"].pop(task)
+    meta = index["tasks"].pop(task, None)
+    orch_idx_path = document_path("hub_agent_orchestrated_tasks", owner, vault)
+    orch_idx = unit.get(orch_idx_path)
     for ident in row["assignmentIds"]:
         unit.delete(assignment_path(owner, vault, task, ident))
         unit.delete(document_path("hub_center_plans", owner, vault, task, ident))
@@ -343,10 +387,24 @@ def _finish(unit, owner, vault, task, row, *, review):
         else:
             unit.delete(ledger_path(owner, vault))
     idx = document_path("hub_task_indexes", owner, vault)
-    if index["tasks"]:
-        unit.put(idx, {**index, "version": index["version"] - meta["taskVersion"], "cursors": {}})
-    else:
-        unit.delete(idx)
+    if meta is not None:
+        if index["tasks"]:
+            unit.put(
+                idx, {**index, "version": index["version"] - meta["taskVersion"], "cursors": {}}
+            )
+        else:
+            unit.delete(idx)
+    if orch_idx is not None and task in orch_idx.get("taskIds", ()):
+        remaining_orch = [tid for tid in orch_idx["taskIds"] if tid != task]
+        if remaining_orch:
+            unit.put(
+                orch_idx_path,
+                {**orch_idx, "version": orch_idx.get("version", 0) + 1, "taskIds": remaining_orch},
+            )
+        else:
+            unit.delete(orch_idx_path)
+    unit.delete(document_path("hub_agent_orchestrated_tasks", owner, vault, task))
+    unit.delete(document_path("hub_mcp_v4_orchestration_limits", owner, "task", task))
     lifecycle = lifecycle_index(unit, owner, vault)
     lifecycle["tasks"].pop(task)
     if lifecycle["tasks"]:
@@ -362,7 +420,7 @@ def _finish(unit, owner, vault, task, row, *, review):
     unit.put(erased_key(owner, vault, task), {"reviewRequired": True} if review else {})
 
 
-def advance(unit, owner, vault, task, row):
+def _advance_step(unit, owner, vault, task, row):
     prev = row.get("cleanup", {})
     if prev.get("format") != 2:
         # Previous versions replaced a run with a tombstone and irreversibly lost
@@ -377,9 +435,10 @@ def advance(unit, owner, vault, task, row):
         progress = dict(prev)
     phase = progress["phase"]
     if phase >= len(PHASES):
-        return progress
+        return progress, False
     step = PHASES[phase]
     cursor = progress["after"]
+    did_work = True
     if step == "shared_pages":
         cursor = _shared_page(unit, owner, vault, task, cursor)
     elif step == "task_pages":
@@ -413,6 +472,7 @@ def advance(unit, owner, vault, task, row):
         collection, field = step
         selector = owner if field.endswith("ownerSubject") else task
         rows = unit.scan_owner(collection, field, selector, after=cursor)
+        did_work = bool(rows)
         # Determine every association before removing sibling rows in this page.
         matched = [(p, r, _belongs(unit, collection, p, r, owner, vault, task)) for p, r in rows]
         for path, record, match in matched:
@@ -422,4 +482,9 @@ def advance(unit, owner, vault, task, row):
                 _remove_record(unit, collection, path, record, owner, vault, task)
         cursor = rows[-1][0] if len(rows) == 4 else None
     progress.update(phase=phase + (cursor is None), after=cursor)
+    return progress, did_work
+
+
+def advance(unit, owner, vault, task, row):
+    progress, _ = _advance_step(unit, owner, vault, task, row)
     return progress

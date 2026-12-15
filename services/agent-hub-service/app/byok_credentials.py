@@ -1009,18 +1009,73 @@ class ByokCredentialService:
         user_scope = self.user_vaults.read(uid, vault)
 
         def write(unit):
+            from .provider_connections import slot_path, stored_slot
+            from .provider_dispatch import job_key, job_path, reconcile_provider_schedules
+            from .tasks import _index
+
             owner = self._require_vault_access(unit, uid, vault, user_scope, write=True)
             path = api_key_path(owner, vault, provider)
-            if unit.get(path) is not None:
-                unit.delete(path)
             pref_path = route_pref_path(owner, vault, provider)
+            sk_path = sealed_keys_path(owner, vault, provider)
+
+            existing_key = unit.get(path)
             pref = unit.get(pref_path)
+            slot_doc = stored_slot(unit, owner, vault, provider)
+            sk_doc = unit.get(sk_path)
+            current_cred = None if slot_doc is None else slot_doc["slot"].get("currentCredential")
+            conn_path = (
+                None
+                if current_cred is None
+                else document_path("hub_oauth_connections", owner, current_cred["connectionId"])
+            )
+            slot_conn = None if conn_path is None else unit.get(conn_path)
+            auto_revoke = bool(
+                slot_conn is not None
+                and slot_conn.get("status") == "active"
+                and slot_conn.get("transportKind") == "direct_slot"
+                and not (sk_doc and sk_doc.get("tokenSealedAgentKeys") is not None)
+                and not (
+                    provider == "gemini" and pref and pref.get("preferredRoute") == "platform_trial"
+                )
+            )
+            existing_jobs = {}
+            if auto_revoke:
+                task_idx = _index(unit, owner, vault)["tasks"]
+                orch_idx = (
+                    unit.get(document_path("hub_agent_orchestrated_tasks", owner, vault)) or {}
+                )
+                all_tids = list(dict.fromkeys([*task_idx.keys(), *orch_idx.get("taskIds", [])]))
+                if all_tids:
+                    existing_jobs = unit.get_many(
+                        [
+                            job_path(owner, vault, tid, job_key("scheduled", "", provider))
+                            for tid in all_tids
+                        ]
+                    )
+
+            if existing_key is not None:
+                unit.delete(path)
             if pref and pref.get("preferredRoute") == "api_key":
                 unit.delete(pref_path)
-            reconcile_server_sealed_keys(unit, owner, vault, provider)
-            from .provider_dispatch import reconcile_provider_schedules
 
-            reconcile_provider_schedules(unit, owner, vault, provider, self.now())
+            if auto_revoke:
+                if sk_doc is not None:
+                    unit.delete(sk_path)
+                unit.put(
+                    conn_path, {**slot_conn, "status": "revoked", "transportStatus": "revoked"}
+                )
+                next_slot = {
+                    **slot_doc["slot"],
+                    "slotVersion": slot_doc["slot"]["slotVersion"] + 1,
+                    "currentCredential": None,
+                }
+                unit.put(slot_path(owner, provider), {**slot_doc, "slot": next_slot})
+                for jpath, jrow in existing_jobs.items():
+                    if jrow is not None:
+                        unit.delete(jpath)
+            else:
+                reconcile_server_sealed_keys(unit, owner, vault, provider)
+                reconcile_provider_schedules(unit, owner, vault, provider, self.now())
             return self._public_view(provider, None)
 
         return self.store.transact(write)

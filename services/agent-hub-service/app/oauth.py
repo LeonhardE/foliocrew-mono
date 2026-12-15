@@ -61,6 +61,46 @@ MAX_ROTATIONS = 8192
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43,128}\Z")
 
 
+def prune_revoked_connection_ids(
+    unit, owner: str, index: dict, *, keep: tuple[str, ...] = ()
+) -> bool:
+    """Evict the oldest non-pinned revoked connection IDs when capacity is reached."""
+    ids = list(index.get("connectionIds") or ())
+    if len(ids) < MAX_CONNECTIONS:
+        return False
+    from folioview_shared.encrypted.provider_connections import PROVIDERS, provider_slot_id
+
+    slot_paths = [
+        document_path("hub_provider_slots", owner, provider_slot_id(owner, provider))
+        for provider in PROVIDERS
+    ]
+    conn_paths = [document_path("hub_oauth_connections", owner, cid) for cid in ids]
+    rows = unit.get_many([*slot_paths, *conn_paths])
+    pinned = set(keep)
+    for spath in slot_paths:
+        srow = rows.get(spath)
+        current = (
+            None
+            if not isinstance(srow, dict)
+            else (srow.get("slot") or {}).get("currentCredential")
+        )
+        if isinstance(current, dict) and isinstance(current.get("connectionId"), str):
+            pinned.add(current["connectionId"])
+    evict_needed = len(ids) - MAX_CONNECTIONS + 1
+    remaining = []
+    for cid in ids:
+        if evict_needed > 0 and cid not in pinned:
+            conn = rows.get(document_path("hub_oauth_connections", owner, cid))
+            if isinstance(conn, dict) and conn.get("status") == "revoked":
+                evict_needed -= 1
+                continue
+        remaining.append(cid)
+    if len(remaining) == len(ids):
+        return False
+    index["connectionIds"] = remaining
+    return True
+
+
 class OAuthFailure(Exception):
     def __init__(self, code, status=400):
         self.code, self.status = code, status
@@ -871,6 +911,8 @@ class OAuthService(OwnerConnectionService):
                 conn and conn["status"] != "active"
             ):
                 raise ContractError("version_conflict")
+            if conn is None:
+                prune_revoked_connection_ids(unit, owner, owner_record)
             if conn is None and len(owner_record["connectionIds"]) >= MAX_CONNECTIONS:
                 raise ContractError("version_conflict")
             by_task = {}

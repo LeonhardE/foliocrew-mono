@@ -834,6 +834,10 @@ class McpV4OAuthService:
                 raise ContractError("recipient_binding_mismatch")
 
             index = NativeConnectionOwnerService(self.store, clock=self.clock)._owner(unit, uid)
+            if connection not in index["connectionIds"]:
+                from .oauth import prune_revoked_connection_ids
+
+                prune_revoked_connection_ids(unit, owner_id, index, keep=(connection,))
             if (
                 connection not in index["connectionIds"]
                 and len(index["connectionIds"]) >= MAX_CONNECTIONS
