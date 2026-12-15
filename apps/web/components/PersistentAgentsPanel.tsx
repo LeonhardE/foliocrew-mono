@@ -774,33 +774,55 @@ export function PersistentAgentsPanel({
             returningToProvider =
               relink && accountConfirmed && confirmedAccount?.provider === group.provider,
             isGemini = group.provider === "gemini",
+            isDirectSlot = !isGemini && Boolean(view?.connection.clientId?.startsWith("direct_")),
+            mcpView = isDirectSlot ? null : view,
             hasApiKey = Boolean(group.tracks.apiKey || group.apiKey.configured),
             hasDirectTrack = hasApiKey,
             connected = isGemini
               ? hasApiKey && !group.accountStep && (!view || status(view) === "connected")
-              : (view && status(view) === "connected" && !group.accountStep) ||
-                (!view && !group.accountStep && hasDirectTrack),
+              : Boolean(
+                  (mcpView && status(mcpView) === "connected" && !group.accountStep) ||
+                  (isDirectSlot &&
+                    view &&
+                    status(view) === "connected" &&
+                    !group.accountStep &&
+                    hasDirectTrack),
+                ),
             pending = connected || relink ? null : group.pending,
             expiry = credentialExpiry(view, relink),
             needsMcpV4Upgrade =
               !isGemini &&
               Boolean(
-                group.legacyMcp && view && status(view) === "connected" && !group.accountStep,
+                group.legacyMcp && mcpView && status(mcpView) === "connected" && !group.accountStep,
               ),
             action =
               needsMcpV4Upgrade && !confirmingLink && !returningToProvider
                 ? "upgradeMcpV4Button"
-                : (view && status(view) === "connected" && !group.accountStep) ||
+                : (mcpView && status(mcpView) === "connected" && !group.accountStep) ||
                     isGemini ||
                     confirmingLink ||
                     returningToProvider
                   ? null
                   : group.accountStep
                     ? accountAction[group.accountStep]
-                    : view?.connection.status === "active"
+                    : mcpView?.connection.status === "active" || (!view && hasDirectTrack)
                       ? "reauthorizeButton"
                       : "connect",
-            rawStatus = view ? status(view) : hasDirectTrack ? "connected" : "notConnected",
+            rawStatus = isGemini
+              ? view
+                ? status(view)
+                : hasDirectTrack
+                  ? "connected"
+                  : "notConnected"
+              : mcpView
+                ? status(mcpView)
+                : isDirectSlot && view
+                  ? hasDirectTrack
+                    ? status(view)
+                    : "notConnected"
+                  : hasDirectTrack
+                    ? "reauthorize"
+                    : "notConnected",
             providerStatus =
               isGemini && !hasApiKey
                 ? "notConnected"
@@ -951,13 +973,19 @@ export function PersistentAgentsPanel({
                     {t("continue")}
                   </button>
                 )}
-                {view?.connection.status === "active" &&
+                {(isGemini
+                  ? view?.connection.status === "active"
+                  : Boolean(
+                      mcpView?.connection.status === "active" ||
+                      (isDirectSlot && !hasDirectTrack && view?.connection.status === "active"),
+                    )) &&
                   !confirmingLink &&
                   !returningToProvider && (
                     <button
                       className={styles.textButton}
                       disabled={!canChangeConnection}
                       onClick={() => {
+                        if (!view) return;
                         setActionBusyProvider(group.provider);
                         void model.disconnect(view.connection).finally(() => {
                           setActionBusyProvider((current) =>
@@ -967,7 +995,8 @@ export function PersistentAgentsPanel({
                       }}
                     >
                       {t(
-                        view && status(view) === "connected" && !group.accountStep
+                        (isGemini ? view && status(view) === "connected" : connected) &&
+                          !group.accountStep
                           ? "revokeAccess"
                           : "disconnect",
                       )}

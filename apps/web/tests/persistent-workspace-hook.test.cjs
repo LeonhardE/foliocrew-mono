@@ -1871,3 +1871,214 @@ test("MCP v4 pending compares raw vaultId against active vault ID rather than co
     mismatch.close();
   }
 });
+
+test("disconnect re-enrolls direct_slot when BYOK remains configured, and direct actions omit stale slot cache", async () => {
+  const enrolledCalls = [];
+  const savedKeys = [];
+  const routePrefs = [];
+  const revokedPaths = [];
+  const fakeProviderState = {
+    contractVersion: C,
+    profile: "folioview.provider-connection-slot.v1",
+    slot: null,
+    retainedSelections: [],
+    retirementCandidates: [],
+    dispatchMode: "auto_wake",
+    autoWakeStatus: "active",
+    preferredRoute: "mcp",
+    availableModels: [],
+    defaultModelId: null,
+    tracks: {
+      mcp: true,
+      apiKey: true,
+      platformTrial: false,
+      hasTokenSealedKeys: true,
+      hasServerSealedKeys: false,
+    },
+    apiKey: {
+      configured: true,
+      keyHint: "••••cl99",
+      fingerprint: "a".repeat(64),
+      encryptionScheme: "kms_aes_gcm_v1",
+      availableModels: [],
+      defaultModelId: "claude-opus-5-5",
+      paidTierConfirmed: true,
+      modelsUpdatedAt: 1800000000,
+      updatedAt: 1800000000,
+    },
+  };
+  const fakeSummary = {
+    contractVersion: C,
+    profile: "folioview.provider-connection-summary.v1",
+    connections: [connection(1, { provider: "claude", clientId: "mcp_claude" })],
+    providerStates: {
+      claude: fakeProviderState,
+      gemini: { ...fakeProviderState, tracks: { ...fakeProviderState.tracks, mcp: false } },
+    },
+  };
+  const controllerSpy = {
+    PERSISTENT_CONTRACT: C,
+    PersistentExperienceError: class PersistentExperienceError extends Error {},
+    PersistentExperienceController: class {
+      constructor(_owner, _ws, api) {
+        this.api = api;
+      }
+      async directEnrollProvider(provider, passedState) {
+        enrolledCalls.push({ provider, passedState });
+      }
+      async saveByok(provider, apiKey, defaultModelId) {
+        savedKeys.push({ provider, apiKey, defaultModelId });
+      }
+      async setRoutePreference(provider, preferredRoute) {
+        routePrefs.push({ provider, preferredRoute });
+      }
+    },
+  };
+  const events = new Map();
+  const calls = [];
+  let closed = false;
+  const cleanups = [];
+  const stateCells = [];
+  const effectCells = [];
+  let hookIdx = 0;
+  let dirty = false;
+  let model;
+  const reactStub = {
+    useCallback: (f) => f,
+    useEffect: (f, deps) => {
+      const idx = hookIdx++;
+      const prev = effectCells[idx];
+      if (!prev || !deps || deps.some((d, i) => !Object.is(d, prev.deps?.[i]))) {
+        effectCells[idx] = { deps, f };
+        queueMicrotask(() => {
+          if (closed) return;
+          const cleanup = f();
+          if (typeof cleanup === "function") cleanups.push(cleanup);
+        });
+      }
+    },
+    useMemo: (f) => f(),
+    useRef: (v) => {
+      const idx = hookIdx++;
+      if (!(idx in stateCells)) stateCells[idx] = { current: v };
+      return stateCells[idx];
+    },
+    useState: (init) => {
+      const idx = hookIdx++;
+      if (!(idx in stateCells)) stateCells[idx] = typeof init === "function" ? init() : init;
+      return [
+        stateCells[idx],
+        (next) => {
+          stateCells[idx] = typeof next === "function" ? next(stateCells[idx]) : next;
+          dirty = true;
+        },
+      ];
+    },
+  };
+  const hook = compile(
+    "../components/usePersistentWorkspace.ts",
+    {
+      react: reactStub,
+      "./AuthProvider": {
+        useAuth: () => ({
+          status: "authenticated",
+          sessionKey: "owner_A:login1",
+          agentHubConfigured: true,
+          requestPrivate: async (_svc, path, _k, opts) => {
+            calls.push({ path, method: opts?.method ?? "GET" });
+            if (path.endsWith("/revocations")) {
+              revokedPaths.push(path);
+              return Response.json({ status: "revoked" });
+            }
+            if (isDisplayPath(path)) return Response.json(displayBody(fakeSummary));
+            if (isSummaryPath(path)) return Response.json(fakeSummary);
+            return Response.json({});
+          },
+        }),
+      },
+      "@/lib/persistent-experience-controller": controllerSpy,
+      "@/lib/connection-summary": compile("../lib/connection-summary.ts"),
+      "@/lib/mcp-v4-handoff": compile("../lib/mcp-v4-handoff.ts", {
+        "./connection-summary": compile("../lib/connection-summary.ts"),
+      }),
+      "@/lib/agent-connections": compile("../lib/agent-connections.ts"),
+    },
+    {
+      document: {
+        visibilityState: "visible",
+        addEventListener: (e, f) => events.set(e, f),
+        removeEventListener: (e) => events.delete(e),
+      },
+      window: {
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        location: { search: "", pathname: "/agents", hash: "" },
+        history: { replaceState() {} },
+      },
+      Headers,
+      Map,
+      Set,
+      Date,
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+    },
+  );
+  const workspace = {
+    owner: "owner_A:login1",
+    phase: "unlocked",
+    vaultGeneration: 1,
+    vault: { vaultId: "vault_A" },
+    canWriteState: true,
+    refreshVault: async () => workspace.vault,
+    unlock: async () => {},
+  };
+  const renderOnce = () => {
+    do {
+      dirty = false;
+      hookIdx = 0;
+      model = hook.usePersistentWorkspace(workspace, "https://agent-hub.example", true);
+    } while (dirty);
+    return model;
+  };
+  renderOnce();
+  for (let i = 0; i < 6; i++) {
+    await tick();
+    renderOnce();
+  }
+  const m = model;
+  assert.equal(typeof m.disconnect, "function");
+  assert.equal(typeof m.connectByokDirect, "function");
+  assert.equal(typeof m.enableGeminiTrial, "function");
+
+  try {
+    await m.connectByokDirect(
+      "claude",
+      ["test", "synthetic", "byok", "01"].join("_"),
+      "claude-opus-5-5",
+    );
+    await m.enableGeminiTrial();
+    await m.disconnect({
+      connectionId: "conn_1",
+      clientId: "mcp_claude",
+      provider: "claude",
+      status: "active",
+      accountState: "connected",
+      linkedAt: 1000,
+    });
+
+    // After revoking MCP while BYOK apiKey.configured === true, disconnect re-enrolls direct_slot,
+    // and connectByokDirect / enableGeminiTrial omit stale slot caches.
+    assert.ok(enrolledCalls.some((e) => e.provider === "claude"));
+    assert.equal(savedKeys.length, 1);
+    assert.equal(routePrefs.length, 1);
+    for (const entry of enrolledCalls) {
+      assert.equal(entry.passedState, undefined);
+    }
+    assert.equal(revokedPaths[0], "/api/v2/persistent-connections/conn_1/revocations");
+  } finally {
+    closed = true;
+    for (const cleanup of cleanups) cleanup();
+  }
+});
