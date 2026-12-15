@@ -112,7 +112,14 @@ def resolve_execution_route(
     pref_row = unit.get(route_pref_path(owner, vault, provider)) or {}
     explicit_pref = pref_row.get("preferredRoute")
     slot_row = stored_slot(unit, owner, vault, provider)
-    has_slot = slot_row is not None and slot_row["slot"].get("currentCredential") is not None
+    current = None if slot_row is None else slot_row["slot"].get("currentCredential")
+    if current is None:
+        slot_conn = None
+    elif current.get("connectionId") == cid:
+        slot_conn = conn
+    else:
+        slot_conn = unit.get(document_path("hub_oauth_connections", owner, current["connectionId"]))
+    has_slot = current is not None and slot_conn is not None and slot_conn.get("status") == "active"
     has_trial = bool(provider == "gemini" and has_slot and gemini_trial_executor.trial_enabled())
     effective_now = int(time.time()) if now is None else now
     has_trial_quota = bool(
@@ -340,19 +347,17 @@ def schedule_task(
 
 def reconcile_provider_schedules(unit, owner: str, vault: str, provider: str, now: int) -> None:
     """Reconcile due scheduled dispatch entries across active tasks for one provider."""
+    from folioview_shared.encrypted.provider_connections import provider_slot_id
     from folioview_shared.encrypted.task_center import assignment_id
 
-    from .task_center import assigned_row, definition_row
+    from .task_center import _orchestrated_task_metadata, assigned_row, definition_row
     from .tasks import _index
 
     slot = stored_slot(unit, owner, vault, provider)
-    if slot is None:
-        return
-    slot_id = slot["slot"]["slotId"]
+    slot_id = provider_slot_id(owner, provider) if slot is None else slot["slot"]["slotId"]
     tasks = _index(unit, owner, vault)["tasks"]
     orch_idx = unit.get(document_path("hub_agent_orchestrated_tasks", owner, vault)) or {}
     all_task_ids = list(dict.fromkeys([*tasks.keys(), *orch_idx.get("taskIds", [])]))
-    from .task_center import _orchestrated_task_metadata
 
     for task_id in all_task_ids:
         meta = tasks.get(task_id) or _orchestrated_task_metadata(unit, owner, vault, task_id)
@@ -368,6 +373,10 @@ def reconcile_provider_schedules(unit, owner: str, vault: str, provider: str, no
         arow = assigned_row(unit, owner, vault, task_id, aid)
         if arow is not None:
             schedule(unit, drow["definition"], arow["assignment"], now)
+        else:
+            path = job_path(owner, vault, task_id, job_key("scheduled", "", provider))
+            if unit.get(path) is not None:
+                unit.delete(path)
 
 
 def manual(

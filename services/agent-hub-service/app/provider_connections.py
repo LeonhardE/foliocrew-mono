@@ -50,7 +50,7 @@ from folioview_shared.identity import owner_key
 from .agent_credentials import AgentCredentialService
 from .fences import fence_path, require_current_bindings
 from .native_transport import USER_AUTHORITY_TRANSITION, NativeConnectionOwnerService
-from .oauth import MAX_CONNECTIONS
+from .oauth import MAX_CONNECTIONS, prune_revoked_connection_ids
 from .persistent_agents import (
     identity_history_path,
     identity_path,
@@ -763,30 +763,26 @@ class ProviderConnectionService(AgentCredentialService):
         route_pref_row = unit.get(route_pref_path(owner, vault, provider)) or {}
         slot = projection.get("slot")
         current = None if slot is None else slot.get("currentCredential")
-        current_fp = None if current is None else current.get("credentialFingerprint")
+        slot_active = current is not None and conn is not None and conn.get("status") == "active"
+        current_fp = None if not slot_active else current.get("credentialFingerprint")
         has_token_keys = (
-            current is not None
+            slot_active
             and isinstance(sealed_row.get("tokenSealedAgentKeys"), dict)
             and sealed_row.get("credentialFingerprint") == current_fp
             and sealed_row.get("connectionId") == current.get("connectionId")
         )
         has_server_keys = (
-            current is not None
+            slot_active
             and isinstance(sealed_row.get("serverSealedAgentKeys"), dict)
             and bool(sealed_row.get("kmsWrappedServerKey"))
             and sealed_row.get("credentialFingerprint") == current_fp
         )
-        has_mcp = (
-            current is not None
-            and conn is not None
-            and conn.get("status") == "active"
-            and conn.get("transportKind") in {"persistent_runtime", "mcp_v4"}
-        )
+        has_mcp = slot_active and conn.get("transportKind") in {"persistent_runtime", "mcp_v4"}
         has_api_key = bool(api_key_row.get("configured"))
         trial_enabled = bool(gemini_trial and gemini_trial.get("enabled"))
         has_platform_trial = bool(
             provider == "gemini"
-            and current is not None
+            and slot_active
             and not has_mcp
             and (not has_api_key or trial_enabled)
         )
@@ -796,7 +792,7 @@ class ProviderConnectionService(AgentCredentialService):
             and int(gemini_trial.get("remainingRuns", 0) or 0) > 0
         )
         webhook_active = bool(
-            webhook_row.get("configured") and webhook_row.get("status") == "active"
+            has_mcp and webhook_row.get("configured") and webhook_row.get("status") == "active"
         )
         chatgpt_auto = provider == "chatgpt" and work_status.get("state") == "ready"
         auto_wake_status = None
@@ -823,7 +819,7 @@ class ProviderConnectionService(AgentCredentialService):
             preferred_route = "mcp"
         elif explicit_pref == "api_key" and has_api_key:
             preferred_route = "api_key"
-        elif explicit_pref == "platform_trial" and provider == "gemini" and current is not None:
+        elif explicit_pref == "platform_trial" and provider == "gemini" and slot_active:
             if has_trial_quota or not has_api_key:
                 preferred_route = "platform_trial"
             else:
@@ -1632,6 +1628,8 @@ class ProviderConnectionService(AgentCredentialService):
                 raise ContractError("recipient_binding_mismatch")
             native = NativeConnectionOwnerService(self.store, clock=self.clock)
             index = native._owner(unit, uid)
+            if connection not in index["connectionIds"]:
+                prune_revoked_connection_ids(unit, owner, index, keep=(connection,))
             if (
                 connection not in index["connectionIds"]
                 and len(index["connectionIds"]) >= MAX_CONNECTIONS

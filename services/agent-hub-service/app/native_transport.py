@@ -51,6 +51,7 @@ from .oauth import (
     _Revoke,
     _row,
     _Server,
+    prune_revoked_connection_ids,
 )
 from .oauth_config import Client, digest
 from .store import (
@@ -498,6 +499,7 @@ class NativeTransportService(OwnerConnectionService):
                 conn = candidates[0]
             now = self.now()
             if conn is None:
+                prune_revoked_connection_ids(unit, owner, index, keep=(pending["connectionId"],))
                 if len(index["connectionIds"]) >= MAX_CONNECTIONS:
                     raise ContractError("version_conflict")
                 conn = {
@@ -743,6 +745,9 @@ class NativeTransportService(OwnerConnectionService):
         return self.transact(lambda u: self.principal(u, token))
 
 
+OWNER_DISCONNECT_TRANSPORT_KINDS = frozenset({"persistent_runtime", "mcp_v4", "direct_slot"})
+
+
 class NativeConnectionOwnerService(OwnerConnectionService):
     """Native owner history/disconnect does not depend on issuance configuration."""
 
@@ -793,15 +798,101 @@ class NativeConnectionOwnerService(OwnerConnectionService):
             if (
                 conn is None
                 or conn.get("ownerSubject") != owner
-                or conn.get("transportKind") != "persistent_runtime"
+                or conn.get("transportKind") not in OWNER_DISCONNECT_TRANSPORT_KINDS
             ):
                 raise ContractError("not_found")
-            if conn.get("provider") == "chatgpt":
+            vault = conn["vaultId"]
+            provider = conn.get("provider")
+            transport_kind = conn.get("transportKind")
+
+            from folioview_shared.encrypted.provider_connections import PROVIDERS
+
+            from .byok_credentials import byok_dispatch_enabled
+            from .provider_connections import (
+                api_key_path,
+                route_pref_path,
+                sealed_keys_path,
+                slot_path,
+                stored_slot,
+                webhook_path,
+            )
+            from .provider_dispatch import job_key, job_path
+            from .tasks import _index
+
+            slot_doc = None
+            sk_doc = None
+            pref_doc = None
+            api_doc = None
+            wh_doc = None
+            existing_jobs = {}
+            if provider in PROVIDERS:
+                slot_doc = stored_slot(unit, owner, vault, provider)
+                sk_doc = unit.get(sealed_keys_path(owner, vault, provider))
+                pref_doc = unit.get(route_pref_path(owner, vault, provider))
+                api_doc = unit.get(api_key_path(owner, vault, provider))
+                wh_doc = (
+                    unit.get(webhook_path(owner, vault, "claude")) if provider == "claude" else None
+                )
+                task_idx = _index(unit, owner, vault)["tasks"]
+                orch_idx = (
+                    unit.get(document_path("hub_agent_orchestrated_tasks", owner, vault)) or {}
+                )
+                all_tids = list(dict.fromkeys([*task_idx.keys(), *orch_idx.get("taskIds", [])]))
+                if all_tids:
+                    job_paths = [
+                        job_path(owner, vault, tid, job_key("scheduled", "", provider))
+                        for tid in all_tids
+                    ]
+                    existing_jobs = unit.get_many(job_paths)
+
+            if provider == "chatgpt":
                 from .work_events import route_path
 
-                unit.delete(route_path(owner, conn["vaultId"], connection))
+                unit.delete(route_path(owner, vault, connection))
             conn.update(status="revoked", transportStatus="revoked")
             _put(unit, "hub_oauth_connections", (owner, connection), conn)
+
+            if provider in PROVIDERS:
+                current_cred = (
+                    None if slot_doc is None else slot_doc["slot"].get("currentCredential")
+                )
+                slot_matches = (
+                    current_cred is not None and current_cred.get("connectionId") == connection
+                )
+                if slot_matches:
+                    next_slot = {
+                        **slot_doc["slot"],
+                        "slotVersion": slot_doc["slot"]["slotVersion"] + 1,
+                        "currentCredential": None,
+                    }
+                    unit.put(slot_path(owner, provider), {**slot_doc, "slot": next_slot})
+                if sk_doc is not None and (
+                    slot_matches or sk_doc.get("connectionId") == connection
+                ):
+                    unit.delete(sealed_keys_path(owner, vault, provider))
+                if pref_doc is not None:
+                    pref_route = pref_doc.get("preferredRoute")
+                    if (
+                        transport_kind in {"persistent_runtime", "mcp_v4"} and pref_route == "mcp"
+                    ) or (slot_matches and pref_route == "platform_trial"):
+                        unit.delete(route_pref_path(owner, vault, provider))
+                if (
+                    provider == "claude"
+                    and wh_doc is not None
+                    and (slot_matches or transport_kind in {"persistent_runtime", "mcp_v4"})
+                ):
+                    unit.delete(webhook_path(owner, vault, "claude"))
+                if slot_matches:
+                    has_api = bool((api_doc or {}).get("configured"))
+                    byok_ready = has_api and byok_dispatch_enabled()
+                    for jpath, jrow in existing_jobs.items():
+                        if jrow is None:
+                            continue
+                        if not byok_ready or jrow.get("executionRoute") in {
+                            "mcp",
+                            "platform_trial",
+                        }:
+                            unit.delete(jpath)
             return {
                 "contractVersion": CONTRACT_VERSION,
                 "profile": PROFILE,

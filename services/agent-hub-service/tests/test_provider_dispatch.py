@@ -43,6 +43,7 @@ def _synthetic_api_key(provider: str) -> str:
 
 class ProviderDispatchTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, {}))
         self.exec_fx = exec_cases.ByokAndGeminiTrialExecutorTests()
         self.exec_fx.setUp()
         self.addCleanup(self.exec_fx.doCleanups)
