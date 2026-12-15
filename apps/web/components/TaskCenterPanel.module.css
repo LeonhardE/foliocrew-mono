@@ -738,6 +738,17 @@ button.executorBadge {
     min-width: 0;
   }
 }
+.deleteGuidanceList {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+  line-height: 1.55;
+}
+.deleteGuidanceText {
+  margin: 0;
+  line-height: 1.55;
+}
 @media (prefers-reduced-motion: reduce) {
   .panel * {
     animation: none !important;

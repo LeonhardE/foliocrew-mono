@@ -107,7 +107,15 @@ function PickupPhraseCard({
     </div>
   );
 }
-function MusePrompt({ label, text }: { label: string; text: string }) {
+function MusePrompt({
+  label,
+  text,
+  extraActions,
+}: {
+  label: string;
+  text: string;
+  extraActions?: ReactNode;
+}) {
   const t = useTranslations("taskCenter");
   const field = useRef<HTMLTextAreaElement>(null);
   const [feedback, setFeedback] = useState<"copied" | "selectToCopy" | null>(null);
@@ -131,6 +139,7 @@ function MusePrompt({ label, text }: { label: string; text: string }) {
         <button type="button" onClick={() => void copy()}>
           {t("copyPrompt")}
         </button>
+        {extraActions}
         <small role="status">{feedback && t(feedback)}</small>
       </div>
     </div>
@@ -1653,8 +1662,8 @@ export function TaskCenterView({
     setLocalBusy(true);
     try {
       const state = await center.api(center.base(selected.taskId));
-      if (!state.rules) await center.command(selected.taskId, "set_rules", null, state);
-      await center.command(selected.taskId, "trash");
+      if (!state.rules) await center.command(selected.taskId, "set_rules", null, state, false);
+      await center.command(selected.taskId, "trash", null, state.rules ? state : undefined, false);
       setDeleting(false);
       setProgress(null);
       await model.discardDraft();
@@ -1829,6 +1838,37 @@ export function TaskCenterView({
             model.items.some((item) => !model.taskNames[item.taskId])
           ? "loading"
           : "ready";
+  const deleteExecutorMap = new Map<string, ExecutionRoute>();
+  for (const row of [...(currentAssignments ?? []), ...(supersededAssignments ?? [])]) {
+    const p = row?.assignment?.provider;
+    if (p && !deleteExecutorMap.has(p)) {
+      deleteExecutorMap.set(
+        p,
+        (row.assignment.executionRoute as ExecutionRoute) ??
+          (p === "gemini" ? "platform_trial" : "mcp"),
+      );
+    }
+  }
+  if (deleteExecutorMap.size === 0 && !record?.rules) {
+    for (const p of center.executors?.providers ?? []) {
+      if (!deleteExecutorMap.has(p)) {
+        deleteExecutorMap.set(p, p === "gemini" ? "platform_trial" : "mcp");
+      }
+    }
+  }
+  const deleteHasMuseMcp = deleteExecutorMap.get("muse") === "mcp";
+  const deleteHasClaudeMcp = deleteExecutorMap.get("claude") === "mcp";
+  const deleteHasChatgptMcp = deleteExecutorMap.get("chatgpt") === "mcp";
+  const deleteHasCloudScheduled =
+    deleteExecutorMap.get("gemini") === "platform_trial" ||
+    [...deleteExecutorMap.values()].includes("api_key");
+  const deleteIsScheduled = Boolean(savedSchedule);
+  const deleteNeedsExternalCancel = deleteHasMuseMcp || deleteHasClaudeMcp;
+  const deleteTaskTitle =
+    (selected ? model.taskNames?.[selected.taskId] : undefined)?.trim() || form?.name?.trim() || "";
+  const deleteCancelPrompt = deleteTaskTitle
+    ? t("deleteCancelSchedulePromptNamed", { title: deleteTaskTitle })
+    : t("deleteCancelSchedulePromptUnnamed");
   return (
     <section
       className={styles.panel}
@@ -3818,6 +3858,64 @@ export function TaskCenterView({
         onClose={() => setDeleting(false)}
       >
         <p>{t("deleteConfirm")}</p>
+        {deleteIsScheduled && deleteNeedsExternalCancel && (
+          <div
+            className={styles.riskWarning}
+            role="region"
+            aria-label={t("deleteAgentActionTitle")}
+          >
+            <strong>{t("deleteAgentActionTitle")}</strong>
+            <ul className={styles.deleteGuidanceList}>
+              {deleteHasMuseMcp && <li>{t("deleteMuseScheduleAction")}</li>}
+              {deleteHasClaudeMcp && <li>{t("deleteClaudeScheduleAction")}</li>}
+              {deleteHasChatgptMcp ? (
+                <li>{t("deleteAutoStopWithChatgptNote")}</li>
+              ) : (
+                deleteHasCloudScheduled && <li>{t("deleteAutoStopCloudOnlyNote")}</li>
+              )}
+            </ul>
+            <MusePrompt
+              key={`${task ?? "task"}:delete-cancel:${locale}`}
+              label={t("deleteCancelPromptLabel")}
+              text={deleteCancelPrompt}
+              extraActions={
+                <>
+                  {deleteHasMuseMcp && (
+                    <a
+                      className={styles.buttonLink}
+                      href={providerOutboundUrl("muse", "chat", mobileClient)}
+                      {...linkTargetProps}
+                    >
+                      {t("openProviderAction", { provider: "Muse" })}
+                    </a>
+                  )}
+                  {deleteHasClaudeMcp && (
+                    <a
+                      className={styles.buttonLink}
+                      href={providerOutboundUrl("claude", "chat", mobileClient)}
+                      {...linkTargetProps}
+                    >
+                      {t("openProviderAction", { provider: "Claude" })}
+                    </a>
+                  )}
+                </>
+              }
+            />
+          </div>
+        )}
+        {deleteIsScheduled &&
+          !deleteNeedsExternalCancel &&
+          (deleteHasChatgptMcp || deleteHasCloudScheduled) && (
+            <div className={styles.pickupBox} role="note">
+              <strong>{t("deleteAutoStopTitle")}</strong>
+              <p className={styles.deleteGuidanceText}>
+                {t(deleteHasChatgptMcp ? "deleteAutoStopChatgptOnly" : "deleteAutoStopCloudOnly")}
+              </p>
+            </div>
+          )}
+        {!deleteIsScheduled && deleteNeedsExternalCancel && (
+          <p className={styles.hint}>{t("deleteManualAgentCronHint")}</p>
+        )}
         <div className={styles.footer}>
           <button onClick={() => setDeleting(false)}>{t("cancel")}</button>
           <button className={styles.danger} disabled={busy} onClick={() => void remove()}>

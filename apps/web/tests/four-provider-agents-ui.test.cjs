@@ -1281,3 +1281,203 @@ test("non-Gemini direct_slot distinguishes BYOK-only connectability, empty slot 
   assert.match(museCard, /data-tone="danger"[^>]*>Authorization needed<\/span>/);
   assert.match(museCard, /Authorize again/);
 });
+
+test("agents panel exposes Unlink account for historical pairingNeeded row and surfaces post-revoke host cleanup notice", async () => {
+  const now = 1_800_000_000;
+  const expiredPairingView = {
+    connection: {
+      connectionId: "conn_chatgpt_orphan_pairing",
+      clientId: "dcr_chatgpt_v4",
+      vaultId: "vault_A",
+      provider: "chatgpt",
+      status: "active",
+      accountState: "connected",
+      linkedAt: now - 10,
+    },
+    identity: null,
+    credential: null,
+    tasks: [],
+    pending: false,
+    error: "",
+  };
+  let disconnectedIds = [];
+  const pairingModel = {
+    views: [expiredPairingView],
+    providerStates: {
+      chatgpt: makeV2ProviderState({
+        slot: {
+          lastCredential: {
+            connectionId: "conn_chatgpt_old_revoked",
+            clientId: "legacy_chatgpt",
+            credentialGeneration: 1,
+            credentialFingerprint: "f".repeat(64),
+          },
+        },
+      }),
+    },
+    disconnect: async (conn) => {
+      disconnectedIds.push(conn.connectionId);
+      return true;
+    },
+  };
+  const pairingHtml = renderPanel("zh", { now, model: pairingModel });
+  assert.match(pairingHtml, /等待最后授权/);
+  assert.match(pairingHtml, /解除账号关联/);
+
+  renderPanel("zh", {
+    now,
+    model: pairingModel,
+    interact(view) {
+      const tree = view();
+      const chatgptArticle = all(
+        tree,
+        (n) =>
+          n.type === "article" &&
+          all(n, (c) => c.type === "h2" && c.props.children === "ChatGPT").length > 0,
+      )[0];
+      assert.ok(chatgptArticle);
+      const unlinkBtn = all(
+        chatgptArticle,
+        (n) => n.type === "button" && n.props.children === "解除账号关联",
+      )[0];
+      assert.ok(
+        unlinkBtn,
+        "Unlink account button must appear when group.current is null on pairingNeeded history",
+      );
+      unlinkBtn.props.onClick();
+    },
+  });
+  await new Promise(setImmediate);
+  assert.deepEqual(disconnectedIds, ["conn_chatgpt_orphan_pairing"]);
+
+  // Active Muse MCP connection shows post-revoke external schedule cleanup banner with cancel prompt & link.
+  const museActiveView = {
+    connection: {
+      connectionId: "conn_muse_active",
+      clientId: "dcr_muse_v4",
+      vaultId: "vault_A",
+      provider: "muse",
+      status: "active",
+      accountState: "connected",
+      linkedAt: now - 100,
+    },
+    identity: null,
+    credential: { status: "active", expiresAt: now + 7776000 },
+    tasks: [],
+    pending: false,
+    error: "",
+  };
+  const museState = {
+    slot: { currentCredential: null },
+    tracks: {
+      mcp: true,
+      apiKey: false,
+      platformTrial: false,
+      hasTokenSealedKeys: true,
+      hasServerSealedKeys: false,
+    },
+  };
+  const ui = hooks();
+  const messages = require("../messages/zh.json");
+  let activeViews = [museActiveView];
+  let activeProviderStates = {
+    muse: makeV2ProviderState({
+      ...museState,
+      slot: {
+        currentCredential: {
+          connectionId: "conn_muse_active",
+          clientId: "dcr_muse_v4",
+          credentialGeneration: 1,
+          credentialFingerprint: "a".repeat(64),
+        },
+      },
+    }),
+  };
+  museActiveView.credential.reference = activeProviderStates.muse.slot.currentCredential;
+  const mod = compile(
+    "../components/PersistentAgentsPanel.tsx",
+    {
+      react: ui.react,
+      "next-intl": {
+        useLocale: () => "zh",
+        useTranslations: (ns) => createSimpleTranslator(messages, ns),
+      },
+      "react/jsx-runtime": { jsx: testJsx, jsxs: testJsx },
+      "@/lib/provider-groups": providerGroupsModule,
+      "@/lib/provider-links": compile("../lib/provider-links.ts"),
+      "@/lib/agent-connections": connectionContracts,
+      "@/lib/native-owner-bridge": {},
+      "@/lib/agent-authorization": { agentAuthorizationHandoff: () => null },
+      "@/lib/persistent-experience-controller": {
+        DEFAULT_CONNECTION_SECONDS: 7776000,
+        TEMPORARY_CONNECTION_SECONDS: 900,
+      },
+      "./AuthProvider": { useAuth: () => ({}) },
+      "./ProviderMark": { ProviderMark: () => null },
+      "./ReportDialog": { ReportDialog: () => null },
+      "./useWorkSubscription": { useWorkSubscription: () => ({ state: "ready", refresh() {} }) },
+      "./WorkspaceFeedback": { LoadingIndicator: () => null, InlineError: () => null },
+      "./AgentsPanel.module.css": new Proxy({}, { get: (_t, k) => String(k) }),
+    },
+    {
+      Intl,
+      navigator: { clipboard: { writeText: async () => {} } },
+      window: { location: { hash: "", search: "" }, history: { replaceState() {} } },
+      setTimeout: () => 0,
+      clearTimeout: () => {},
+    },
+  );
+  const draw = () =>
+    ui.render(() =>
+      mod.PersistentAgentsPanel({
+        workspace: {
+          authenticated: true,
+          owner: "owner_A",
+          vaultGeneration: 1,
+          phase: "unlocked",
+          canWriteState: true,
+          busy: false,
+          vault: { vaultId: "vault_A" },
+        },
+        model: {
+          owner: "owner_A",
+          unlocked: true,
+          loaded: true,
+          enabled: true,
+          busy: false,
+          loading: false,
+          loadError: false,
+          displayState: "ready",
+          views: activeViews,
+          providerStates: activeProviderStates,
+          geminiTrial: null,
+          disconnect: async () => {
+            activeViews = [];
+            activeProviderStates = { muse: makeV2ProviderState() };
+            return true;
+          },
+          reload: async () => {},
+        },
+        active: true,
+        brandOrigin: "https://mcp.foliocrew.app",
+      }),
+    );
+
+  const revokeBtn = all(draw(), (n) => n.type === "button" && n.props.children === "取消授权")[0];
+  assert.ok(revokeBtn);
+  revokeBtn.props.onClick();
+  await new Promise(setImmediate);
+  const postRevokeTree = draw();
+  const textContent = all(
+    postRevokeTree,
+    (n) => typeof n === "string" || typeof n?.props?.children === "string",
+  )
+    .map((n) => (typeof n === "string" ? n : n.props.children))
+    .join(" ");
+  assert.ok(textContent.includes(messages.agentAccess.revokedMuseExternalHint));
+  assert.ok(textContent.includes(messages.agentAccess.copyCancelSchedulePrompt));
+  assert.ok(
+    all(postRevokeTree, (n) => n.type === "a" && n.props.href === "https://muse.ai/").length > 0,
+  );
+  assert.ok(textContent.includes(messages.agentAccess.dismissNotice));
+});

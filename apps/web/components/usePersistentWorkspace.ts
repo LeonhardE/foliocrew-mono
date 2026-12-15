@@ -1064,7 +1064,7 @@ export function usePersistentWorkspace(
       const isDirect = connection.clientId.startsWith("direct_");
       const keepByok =
         !isDirect && Boolean(visibleState.providerStates[connection.provider]?.apiKey?.configured);
-      await execute(
+      const revoked = await execute(
         async (_c, api) =>
           api(`/api/v2/persistent-connections/${connection.connectionId}/revocations`, {
             method: "POST",
@@ -1078,7 +1078,7 @@ export function usePersistentWorkspace(
         false,
         true,
       );
-      if (keepByok) {
+      if (revoked !== null && keepByok) {
         await execute(
           async (c) => c.directEnrollProvider(connection.provider),
           false,
@@ -1091,6 +1091,7 @@ export function usePersistentWorkspace(
         );
       }
       await reload();
+      return revoked !== null;
     },
   };
 }

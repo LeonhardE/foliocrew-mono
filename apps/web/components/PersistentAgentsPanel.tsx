@@ -136,6 +136,7 @@ export function PersistentAgentsPanel({
     [includeHoldingsV4, setIncludeHoldingsV4] = useState(false),
     [byokInputs, setByokInputs] = useState<Record<string, string>>({}),
     [claudeCurlInput, setClaudeCurlInput] = useState(""),
+    [revokedNoticeProvider, setRevokedNoticeProvider] = useState<string | null>(null),
     [now, setNow] = useState(() => Date.now() / 1000);
   const handoff = useRef<AgentAuthorizationHandoff | null>(null),
     reviewedHandoff = useRef<{ value: AgentAuthorizationHandoff; scope: string } | null>(null),
@@ -173,6 +174,7 @@ export function PersistentAgentsPanel({
     reviewedHandoff.current = null;
     setAuthorization(null);
     setApprovedProvider(null);
+    setRevokedNoticeProvider(null);
   }, [scope]);
   useEffect(() => {
     if (oldOwner.current && oldOwner.current !== model.owner) {
@@ -776,6 +778,11 @@ export function PersistentAgentsPanel({
             isGemini = group.provider === "gemini",
             isDirectSlot = !isGemini && Boolean(view?.connection.clientId?.startsWith("direct_")),
             mcpView = isDirectSlot ? null : view,
+            historyCandidate =
+              !view && !isGemini && group.accountStep
+                ? (group.history.find((v) => v.connection.status === "active") ?? null)
+                : null,
+            disconnectView = view ?? historyCandidate,
             hasApiKey = Boolean(group.tracks.apiKey || group.apiKey.configured),
             hasDirectTrack = hasApiKey,
             connected = isGemini
@@ -952,6 +959,7 @@ export function PersistentAgentsPanel({
                     onClick={() => {
                       setHelp(group.provider);
                       setCopiedMessage(null);
+                      setRevokedNoticeProvider(null);
                     }}
                   >
                     {t(action, { provider: providerName(group.provider) })}
@@ -977,7 +985,8 @@ export function PersistentAgentsPanel({
                   ? view?.connection.status === "active"
                   : Boolean(
                       mcpView?.connection.status === "active" ||
-                      (isDirectSlot && !hasDirectTrack && view?.connection.status === "active"),
+                      (isDirectSlot && !hasDirectTrack && view?.connection.status === "active") ||
+                      historyCandidate?.connection.status === "active",
                     )) &&
                   !confirmingLink &&
                   !returningToProvider && (
@@ -985,13 +994,21 @@ export function PersistentAgentsPanel({
                       className={styles.textButton}
                       disabled={!canChangeConnection}
                       onClick={() => {
-                        if (!view) return;
+                        if (!disconnectView) return;
+                        const wasConnectedMcp =
+                          !isGemini && Boolean(mcpView) && connected && !group.accountStep;
                         setActionBusyProvider(group.provider);
-                        void model.disconnect(view.connection).finally(() => {
-                          setActionBusyProvider((current) =>
-                            current === group.provider ? null : current,
-                          );
-                        });
+                        void Promise.resolve(model.disconnect(disconnectView.connection))
+                          .then((ok) => {
+                            if (ok !== false && wasConnectedMcp) {
+                              setRevokedNoticeProvider(group.provider);
+                            }
+                          })
+                          .finally(() => {
+                            setActionBusyProvider((current) =>
+                              current === group.provider ? null : current,
+                            );
+                          });
                       }}
                     >
                       {t(
@@ -1003,6 +1020,50 @@ export function PersistentAgentsPanel({
                     </button>
                   )}
               </div>
+              {revokedNoticeProvider === group.provider &&
+                !connected &&
+                ["muse", "claude", "chatgpt"].includes(group.provider) && (
+                  <div className={styles.fallbackNotice} role="status">
+                    <p className={styles.note}>
+                      {t(
+                        group.provider === "muse"
+                          ? "revokedMuseExternalHint"
+                          : group.provider === "claude"
+                            ? "revokedClaudeExternalHint"
+                            : "revokedChatgptExternalHint",
+                      )}
+                    </p>
+                    <div className={styles.actions}>
+                      {["muse", "claude"].includes(group.provider) && (
+                        <button
+                          type="button"
+                          className={styles.secondary}
+                          onClick={() => void copyMessage(t("revokedCancelSchedulePrompt"))}
+                        >
+                          {t(
+                            copiedMessage === t("revokedCancelSchedulePrompt")
+                              ? "copied"
+                              : "copyCancelSchedulePrompt",
+                          )}
+                        </button>
+                      )}
+                      <a
+                        className={`${styles.secondary} ${styles.providerLink}`}
+                        href={providerOutboundUrl(group.provider, "chat", mobileClient)}
+                        {...linkTargetProps}
+                      >
+                        {t("openProvider", { provider: providerName(group.provider) })}
+                      </a>
+                      <button
+                        type="button"
+                        className={styles.textButton}
+                        onClick={() => setRevokedNoticeProvider(null)}
+                      >
+                        {t("dismissNotice")}
+                      </button>
+                    </div>
+                  </div>
+                )}
               {geminiTrial && showProviderDetails && geminiTrial.enabled && (
                 <div className={styles.actions}>
                   {group.preferredRoute === "platform_trial" ? (
