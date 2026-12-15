@@ -1623,3 +1623,29 @@ test("trashList and purgeTrashTask decrypt orchestratedTask carriers and loop mu
     h.close();
   }
 });
+
+test("trash command does not issue a post-trash /detail/query request", async () => {
+  const h = harness({
+    transport: async (path, options) => {
+      if (path.endsWith("/tasks/task_A") && (!options.method || options.method === "GET")) {
+        return Response.json(state("task_A"));
+      }
+      if (path.endsWith("/commands")) {
+        return Response.json({ accepted: true, definition: { ...retired, status: "trashed" } });
+      }
+      if (path.endsWith("/detail/query")) {
+        throw Error("unexpected detail/query after trash");
+      }
+    },
+  });
+  try {
+    const m = await h.ready();
+    await m.command("task_A", "trash", null, state("task_A"), false);
+    assert.equal(
+      h.calls.some((c) => c.path.endsWith("/detail/query") && h.calls.indexOf(c) > 0),
+      false,
+    );
+  } finally {
+    h.close();
+  }
+});

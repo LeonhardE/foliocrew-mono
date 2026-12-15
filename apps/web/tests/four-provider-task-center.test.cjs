@@ -2965,3 +2965,222 @@ test("manual Claude MCP task hides scheduled checklist items, surfaces collapsib
     /list_due_runs.*begin_task_run.*read_task_inputs.*submit_task_report/,
   );
 });
+
+test("delete task dialog surfaces context-aware external schedule guidance and skips post-trash detail refresh", async () => {
+  const schedule = {
+    frequency: "daily",
+    days: [],
+    localTime: "22:00",
+    timeZone: "America/Toronto",
+  };
+  const makeAssignment = (provider, executionRoute = "mcp") => ({
+    assignment: {
+      assignmentId: `assign_${provider}`,
+      provider,
+      assignmentVersion: 1,
+      executionRoute,
+      status: "active",
+      credential: { connectionId: `conn_${provider}` },
+    },
+    plan: { currentAssignment: true },
+  });
+  const persistent = {
+    owner: "owner_A",
+    unlocked: true,
+    loaded: true,
+    loading: false,
+    loadError: false,
+    views: [],
+    providerStates: {},
+    geminiTrial: {
+      enabled: true,
+      month: "2026-12",
+      model: "gemini-4-hydrogen",
+      userLimit: 5,
+      userUsed: 1,
+      globalLimit: 60,
+      globalUsed: 1,
+      remainingRuns: 4,
+      exhausted: false,
+      globalExhausted: false,
+    },
+  };
+
+  const extractStrings = (node) =>
+    all(node, (n) => typeof n === "string" || typeof n?.props?.children === "string")
+      .map((n) => (typeof n === "string" ? n : n.props.children))
+      .join(" ");
+
+  for (const locale of ["zh", "en"]) {
+    const messages = require(`../messages/${locale}.json`).taskCenter;
+    let commandCalls = [];
+    let deleteDialogTree;
+    let promptNode;
+    const selectedRules = {
+      definition: {
+        taskVersion: 1,
+        executionEpoch: 1,
+        ruleVersion: 1,
+        lifecycleEpoch: 1,
+        schedule,
+      },
+    };
+    renderTaskCenter(locale, {
+      persistent,
+      currentAssignments: [
+        makeAssignment("muse"),
+        makeAssignment("chatgpt"),
+        makeAssignment("gemini", "platform_trial"),
+      ],
+      selectedRecord: {
+        taskId: "task_alpha",
+        taskVersion: 1,
+        executionEpoch: 1,
+        rules: selectedRules,
+        assignments: [
+          makeAssignment("muse"),
+          makeAssignment("chatgpt"),
+          makeAssignment("gemini", "platform_trial"),
+        ],
+      },
+      centerPatch: {
+        api: async () => ({ taskId: "task_alpha", rules: selectedRules }),
+        command: async (...args) => {
+          commandCalls.push(args);
+          return { taskId: args[0] };
+        },
+      },
+      interact(draw) {
+        const deleteBtn = all(
+          draw(),
+          (n) => n.type === "button" && n.props.children === messages.delete,
+        )[0];
+        assert.ok(deleteBtn, `${locale} delete button`);
+        deleteBtn.props.onClick();
+        const tree = draw();
+        const dialogNode = all(
+          tree,
+          (n) => n.props?.id === "delete-task" && n.props?.open === true,
+        )[0];
+        assert.ok(dialogNode, `${locale} delete dialog`);
+        deleteDialogTree = dialogNode.type(dialogNode.props);
+        promptNode = all(
+          deleteDialogTree,
+          (n) => typeof n.type === "function" && n.type.name === "MusePrompt",
+        )[0];
+        assert.ok(promptNode, `${locale} cancel schedule prompt`);
+        promptNode = promptNode.type(promptNode.props);
+        const moveBtn = all(
+          deleteDialogTree,
+          (n) => n.type === "button" && n.props.children === messages.moveToTrash,
+        )[0];
+        assert.ok(moveBtn, `${locale} moveToTrash button`);
+        moveBtn.props.onClick();
+        return tree;
+      },
+    });
+
+    await new Promise(setImmediate);
+    const renderedDelete = extractStrings(deleteDialogTree);
+    assert.ok(renderedDelete.includes(messages.deleteAgentActionTitle), `${locale} agent title`);
+    assert.ok(renderedDelete.includes(messages.deleteMuseScheduleAction), `${locale} muse warning`);
+    assert.ok(
+      renderedDelete.includes(messages.deleteAutoStopWithChatgptNote),
+      `${locale} chatgpt note`,
+    );
+
+    const promptText = all(promptNode, (n) => n.type === "textarea")[0]?.props?.value ?? "";
+    const promptLinks = all(promptNode, (n) => n.type === "a").map((a) => a.props.href);
+    assert.deepEqual(promptLinks, ["https://muse.ai/"]);
+    assert.equal(promptText.includes("task_alpha"), false);
+    assert.ok(
+      promptText.includes(
+        locale === "zh"
+          ? "无需调用 Foliocrew 连接器工具"
+          : "no need to call Foliocrew connector tools",
+      ),
+    );
+
+    assert.equal(commandCalls.length, 1);
+    assert.equal(commandCalls[0][1], "trash");
+    assert.equal(commandCalls[0][4], false, `${locale} trash command must skip refreshDetail`);
+  }
+
+  // Scheduled ChatGPT-only / cloud task displays auto-stop reassurance rather than Muse/Claude warning.
+  const zhMessages = require("../messages/zh.json").taskCenter;
+  let chatgptDialog;
+  renderTaskCenter("zh", {
+    persistent,
+    currentAssignments: [makeAssignment("chatgpt")],
+    selectedRecord: {
+      taskId: "task_alpha",
+      taskVersion: 1,
+      executionEpoch: 1,
+      rules: {
+        definition: {
+          taskVersion: 1,
+          executionEpoch: 1,
+          ruleVersion: 1,
+          lifecycleEpoch: 1,
+          schedule,
+        },
+      },
+      assignments: [makeAssignment("chatgpt")],
+    },
+    interact(draw) {
+      all(
+        draw(),
+        (n) => n.type === "button" && n.props.children === zhMessages.delete,
+      )[0].props.onClick();
+      const tree = draw();
+      const dialogNode = all(
+        tree,
+        (n) => n.props?.id === "delete-task" && n.props?.open === true,
+      )[0];
+      chatgptDialog = dialogNode.type(dialogNode.props);
+      return tree;
+    },
+  });
+  const chatgptHtml = extractStrings(chatgptDialog);
+  assert.ok(chatgptHtml.includes(zhMessages.deleteAutoStopTitle));
+  assert.ok(chatgptHtml.includes(zhMessages.deleteAutoStopChatgptOnly));
+  assert.equal(chatgptHtml.includes(zhMessages.deleteAgentActionTitle), false);
+
+  // Manual Muse/Claude task renders a subtle reminder without warning banner.
+  let manualDialog;
+  renderTaskCenter("zh", {
+    persistent,
+    currentAssignments: [makeAssignment("claude")],
+    selectedRecord: {
+      taskId: "task_alpha",
+      taskVersion: 1,
+      executionEpoch: 1,
+      rules: {
+        definition: {
+          taskVersion: 1,
+          executionEpoch: 1,
+          ruleVersion: 1,
+          lifecycleEpoch: 1,
+          schedule: null,
+        },
+      },
+      assignments: [makeAssignment("claude")],
+    },
+    interact(draw) {
+      all(
+        draw(),
+        (n) => n.type === "button" && n.props.children === zhMessages.delete,
+      )[0].props.onClick();
+      const tree = draw();
+      const dialogNode = all(
+        tree,
+        (n) => n.props?.id === "delete-task" && n.props?.open === true,
+      )[0];
+      manualDialog = dialogNode.type(dialogNode.props);
+      return tree;
+    },
+  });
+  const manualHtml = extractStrings(manualDialog);
+  assert.ok(manualHtml.includes(zhMessages.deleteManualAgentCronHint));
+  assert.equal(manualHtml.includes(zhMessages.deleteAgentActionTitle), false);
+});

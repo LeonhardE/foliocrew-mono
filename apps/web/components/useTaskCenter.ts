@@ -583,7 +583,7 @@ export function useTaskCenter(
       invalidateDetail(packet.taskId);
       markMutated(packet.taskId);
       update({ pending: null }, start.scope);
-      if (refreshDetail) await load(packet.taskId, true);
+      if (refreshDetail && packet.action !== "trash") await load(packet.taskId, true);
       return receipt;
     },
     [api, base, load, update, invalidateDetail, markMutated],
