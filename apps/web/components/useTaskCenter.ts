@@ -774,6 +774,14 @@ export function useTaskCenter(
       try {
         const d = row.definition,
           task = row.taskId;
+        const validEnvelope =
+          row.envelope?.metadata?.taskId === task &&
+          row.envelope.metadata.taskVersion === d?.taskVersion;
+        const validOrchestrated =
+          !row.envelope &&
+          row.orchestratedTask?.taskId === task &&
+          row.orchestratedTask?.vaultId === start.workspace.vault!.vaultId &&
+          row.orchestratedTask?.taskVersion === d?.taskVersion;
         if (
           !d ||
           !row.title ||
@@ -781,8 +789,7 @@ export function useTaskCenter(
           d.status !== "trashed" ||
           d.taskId !== task ||
           d.vaultId !== start.workspace.vault!.vaultId ||
-          row.envelope?.metadata?.taskId !== task ||
-          row.envelope.metadata.taskVersion !== d.taskVersion
+          (!validEnvelope && !validOrchestrated)
         )
           throw Error("version_conflict");
         const path = base(task);
@@ -840,22 +847,50 @@ export function useTaskCenter(
         }
         checked();
         try {
-          const result = await api(path + "/maintenance", {
-            method: "POST",
-            json: { contractVersion: CONTRACT },
-          });
-          if (
-            result.contractVersion !== CONTRACT ||
-            typeof result.complete !== "boolean" ||
-            typeof result.reviewRequired !== "boolean" ||
-            (result.complete && result.reviewRequired)
-          )
-            throw Error("invalid_response");
-          if (!accepted) await start.workspace.clearConfirmedPurge(task, packet.operationId);
-          checked();
+          let lastResult: J | null = null;
+          for (let step = 0; step < 28; step++) {
+            const result = await api(path + "/maintenance", {
+              method: "POST",
+              json: { contractVersion: CONTRACT },
+            });
+            if (
+              result.contractVersion !== CONTRACT ||
+              typeof result.complete !== "boolean" ||
+              typeof result.reviewRequired !== "boolean" ||
+              (result.complete && result.reviewRequired)
+            )
+              throw Error("invalid_response");
+            if (step === 0 && !accepted) {
+              await start.workspace.clearConfirmedPurge(task, packet.operationId);
+            }
+            checked();
+            lastResult = result;
+            if (result.complete || result.reviewRequired) break;
+          }
+          if (lastResult?.complete) {
+            update(
+              {
+                pending: null,
+                trash: stateRef.current.trash.filter((item) => item.taskId !== task),
+              },
+              reviewedScope,
+            );
+            return "purgeComplete" as const;
+          }
+          if (lastResult?.reviewRequired) {
+            update(
+              {
+                pending: null,
+                trash: stateRef.current.trash.map((item) =>
+                  item.taskId === task ? { ...item, cleanupState: "review_required" } : item,
+                ),
+              },
+              reviewedScope,
+            );
+            return "purgeReview" as const;
+          }
           update({ pending: null }, reviewedScope);
-          if (result.complete) return "purgeComplete" as const;
-          return result.reviewRequired ? ("purgeReview" as const) : ("purgePending" as const);
+          return "purgePending" as const;
         } catch (e) {
           checked();
           if (
@@ -890,22 +925,42 @@ export function useTaskCenter(
             cursor: more && state.scope === start.scope ? state.trashCursor : null,
           },
         });
-        // Opportunistic bounded retirement, only after the service reports expiry.
+        // Opportunistic bounded retirement, only after the service reports expiry or immediate purge.
         // Never schedule work, retire a recoverable row, or loop past review-required data.
+        const completedIds = new Set<string>();
+        const reviewRequiredIds = new Set<string>();
         for (const row of page.items) {
           if (
             !row.canRestore &&
             row.cleanupState === "pending" &&
-            row.definition?.purgeAfter * 1000 <= Date.now()
+            (row.definition?.status === "purged" || row.definition?.purgeAfter * 1000 <= Date.now())
           ) {
-            await api(base(row.taskId) + "/maintenance", {
-              method: "POST",
-              json: { contractVersion: CONTRACT },
-            });
+            for (let step = 0; step < 8; step++) {
+              const result = await api(base(row.taskId) + "/maintenance", {
+                method: "POST",
+                json: { contractVersion: CONTRACT },
+              });
+              if (
+                result.contractVersion !== CONTRACT ||
+                typeof result.complete !== "boolean" ||
+                typeof result.reviewRequired !== "boolean" ||
+                (result.complete && result.reviewRequired)
+              )
+                throw Error("invalid_response");
+              if (result.complete) {
+                completedIds.add(row.taskId);
+                break;
+              }
+              if (result.reviewRequired) {
+                reviewRequiredIds.add(row.taskId);
+                break;
+              }
+            }
           }
         }
+        const visibleItems = page.items.filter((row: J) => !completedIds.has(row.taskId));
         const rows = await Promise.all(
-          page.items.map(async (row: J) => {
+          visibleItems.map(async (row: J) => {
             if (
               row.envelope &&
               (row.envelope.metadata?.taskId !== row.taskId ||
@@ -913,9 +968,27 @@ export function useTaskCenter(
                 row.envelope.metadata?.taskVersion !== row.definition?.taskVersion)
             )
               throw Error("invalid_response");
+            if (
+              !row.envelope &&
+              row.orchestratedTask &&
+              (row.orchestratedTask.taskId !== row.taskId ||
+                row.orchestratedTask.vaultId !== start.workspace.vault!.vaultId ||
+                row.orchestratedTask.taskVersion !== row.definition?.taskVersion)
+            )
+              throw Error("invalid_response");
+            let title: string | null = null;
+            if (row.envelope) {
+              title = (await start.workspace.openTask(row.envelope)).name;
+            } else if (
+              row.orchestratedTask &&
+              typeof start.workspace.openOrchestratedTask === "function"
+            ) {
+              title = (await start.workspace.openOrchestratedTask(row.orchestratedTask)).name;
+            }
             return {
               ...row,
-              title: row.envelope ? (await start.workspace.openTask(row.envelope)).name : null,
+              ...(reviewRequiredIds.has(row.taskId) ? { cleanupState: "review_required" } : {}),
+              title,
             };
           }),
         );

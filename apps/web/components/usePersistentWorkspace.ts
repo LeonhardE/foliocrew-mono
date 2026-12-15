@@ -974,7 +974,7 @@ export function usePersistentWorkspace(
       perform(async (c) => {
         const slot = live.current.owner ? visibleState.providerStates[provider]?.slot : null;
         if (!slot) {
-          await c.directEnrollProvider(provider, visibleState.providerStates[provider]);
+          await c.directEnrollProvider(provider);
         }
         await c.saveByok(provider, apiKey, defaultModelId);
       }),
@@ -993,7 +993,7 @@ export function usePersistentWorkspace(
       perform(async (c) => {
         const slot = visibleState.providerStates.gemini?.slot;
         if (!slot) {
-          await c.directEnrollProvider("gemini", visibleState.providerStates.gemini);
+          await c.directEnrollProvider("gemini");
         }
         await c.setRoutePreference("gemini", "platform_trial");
       }),
@@ -1061,6 +1061,9 @@ export function usePersistentWorkspace(
     resume: (connection: PersistentConnection) => perform((c) => c.restore(connection)),
     synchronize: (connection: PersistentConnection) => perform((c) => c.synchronize(connection)),
     disconnect: async (connection: PersistentConnection) => {
+      const isDirect = connection.clientId.startsWith("direct_");
+      const keepByok =
+        !isDirect && Boolean(visibleState.providerStates[connection.provider]?.apiKey?.configured);
       await execute(
         async (_c, api) =>
           api(`/api/v2/persistent-connections/${connection.connectionId}/revocations`, {
@@ -1075,6 +1078,18 @@ export function usePersistentWorkspace(
         false,
         true,
       );
+      if (keepByok) {
+        await execute(
+          async (c) => c.directEnrollProvider(connection.provider),
+          false,
+          false,
+          undefined,
+          false,
+          120000,
+          false,
+          true,
+        );
+      }
       await reload();
     },
   };

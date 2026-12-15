@@ -1194,3 +1194,90 @@ test("mobile vs desktop links use native Universal/App Links on mobile and updat
     ui.close();
   }
 });
+
+test("non-Gemini direct_slot distinguishes BYOK-only connectability, empty slot reset, and slotless BYOK authorizationNeeded", () => {
+  const now = Math.floor(Date.now() / 1000);
+  const directView = (provider) => ({
+    connection: {
+      connectionId: `direct_conn_${provider}`,
+      clientId: `direct_${provider}`,
+      provider,
+      status: "active",
+      accountState: "connected",
+      linkedAt: now - 1000,
+    },
+    identity: {},
+    credential: { status: "active", expiresAt: now + 7776000 },
+    pending: false,
+    tasks: [],
+  });
+
+  const html = renderPanel("en", {
+    model: {
+      views: [directView("claude"), directView("chatgpt")],
+      providerStates: {
+        // BYOK-only direct_slot on Claude keeps Connected badge AND exposes Connect Claude for MCP.
+        claude: makeV2ProviderState({
+          preferredRoute: "api_key",
+          tracks: {
+            mcp: false,
+            apiKey: true,
+            platformTrial: false,
+            hasTokenSealedKeys: false,
+            hasServerSealedKeys: false,
+          },
+          apiKey: {
+            configured: true,
+            keyHint: "••••cl99",
+            fingerprint: "d".repeat(64),
+            encryptionScheme: "kms_aes_gcm_v1",
+            availableModels: [],
+            defaultModelId: "claude-opus-5-5",
+            paidTierConfirmed: true,
+            modelsUpdatedAt: 1800000000,
+            updatedAt: 1800000000,
+          },
+        }),
+        // Empty direct_slot on ChatGPT without API key drops to Not connected and allows unlinking.
+        chatgpt: makeV2ProviderState(),
+        // Slotless API key on Muse prompts authorization again.
+        muse: makeV2ProviderState({
+          preferredRoute: "api_key",
+          tracks: {
+            mcp: false,
+            apiKey: true,
+            platformTrial: false,
+            hasTokenSealedKeys: false,
+            hasServerSealedKeys: false,
+          },
+          apiKey: {
+            configured: true,
+            keyHint: "••••mu11",
+            fingerprint: "e".repeat(64),
+            encryptionScheme: "kms_aes_gcm_v1",
+            availableModels: [],
+            defaultModelId: "muse-spark",
+            paidTierConfirmed: true,
+            modelsUpdatedAt: 1800000000,
+            updatedAt: 1800000000,
+          },
+        }),
+      },
+    },
+  });
+
+  const cards = html.match(/<article[^>]*>[\s\S]*?<\/article>/g) ?? [];
+  assert.equal(cards.length, 4);
+  const [museCard, chatgptCard, claudeCard] = cards;
+
+  assert.match(claudeCard, /data-tone="connected"[^>]*>Connected<\/span>/);
+  assert.match(claudeCard, /Connect Claude/);
+  assert.doesNotMatch(claudeCard, /Revoke access/);
+
+  assert.match(chatgptCard, /data-tone="warning"[^>]*>Not connected<\/span>/);
+  assert.match(chatgptCard, /Connect ChatGPT/);
+  assert.match(chatgptCard, /Unlink account/);
+
+  assert.match(museCard, /data-tone="danger"[^>]*>Authorization needed<\/span>/);
+  assert.match(museCard, /Authorize again/);
+});

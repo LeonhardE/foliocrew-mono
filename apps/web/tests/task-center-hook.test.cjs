@@ -1567,3 +1567,59 @@ test("useTaskCenter surfaces supersededAssignments and keeps warm record visible
     h.close();
   }
 });
+
+test("trashList and purgeTrashTask decrypt orchestratedTask carriers and loop multi-step maintenance", async () => {
+  const orchRetired = { ...retired, taskId: "task_orch_1" };
+  let maintenanceStep = 0;
+  const h = harness({
+    transport: async (path) => {
+      if (path.endsWith("/trash/query")) {
+        return Response.json({
+          contractVersion: CONTRACT,
+          items: [
+            {
+              taskId: "task_orch_1",
+              definition: orchRetired,
+              canRestore: true,
+              cleanupState: "pending",
+              envelope: null,
+              orchestratedTask: {
+                taskId: "task_orch_1",
+                vaultId: "vault_A",
+                taskVersion: 1,
+              },
+            },
+          ],
+          nextCursor: null,
+        });
+      }
+      if (path.endsWith("/tasks/task_orch_1")) {
+        return Response.json(state("task_orch_1", { rules: { definition: orchRetired } }));
+      }
+      if (path.endsWith("/commands")) return Response.json({ accepted: true });
+      if (path.endsWith("/maintenance")) {
+        maintenanceStep += 1;
+        return Response.json({
+          contractVersion: CONTRACT,
+          complete: maintenanceStep >= 3,
+          reviewRequired: false,
+        });
+      }
+    },
+  });
+  h.workspace.openOrchestratedTask = async (item) => ({ name: `Orch:${item.taskId}` });
+  try {
+    const m = await h.ready();
+    await m.trashList();
+    const afterList = h.render();
+    assert.equal(afterList.trash.length, 1);
+    assert.equal(afterList.trash[0].title, "Orch:task_orch_1");
+
+    const outcome = await m.purgeTrashTask(afterList.trash[0], m.scope);
+    assert.equal(outcome, "purgeComplete");
+    assert.equal(maintenanceStep, 3);
+    assert.equal(h.render().trash.length, 0);
+  } finally {
+    h.close();
+  }
+});
