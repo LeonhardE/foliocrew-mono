@@ -14,7 +14,7 @@ read-time defaults, conflict recovery, and existing-storage namespaces.
 | `GET/PUT /api/v2/preferences/currency` | Version-fenced `defaultPortfolioCurrency` preference (`folioview.currency-preferences.v2`) |
 | `GET/PUT /api/v2/preferences/language` | Version-fenced independent account language preference (`en`, `zh`, `zh-Hant`)             |
 
-Cloud Run requires `CONFIG_STORE_BACKEND=firestore` and `FIRESTORE_DATABASE`; SQLite (`PREFERENCES_DB_PATH`) is local-only. Startup runs non-fatal warmup hooks (`make_startup_lifespan`) for Firebase and the Firestore store. Verified account erasure uses `python -m app.erase_preferences` as documented in [Preferences guide](docs/preferences.md#verified-account-erasure).
+Cloud Run requires `CONFIG_STORE_BACKEND=firestore` and `FIRESTORE_DATABASE`; SQLite (`PREFERENCES_DB_PATH`) is local-only. Startup runs non-fatal warmup hooks (`run_startup_warmup`) and clears bounded-TTL OIDC permission client caches on shutdown. When `USER_PERMISSION_ORIGIN` is configured (or `FOLIOCREW_ENFORCE_PERMISSIONS=1` is set), every `GET` preference route enforces `read:settings:{owner}` (`write:settings:{owner}` implies `read`) and every `PUT` route enforces `write:settings:{owner}` (`503` fail-closed when misconfigured or unreachable, staged compatibility when neither variable is set). Verified account erasure uses `python -m app.erase_preferences` as documented in [Preferences guide](docs/preferences.md#verified-account-erasure).
 
 ## Local development and verification
 
