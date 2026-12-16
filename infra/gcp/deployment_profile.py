@@ -53,7 +53,14 @@ TOP_FIELDS = {
     "firebase",
     "targets",
 }
-TARGET_FIELDS = {"enabled", "lifecycle", "origin", "image", "runtimeAccountId", "adoption"}
+TARGET_FIELDS = {
+    "enabled",
+    "lifecycle",
+    "origin",
+    "image",
+    "runtimeAccountId",
+    "adoption",
+}
 ADOPTION_FIELDS = {"serviceUid", "buildTriggerId", "planTriggerId", "applyTriggerId"}
 TARGET_TOP_FIELDS = {
     "schemaVersion",
@@ -101,7 +108,11 @@ USER_RECOVERY_WEB_REFERENCE_FIELDS = {
     "firebaseProjectId",
     "userOrigin",
 }
-COMPACT_WEB_RECOVERY_REFERENCE_FIELDS = {"scopeSha256", "serviceUid", "runtimeAccountId"}
+COMPACT_WEB_RECOVERY_REFERENCE_FIELDS = {
+    "scopeSha256",
+    "serviceUid",
+    "runtimeAccountId",
+}
 USER_HUB_TRUST_ENVIRONMENT_FIELDS = {
     "USER_SERVICE_AUDIENCE",
     "USER_DELEGATION_AUDIENCE",
@@ -121,8 +132,14 @@ HUB_SUBJECT = re.compile(r"[1-9][0-9]{0,127}\Z")
 WEB_OWNER_FLAGS = {"portfolio", "agentHub"}
 WORKSPACE_ADMISSION_TARGETS = {"config", "portfolio", "agent-hub"}
 WEB_INVITATION_MODES = {"management", "required"}
-WEB_OWNER_USER_RECOVERY_FIELDS = {"FOLIOVIEW_USER_OWNER_ENABLED", "FOLIOVIEW_USER_ORIGIN"}
-WEB_OWNER_USER_SCOPE_FIELDS = {"FOLIOVIEW_USER_HANDOVER_OWNER", "FOLIOVIEW_USER_CURRENT_OWNER"}
+WEB_OWNER_USER_RECOVERY_FIELDS = {
+    "FOLIOVIEW_USER_OWNER_ENABLED",
+    "FOLIOVIEW_USER_ORIGIN",
+}
+WEB_OWNER_USER_SCOPE_FIELDS = {
+    "FOLIOVIEW_USER_HANDOVER_OWNER",
+    "FOLIOVIEW_USER_CURRENT_OWNER",
+}
 WEB_OWNER_ENVIRONMENT_FIELDS = {
     "FOLIOVIEW_OWNER_FIREBASE_PROJECT_ID",
     "FOLIOVIEW_PORTFOLIO_OWNER_ENABLED",
@@ -197,7 +214,9 @@ def parse_profile(data):
     require(type(data) is bytes and 0 < len(data) <= MAX_PROFILE_BYTES)
     try:
         value = json.loads(
-            data.decode("utf-8"), object_pairs_hook=unique_pairs, parse_constant=reject_constant
+            data.decode("utf-8"),
+            object_pairs_hook=unique_pairs,
+            parse_constant=reject_constant,
         )
         return validate_profile(value)
     except (UnicodeError, ValueError, TypeError, RecursionError):
@@ -391,7 +410,10 @@ def validate_profile(value):
                 require(firebase["enabled"] and value["targets"]["web"]["lifecycle"] == "adopt")
                 require(user["lifecycle"] == "adopt")
                 require(user["origin"] == f"https://user-api-{number}.{region}.run.app")
-            for flag, target_name in (("portfolio", "portfolio"), ("agentHub", "agent-hub")):
+            for flag, target_name in (
+                ("portfolio", "portfolio"),
+                ("agentHub", "agent-hub"),
+            ):
                 if flags[flag]:
                     require(firebase["enabled"])
                     require(value["targets"]["web"]["lifecycle"] == "adopt")
@@ -513,6 +535,12 @@ def validate_target(value):
         require(not has_user_rollout or has_user_trust)
         has_user_invitations = "userInvitations" in value
         require(not has_user_invitations or has_user_trust)
+        has_user_permission_callers = "userPermissionCallers" in value
+        require(not has_user_permission_callers or has_user_trust)
+        has_enforce_permissions = "enforcePermissions" in value
+        require(not has_enforce_permissions or target == "config")
+        if has_enforce_permissions:
+            require(value["enforcePermissions"] is True)
         has_browser_origins = "browserOrigins" in value
         require(not has_browser_origins or target in MANAGED_BROWSER_ORIGIN_TARGETS)
         fields(
@@ -522,10 +550,12 @@ def validate_target(value):
             | ({"userHubTrust"} if has_user_trust else set())
             | ({"userPrivateRollout"} if has_user_rollout else set())
             | ({"userInvitations"} if has_user_invitations else set())
+            | ({"userPermissionCallers"} if has_user_permission_callers else set())
             | ({"portfolioHubTrust"} if has_portfolio_trust else set())
             | ({"webOwner"} if has_web_owner else set())
             | ({"webInvitations"} if has_web_invitations else set())
             | ({"requireWorkspaceAdmission"} if has_admission else set())
+            | ({"enforcePermissions"} if has_enforce_permissions else set())
             | ({"workspaceEdge"} if has_workspace_edge else set())
             | ({"browserOrigins"} if has_browser_origins else set()),
         )
@@ -579,7 +609,10 @@ def validate_target(value):
                 ),
                 inputs["creation_image"],
             )
-        for name, service in (("web_origin", "market-web"), ("market_origin", "market-api")):
+        for name, service in (
+            ("web_origin", "market-web"),
+            ("market_origin", "market-api"),
+        ):
             if name in inputs:
                 validate_instance_origin(inputs[name], service, number, region)
         if "market_origin" in inputs:
@@ -637,7 +670,8 @@ def validate_target(value):
                 if build["_FIREBASE_AUTH_DOMAIN"].endswith(".firebaseapp.com"):
                     require(build["_FIREBASE_AUTH_DOMAIN"] == project + ".firebaseapp.com")
                 matches(
-                    re.compile(rf"1:{number}:web:[a-f0-9]{{16,64}}\Z"), build["_FIREBASE_APP_ID"]
+                    re.compile(rf"1:{number}:web:[a-f0-9]{{16,64}}\Z"),
+                    build["_FIREBASE_APP_ID"],
                 )
         if has_user_trust:
             trust = value["userHubTrust"]
@@ -650,7 +684,13 @@ def validate_target(value):
                 name: item
                 for name, item in value.items()
                 if name
-                not in {"userHubTrust", "userPrivateRollout", "userInvitations", "browserOrigins"}
+                not in {
+                    "userHubTrust",
+                    "userPrivateRollout",
+                    "userInvitations",
+                    "userPermissionCallers",
+                    "browserOrigins",
+                }
             }
             configuration = trust["configuration"]
             require(type(configuration) is dict)
@@ -658,6 +698,16 @@ def validate_target(value):
             require(("ownerRecoveryWebSubject" in configuration) == ("webDeployment" in trust))
             validate_user_hub_trust(
                 configuration, base, trust["hubDeployment"], trust.get("webDeployment")
+            )
+            hub_ref = trust["hubDeployment"]
+            hub_account = (
+                None
+                if hub_ref is None
+                else (
+                    hub_ref["runtimeAccountId"]
+                    if "scopeSha256" in hub_ref
+                    else hub_ref["inputs"]["runtime_account_id"]
+                )
             )
             if has_user_rollout:
                 rollout = value["userPrivateRollout"]
@@ -670,13 +720,16 @@ def validate_target(value):
                 require(trust["hubDeployment"] is not None and "webDeployment" in trust)
                 require(
                     subject
-                    not in (configuration["hubSubject"], configuration["ownerRecoveryWebSubject"])
+                    not in (
+                        configuration["hubSubject"],
+                        configuration["ownerRecoveryWebSubject"],
+                    )
                 )
                 require(
                     account
                     not in (
                         base["inputs"]["runtime_account_id"],
-                        trust["hubDeployment"]["inputs"]["runtime_account_id"],
+                        hub_account,
                         trust["webDeployment"]["runtimeAccountId"],
                     )
                 )
@@ -697,6 +750,45 @@ def validate_target(value):
                 if has_user_rollout:
                     existing_subjects.add(value["userPrivateRollout"][2])
                 require(callback_subject not in existing_subjects)
+            if has_user_permission_callers:
+                callers = value["userPermissionCallers"]
+                require(type(callers) is list and 1 <= len(callers) <= 4)
+                require(bool(configuration["environment"]["USER_SERVICE_AUDIENCE"]))
+                existing_subjects = {
+                    configuration.get("hubSubject"),
+                    configuration.get("ownerRecoveryWebSubject"),
+                }
+                if has_user_rollout:
+                    existing_subjects.add(value["userPrivateRollout"][2])
+                if has_user_invitations:
+                    existing_subjects.add(value["userInvitations"][2])
+                existing_accounts = {
+                    base["inputs"]["runtime_account_id"],
+                    "workspace-admission",
+                }
+                if hub_account is not None:
+                    existing_accounts.add(hub_account)
+                if "webDeployment" in trust:
+                    existing_accounts.add(trust["webDeployment"]["runtimeAccountId"])
+                if has_user_rollout:
+                    existing_accounts.add(value["userPrivateRollout"][3])
+                seen_subjects, seen_accounts = set(), set()
+                for entry in callers:
+                    require(type(entry) is list and len(entry) == 2)
+                    caller_subject, caller_account = entry
+                    matches(HUB_SUBJECT, caller_subject)
+                    matches(ACCOUNT, caller_account)
+                    require(
+                        caller_subject not in existing_subjects
+                        and caller_subject not in seen_subjects
+                    )
+                    require(
+                        caller_account not in existing_accounts
+                        and caller_account not in seen_accounts
+                    )
+                    seen_subjects.add(caller_subject)
+                    seen_accounts.add(caller_account)
+                require(callers == sorted(callers, key=lambda entry: entry[0]))
         if has_web_owner:
             owner = value["webOwner"]
             fields(owner, {"server", "public"})
@@ -744,7 +836,9 @@ def parse_target(data):
     require(type(data) is bytes and 0 < len(data) <= MAX_TARGET_BYTES)
     try:
         value = json.loads(
-            data.decode("utf-8"), object_pairs_hook=unique_pairs, parse_constant=reject_constant
+            data.decode("utf-8"),
+            object_pairs_hook=unique_pairs,
+            parse_constant=reject_constant,
         )
         validate_target(value)
         require(canonical(value) == data)
@@ -783,6 +877,16 @@ def terraform_inputs(instance):
         result["workspace_invitation_mode"] = value["webInvitations"]
     if "requireWorkspaceAdmission" in value:
         result["require_workspace_admission"] = True
+    if "userPermissionCallers" in value:
+        result["permission_callers"] = {
+            subject: f"{account}@{value['project']['id']}.iam.gserviceaccount.com"
+            for subject, account in value["userPermissionCallers"]
+        }
+    if "enforcePermissions" in value:
+        result["user_permission_origin"] = (
+            f"https://user-api-{value['project']['number']}.{value['region']}.run.app"
+        )
+        result["enforce_permissions"] = True
     if "browserOrigins" in value:
         result["browser_origin_aliases"] = list(value["browserOrigins"])
     if "workspaceEdge" in value:
@@ -867,6 +971,35 @@ def require_workspace_admission(instance, *, expected_sha256):
         instance["target"] in WORKSPACE_ADMISSION_TARGETS and digest(instance) == expected_sha256
     )
     return parse_target(canonical({**instance, "requireWorkspaceAdmission": True}))
+
+
+def add_user_permission_callers(instance, callers, *, expected_sha256):
+    """Attach reviewed internal permission query callers to a User deployment."""
+    instance = parse_target(canonical(instance))
+    require(instance["target"] == "user" and digest(instance) == expected_sha256)
+    require("userHubTrust" in instance)
+    require(isinstance(callers, (list, tuple)) and 1 <= len(callers) <= 4)
+    pairs = []
+    for item in callers:
+        require(isinstance(item, (list, tuple)) and len(item) == 2)
+        subject, account = item
+        require(type(subject) is str and type(account) is str)
+        pairs.append([subject, account])
+    pairs.sort(key=lambda pair: pair[0])
+    trust = dict(instance["userHubTrust"])
+    hub = trust.get("hubDeployment")
+    if type(hub) is dict and "scopeSha256" not in hub:
+        trust["hubDeployment"] = user_hub_reference(hub)
+    return parse_target(
+        canonical({**instance, "userHubTrust": trust, "userPermissionCallers": pairs})
+    )
+
+
+def enable_config_permission_enforcement(instance, *, expected_sha256):
+    """Enable User permission authority enforcement on a Config deployment."""
+    instance = parse_target(canonical(instance))
+    require(instance["target"] == "config" and digest(instance) == expected_sha256)
+    return parse_target(canonical({**instance, "enforcePermissions": True}))
 
 
 def compile_target(profile, target):
@@ -956,7 +1089,9 @@ def parse_browser_origins(data, *, instance, web_origin, expected_sha256):
         validate_instance_origin(web_origin, "market-web", number, region)
         require(instance["inputs"].get("web_origin", web_origin) == web_origin)
         value = json.loads(
-            data.decode("ascii"), object_pairs_hook=unique_pairs, parse_constant=reject_constant
+            data.decode("ascii"),
+            object_pairs_hook=unique_pairs,
+            parse_constant=reject_constant,
         )
         fields(value, BROWSER_ORIGIN_FIELDS)
         require(canonical(value) == data)
@@ -1008,7 +1143,10 @@ def compile_browser_origin_artifacts(profile, target):
     }
     checksum = digest(document)
     parse_browser_origins(
-        canonical(document), instance=instance, web_origin=web_origin, expected_sha256=checksum
+        canonical(document),
+        instance=instance,
+        web_origin=web_origin,
+        expected_sha256=checksum,
     )
     filename = "browser-origins.candidate.json"
     return {
@@ -1079,7 +1217,11 @@ def validate_web_owner_server(value, instance):
                 hub
                 not in {
                     instance["build"][name]
-                    for name in ("_API_BASE_URL", "_USER_API_BASE_URL", "_CONFIG_API_BASE_URL")
+                    for name in (
+                        "_API_BASE_URL",
+                        "_USER_API_BASE_URL",
+                        "_CONFIG_API_BASE_URL",
+                    )
                 }
             )
         else:
@@ -1102,7 +1244,9 @@ def parse_web_owner_document(data):
     require(type(data) is bytes and 0 < len(data) <= MAX_TARGET_BYTES)
     try:
         value = json.loads(
-            data.decode("utf-8"), object_pairs_hook=unique_pairs, parse_constant=reject_constant
+            data.decode("utf-8"),
+            object_pairs_hook=unique_pairs,
+            parse_constant=reject_constant,
         )
         require(canonical(value) == data)
         return value
@@ -1182,7 +1326,10 @@ def compile_web_owner_artifacts(profile):
         "flags": {key: flags[key] for key in WEB_OWNER_FLAGS},
     }
     parse_web_owner_public(
-        canonical(public), server=server, instance=instance, expected_server_sha256=digest(server)
+        canonical(public),
+        server=server,
+        instance=instance,
+        expected_server_sha256=digest(server),
     )
     artifacts = {
         "web-owner-server.candidate.json": server,
@@ -1216,7 +1363,8 @@ def validate_user_hub_trust(value, instance, hub_instance=None, web_instance=Non
         instance = parse_target(canonical(instance))
         has_web = bool(value.keys() & USER_RECOVERY_WEB_DOCUMENT_FIELDS)
         fields(
-            value, USER_HUB_TRUST_FIELDS | (USER_RECOVERY_WEB_DOCUMENT_FIELDS if has_web else set())
+            value,
+            USER_HUB_TRUST_FIELDS | (USER_RECOVERY_WEB_DOCUMENT_FIELDS if has_web else set()),
         )
         require((web_instance is not None) == has_web)
         require(type(value["schemaVersion"]) is int and value["schemaVersion"] == 1)
@@ -1231,27 +1379,47 @@ def validate_user_hub_trust(value, instance, hub_instance=None, web_instance=Non
         hub_environment = {key: environment[key] for key in USER_HUB_TRUST_ENVIRONMENT_FIELDS}
         require(all(type(item) is str for item in environment.values()))
         subject = value["hubSubject"]
+        hub_account = None
+        hub_service_uid = None
         if subject is None:
             require(value["hubDeploymentSha256"] is None)
             require(all(item == "" for item in hub_environment.values()))
         else:
             matches(HUB_SUBJECT, subject)
-            require(type(hub_instance) is dict and hub_instance.get("target") == "agent-hub")
-            hub = parse_target(canonical(hub_instance))
-            for name in ("instanceId", "project", "region", "source", "artifactRepository"):
-                require(hub[name] == instance[name])
-            require(hub["adoption"]["serviceUid"] != instance["adoption"]["serviceUid"])
-            require(hub["inputs"]["runtime_account_id"] != instance["inputs"]["runtime_account_id"])
-            require(value["hubDeploymentSha256"] == digest(hub))
+            require(type(hub_instance) is dict)
+            if "scopeSha256" in hub_instance:
+                fields(hub_instance, COMPACT_WEB_RECOVERY_REFERENCE_FIELDS)
+                matches(re.compile(r"[a-f0-9]{64}\Z"), value["hubDeploymentSha256"])
+                require(
+                    hub_instance["scopeSha256"]
+                    == web_recovery_scope(instance, value["hubDeploymentSha256"])
+                )
+                hub_service_uid = hub_instance["serviceUid"]
+                uuid(hub_service_uid)
+                require(hub_service_uid != instance["adoption"]["serviceUid"])
+                hub_account = hub_instance["runtimeAccountId"]
+                matches(ACCOUNT, hub_account)
+                require(hub_account != instance["inputs"]["runtime_account_id"])
+            else:
+                require(hub_instance.get("target") == "agent-hub")
+                hub = parse_target(canonical(hub_instance))
+                for name in (
+                    "instanceId",
+                    "project",
+                    "region",
+                    "source",
+                    "artifactRepository",
+                ):
+                    require(hub[name] == instance[name])
+                hub_service_uid = hub["adoption"]["serviceUid"]
+                hub_account = hub["inputs"]["runtime_account_id"]
+                require(hub_service_uid != instance["adoption"]["serviceUid"])
+                require(hub_account != instance["inputs"]["runtime_account_id"])
+                require(value["hubDeploymentSha256"] == digest(hub))
             number, region = instance["project"]["number"], instance["region"]
             audience = f"https://user-api-{number}.{region}.run.app"
             issuer = f"https://agent-hub-api-{number}.{region}.run.app"
-            email = (
-                hub["inputs"]["runtime_account_id"]
-                + "@"
-                + instance["project"]["id"]
-                + ".iam.gserviceaccount.com"
-            )
+            email = hub_account + "@" + instance["project"]["id"] + ".iam.gserviceaccount.com"
             require(
                 hub_environment
                 == {
@@ -1272,8 +1440,8 @@ def validate_user_hub_trust(value, instance, hub_instance=None, web_instance=Non
                 )
             )
             if subject is not None:
-                require(web["runtimeAccountId"] != hub["inputs"]["runtime_account_id"])
-                require(web["serviceUid"] != hub["adoption"]["serviceUid"])
+                require(web["runtimeAccountId"] != hub_account)
+                require(web["serviceUid"] != hub_service_uid)
         require(len(canonical(value)) <= MAX_TARGET_BYTES)
     except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
         raise ProfileError from None
@@ -1282,8 +1450,21 @@ def validate_user_hub_trust(value, instance, hub_instance=None, web_instance=Non
 
 def web_recovery_scope(instance, deployment_sha256):
     return digest(
-        [instance["instanceId"], instance["project"], instance["region"], deployment_sha256]
+        [
+            instance["instanceId"],
+            instance["project"],
+            instance["region"],
+            deployment_sha256,
+        ]
     )
+
+
+def user_hub_reference(hub):
+    return {
+        "scopeSha256": web_recovery_scope(hub, digest(hub)),
+        "serviceUid": hub["adoption"]["serviceUid"],
+        "runtimeAccountId": hub["inputs"]["runtime_account_id"],
+    }
 
 
 def user_recovery_web_reference(web):
@@ -1524,7 +1705,8 @@ def compile_portfolio_hub_trust_artifacts(profile):
     profile = validate_profile(profile)
     instance = compile_target(profile, "portfolio")
     options = profile.get(
-        "portfolioHubTrust", {"hubEnabled": False, "hubSubject": None, "webOwnerEnabled": False}
+        "portfolioHubTrust",
+        {"hubEnabled": False, "hubSubject": None, "webOwnerEnabled": False},
     )
     hub = compile_target(profile, "agent-hub") if options["hubEnabled"] else None
     web_account = (
@@ -1545,11 +1727,17 @@ def compile_portfolio_hub_trust_artifacts(profile):
         "invokerServiceAccounts": invokers,
     }
     parse_portfolio_hub_trust(
-        canonical(document), instance=instance, hub_instance=hub, expected_sha256=digest(document)
+        canonical(document),
+        instance=instance,
+        hub_instance=hub,
+        expected_sha256=digest(document),
     )
     extended = parse_target(
         canonical(
-            {**instance, "portfolioHubTrust": {"configuration": document, "hubDeployment": hub}}
+            {
+                **instance,
+                "portfolioHubTrust": {"configuration": document, "hubDeployment": hub},
+            }
         )
     )
     artifacts = {
@@ -1682,7 +1870,10 @@ def render(profile, *, root=ROOT):
             },
         },
         "backends.candidate.json": {
-            "bootstrap": {"bucket": profile["state"]["bootstrapBucket"], "prefix": "bootstrap"},
+            "bootstrap": {
+                "bucket": profile["state"]["bootstrapBucket"],
+                "prefix": "bootstrap",
+            },
             **{
                 name: {"bucket": entry["state_bucket"], "prefix": entry["state_prefix"]}
                 for name, entry in targets.items()
@@ -1802,7 +1993,10 @@ def main():
         print(json.dumps(artifacts["manifest.json"], sort_keys=True))
         return 0
     except (ProfileError, OSError, ValueError, TypeError):
-        print("Deployment profile rejected; configuration values withheld.", file=sys.stderr)
+        print(
+            "Deployment profile rejected; configuration values withheld.",
+            file=sys.stderr,
+        )
         return 1
 
 
