@@ -14,7 +14,6 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from google.cloud import firestore
 from pydantic import BaseModel, ConfigDict, Field
 
-from folioview_shared.auth import CurrentUser, require_google_user
 from folioview_shared.firestore import BoundedTransaction
 from folioview_shared.http import PrivateRoute
 from folioview_shared.identity import owner_key
@@ -25,6 +24,8 @@ from folioview_shared.valuation import (
     currency_snapshot,
     next_currency_snapshot,
 )
+
+from .permissions import SettingsReadUser, SettingsWriteUser
 
 UNAVAILABLE = "Your preferences are temporarily unavailable. Please try again later."
 MAX_BODY_BYTES = 1024
@@ -549,7 +550,6 @@ class PrivatePreferencesRoute(PrivateRoute):
 router = APIRouter(
     prefix="/api/v1/preferences", tags=["preferences"], route_class=PrivatePreferencesRoute
 )
-User = Annotated[CurrentUser, Depends(require_google_user)]
 Store = Annotated[PreferencesStore, Depends(get_preferences_store)]
 
 unified_router = APIRouter(
@@ -558,7 +558,7 @@ unified_router = APIRouter(
 
 
 @unified_router.get("")
-def get_unified_preferences(user: User, store: Store) -> dict:
+def get_unified_preferences(user: SettingsReadUser, store: Store) -> dict:
     try:
         return store.get_unified(user.uid)
     except PreferencesUnavailable as error:
@@ -566,7 +566,7 @@ def get_unified_preferences(user: User, store: Store) -> dict:
 
 
 @router.get("", response_model=PreferencesResponse)
-def get_preferences(user: User, store: Store) -> dict:
+def get_preferences(user: SettingsReadUser, store: Store) -> dict:
     try:
         return store.get(user.uid)
     except PreferencesUnavailable as error:
@@ -574,7 +574,7 @@ def get_preferences(user: User, store: Store) -> dict:
 
 
 @router.put("", response_model=PreferencesResponse)
-def save_preferences(preferences: PreferencesUpdate, user: User, store: Store) -> dict:
+def save_preferences(preferences: PreferencesUpdate, user: SettingsWriteUser, store: Store) -> dict:
     try:
         return store.save(
             user.uid,
@@ -603,7 +603,7 @@ currency_router = APIRouter(
 
 
 @currency_router.get("")
-def get_currency_preferences(user: User, store: Store) -> dict:
+def get_currency_preferences(user: SettingsReadUser, store: Store) -> dict:
     try:
         return store.get_currency(user.uid)
     except PreferencesUnavailable as error:
@@ -611,7 +611,9 @@ def get_currency_preferences(user: User, store: Store) -> dict:
 
 
 @currency_router.put("")
-def save_currency_preferences(update: CurrencyPreferencesUpdate, user: User, store: Store) -> dict:
+def save_currency_preferences(
+    update: CurrencyPreferencesUpdate, user: SettingsWriteUser, store: Store
+) -> dict:
     try:
         return store.save_currency(user.uid, update.model_dump())
     except PreferencesConflict as error:
@@ -628,7 +630,7 @@ language_router = APIRouter(
 
 
 @language_router.get("", response_model=LanguagePreferencesResponse)
-def get_language_preferences(user: User, store: Store) -> dict:
+def get_language_preferences(user: SettingsReadUser, store: Store) -> dict:
     try:
         return store.get_language(user.uid)
     except PreferencesUnavailable as error:
@@ -636,7 +638,9 @@ def get_language_preferences(user: User, store: Store) -> dict:
 
 
 @language_router.put("", response_model=LanguagePreferencesResponse)
-def save_language_preferences(update: LanguagePreferencesUpdate, user: User, store: Store) -> dict:
+def save_language_preferences(
+    update: LanguagePreferencesUpdate, user: SettingsWriteUser, store: Store
+) -> dict:
     try:
         return store.save_language(user.uid, update.model_dump())
     except PreferencesConflict as error:
