@@ -20,20 +20,22 @@ const modelEntry = (v: unknown) =>
   v.displayName.length <= 128 &&
   ["available", "paid_tier_required"].includes(String(v.status)) &&
   typeof v.supportsWebSearch === "boolean";
+const TRIAL_QUOTA_FIELDS = [
+  "enabled",
+  "month",
+  "model",
+  "userLimit",
+  "userUsed",
+  "globalLimit",
+  "globalUsed",
+  "remainingRuns",
+  "exhausted",
+  "globalExhausted",
+];
 export const trialQuotaResponse = (v: unknown) =>
   record(v) &&
-  fields(v, [
-    "enabled",
-    "month",
-    "model",
-    "userLimit",
-    "userUsed",
-    "globalLimit",
-    "globalUsed",
-    "remainingRuns",
-    "exhausted",
-    "globalExhausted",
-  ]) &&
+  (fields(v, TRIAL_QUOTA_FIELDS) || fields(v, [...TRIAL_QUOTA_FIELDS, "unlimited"])) &&
+  (!("unlimited" in v) || typeof v.unlimited === "boolean") &&
   typeof v.enabled === "boolean" &&
   typeof v.month === "string" &&
   /^\d{4}-\d{2}$/.test(v.month) &&

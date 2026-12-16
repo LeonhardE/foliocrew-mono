@@ -1,6 +1,6 @@
 # Foliocrew Web
 
-Next.js frontend for Market, encrypted holdings/resources (including edit history, historical restore, per-snapshot notes, cash editing, and valuation sorting), Task Center with results, four-provider Agent Management, and Settings. `/` and `/market` are equivalent; `/resources`, `/resources/history`, `/tasks`, `/agents`, `/inbox`, and `/settings` retain their route on direct load and refresh. `/privacy` redirects to the public privacy policy (`https://foliocrew.app/privacy/`). Unknown routes return 404.
+Next.js frontend for Market, encrypted holdings/resources (including edit history, historical restore, per-snapshot notes, cash editing, and valuation sorting), Task Center with results, four-provider Agent Management, Settings, and an admin-only Users workspace (`/users` via `manage:users:*`). `/` and `/market` are equivalent; `/users`, `/resources`, `/resources/history`, `/tasks`, `/agents`, `/inbox`, and `/settings` retain their route on direct load and refresh (`/users` falls back to `/market` without `manage:users:*`). `/privacy` redirects to the public privacy policy (`https://foliocrew.app/privacy/`). Unknown routes return 404.
 
 Resources, Task Center, Agent Management and Settings share one owner unlock within the supported signed-in
 browser session. Sign-out, account changes and explicit lock clear private views. SharedWorker
@@ -48,9 +48,7 @@ release path. Shared browser contract changes are included in the Web trigger. V
 source, image digest, ready revision and traffic; passing PR checks alone is not deployment proof.
 See the [delivery guide](../../infra/gcp/README.md) and [Web infrastructure](../../infra/gcp/terraform/envs/prod/web/README.md).
 
-For workspace invitation control, set `FOLIOCREW_INVITATION_UI_ENABLED=1` in the Web server environment
-to expose the invitation proxy, Settings access-request strip/dialog, and administrator approval UI backed by User Service. Set `FOLIOCREW_WORKSPACE_ACCESS_RESTRICTED=1` only after Firebase and User Service enforce
-admission. The browser receives both switches with the existing owner configuration response.
+For workspace invitation and user permission control, `/users` renders above Markets when authenticated with `manage:users:*`, exposing the full workspace user directory, dynamic `unlimited:gemini_quota:*` grant/revoke toggles via `/api/private/user-management/*`, and (when `FOLIOCREW_INVITATION_UI_ENABLED=1` is set) the invitation and access-request management UI backed by User Service. Set `FOLIOCREW_WORKSPACE_ACCESS_RESTRICTED=1` only after Firebase and User Service enforce admission. The browser receives both switches with the existing owner configuration response.
 
 ## Public introduction
 

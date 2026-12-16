@@ -45,10 +45,15 @@ export type ExecutorGroupView = {
   dispatchMode: "auto_wake" | "conversational_pickup" | "unconnected";
 };
 
+export function isGeminiTrialUnlimited(geminiTrial: GeminiTrialQuota | null | undefined): boolean {
+  return Boolean(geminiTrial?.enabled && geminiTrial.unlimited === true);
+}
+
 export function effectiveGeminiTrialRemaining(
   geminiTrial: GeminiTrialQuota | null | undefined,
 ): number {
   if (!geminiTrial || !geminiTrial.enabled) return 0;
+  if (geminiTrial.unlimited === true) return Number.MAX_SAFE_INTEGER;
   if (geminiTrial.exhausted || geminiTrial.globalExhausted) return 0;
   const userLeft = Math.max(0, geminiTrial.userLimit - geminiTrial.userUsed);
   const globalLeft = Math.max(0, geminiTrial.globalLimit - geminiTrial.globalUsed);
@@ -357,6 +362,7 @@ export type ExecutorReadinessItem = {
   confirmationKind: "external_schedule" | "conversational_pickup" | null;
   trialRemaining?: number;
   trialLimit?: number;
+  trialUnlimited?: boolean;
 };
 
 export function computeExecutorReadiness({
@@ -539,8 +545,13 @@ export function computeExecutorReadiness({
     }
 
     if (provider === "gemini" && route === "platform_trial") {
+      const unlimited = isGeminiTrialUnlimited(geminiTrial);
       const remaining =
-        connectionsPending && !geminiTrial ? undefined : effectiveGeminiTrialRemaining(geminiTrial);
+        connectionsPending && !geminiTrial
+          ? undefined
+          : unlimited
+            ? undefined
+            : effectiveGeminiTrialRemaining(geminiTrial);
       if (!connectionsPending && scheduled && g && !g.tracks.hasServerSealedKeys) {
         return make({
           tone: "warning",
@@ -551,6 +562,7 @@ export function computeExecutorReadiness({
           confirmationKind: null,
           trialRemaining: remaining,
           trialLimit: geminiTrial?.userLimit ?? 5,
+          ...(unlimited ? { trialUnlimited: true } : {}),
         });
       }
       return make({
@@ -564,6 +576,7 @@ export function computeExecutorReadiness({
         confirmationKind: null,
         trialRemaining: remaining,
         trialLimit: geminiTrial?.userLimit ?? 5,
+        ...(unlimited ? { trialUnlimited: true } : {}),
       });
     }
 

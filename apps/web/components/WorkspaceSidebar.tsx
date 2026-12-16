@@ -19,7 +19,14 @@ function NavigationIcon({ view }: { view: WorkspaceView }) {
       strokeLinejoin="round"
       aria-hidden="true"
     >
-      {view === "markets" ? (
+      {view === "users" ? (
+        <>
+          <circle cx="9" cy="8.5" r="3" />
+          <path d="M3.5 18.5a5.5 5.5 0 0 1 11 0" />
+          <circle cx="16.5" cy="9.5" r="2.5" />
+          <path d="M16 14.2a4.5 4.5 0 0 1 4.5 4.3" />
+        </>
+      ) : view === "markets" ? (
         <>
           <path d="M4 19.5h16M5.5 15V9m6.5 6V4m6.5 11V7" />
           <path d="m3 7 5-3 5 3 7-5" />
@@ -58,12 +65,14 @@ export function WorkspaceSidebar({
   activeView,
   onNavigate,
   privateNavigationDisabled = false,
+  canManageUsers = false,
   workspace,
   onRequestInvite,
 }: {
   activeView: WorkspaceView;
   onNavigate: (view: WorkspaceView) => void;
   privateNavigationDisabled?: boolean;
+  canManageUsers?: boolean;
   workspace?: {
     authenticated: boolean;
     phase: string;
@@ -79,6 +88,10 @@ export function WorkspaceSidebar({
   const toggle = useRef<HTMLButtonElement>(null);
   const rail = useRef<HTMLDivElement>(null);
   const sidebarView = activeView === "resourcesHistory" ? "resources" : activeView;
+  const navigationViews: readonly WorkspaceView[] =
+    canManageUsers && !privateNavigationDisabled
+      ? ["users", "markets", "resources", "tasks", "agents", "settings"]
+      : ["markets", "resources", "tasks", "agents", "settings"];
   const compact = compactScreen ? !mobileOpen : collapsed;
   const modal = compactScreen && mobileOpen;
 
@@ -212,7 +225,7 @@ export function WorkspaceSidebar({
         </div>
         <div className={styles.bottom}>
           <nav className={styles.navigation} aria-label={t("nav.primary")}>
-            {(["markets", "resources", "tasks", "agents", "settings"] as const).map((view) => {
+            {navigationViews.map((view) => {
               const label = t(`nav.${view}`);
               const content = (
                 <>

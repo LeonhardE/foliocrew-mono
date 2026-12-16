@@ -50,6 +50,7 @@ export type GeminiTrialQuota = {
   remainingRuns: number;
   exhausted: boolean;
   globalExhausted: boolean;
+  unlimited?: boolean;
 };
 
 type Json = Record<string, any>;
@@ -82,18 +83,22 @@ const modelInfo = (v: unknown): v is ByokModelInfo =>
   typeof v.supportsWebSearch === "boolean";
 export function isGeminiTrialQuota(v: unknown): v is GeminiTrialQuota {
   return (
-    fields(v, [
-      "enabled",
-      "month",
-      "model",
-      "userLimit",
-      "userUsed",
-      "globalLimit",
-      "globalUsed",
-      "remainingRuns",
-      "exhausted",
-      "globalExhausted",
-    ]) &&
+    fieldsWithOptional(
+      v,
+      [
+        "enabled",
+        "month",
+        "model",
+        "userLimit",
+        "userUsed",
+        "globalLimit",
+        "globalUsed",
+        "remainingRuns",
+        "exhausted",
+        "globalExhausted",
+      ],
+      ["unlimited"],
+    ) &&
     typeof v.enabled === "boolean" &&
     typeof v.month === "string" &&
     /^\d{4}-\d{2}$/.test(v.month) &&
@@ -106,7 +111,8 @@ export function isGeminiTrialQuota(v: unknown): v is GeminiTrialQuota {
     integer(v.globalUsed, 0) &&
     integer(v.remainingRuns, 0) &&
     typeof v.exhausted === "boolean" &&
-    typeof v.globalExhausted === "boolean"
+    typeof v.globalExhausted === "boolean" &&
+    (!("unlimited" in v) || typeof v.unlimited === "boolean")
   );
 }
 const ref = (v: unknown) =>

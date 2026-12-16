@@ -19,6 +19,7 @@ import {
   detectPendingConsent,
   effectiveGeminiTrialRemaining,
   isGeminiTrialBlocked,
+  isGeminiTrialUnlimited,
   localizedPickupPhrase,
   needsScheduledByokRiskWarning,
   providerDisplayName,
@@ -2404,12 +2405,14 @@ export function TaskCenterView({
                                       {routes.map((r) => (
                                         <option key={r} value={r}>
                                           {r === "platform_trial"
-                                            ? t("routes.platform_trial", {
-                                                remaining: effectiveGeminiTrialRemaining(
-                                                  persistent?.geminiTrial,
-                                                ),
-                                                limit: persistent?.geminiTrial?.userLimit ?? 5,
-                                              })
+                                            ? isGeminiTrialUnlimited(persistent?.geminiTrial)
+                                              ? t("routes.platform_trial_unlimited")
+                                              : t("routes.platform_trial", {
+                                                  remaining: effectiveGeminiTrialRemaining(
+                                                    persistent?.geminiTrial,
+                                                  ),
+                                                  limit: persistent?.geminiTrial?.userLimit ?? 5,
+                                                })
                                             : t(`routes.${r}`)}
                                         </option>
                                       ))}
@@ -2934,10 +2937,14 @@ export function TaskCenterView({
                                                 ? t("readiness.readySummary.owner_confirmed")
                                                 : item.provider === "gemini" &&
                                                     item.route === "platform_trial"
-                                                  ? t("readiness.readySummary.platform_trial", {
-                                                      remaining: item.trialRemaining ?? "—",
-                                                      limit: item.trialLimit ?? 5,
-                                                    })
+                                                  ? item.trialUnlimited
+                                                    ? t(
+                                                        "readiness.readySummary.platform_trial_unlimited",
+                                                      )
+                                                    : t("readiness.readySummary.platform_trial", {
+                                                        remaining: item.trialRemaining ?? "—",
+                                                        limit: item.trialLimit ?? 5,
+                                                      })
                                                   : item.route === "api_key"
                                                     ? t("readiness.readySummary.api_key", {
                                                         model: item.modelId ?? "API",
@@ -3607,12 +3614,14 @@ export function TaskCenterView({
                                 {routes.map((opt) => (
                                   <option key={opt} value={opt}>
                                     {opt === "platform_trial"
-                                      ? t("routes.platform_trial", {
-                                          remaining: effectiveGeminiTrialRemaining(
-                                            persistent?.geminiTrial,
-                                          ),
-                                          limit: persistent?.geminiTrial?.userLimit ?? 5,
-                                        })
+                                      ? isGeminiTrialUnlimited(persistent?.geminiTrial)
+                                        ? t("routes.platform_trial_unlimited")
+                                        : t("routes.platform_trial", {
+                                            remaining: effectiveGeminiTrialRemaining(
+                                              persistent?.geminiTrial,
+                                            ),
+                                            limit: persistent?.geminiTrial?.userLimit ?? 5,
+                                          })
                                       : t(`routes.${opt}`)}
                                   </option>
                                 ))}
