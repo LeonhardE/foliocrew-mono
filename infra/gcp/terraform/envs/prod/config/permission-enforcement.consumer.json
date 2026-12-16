@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "target": "config",
+  "configurationContract": "config-permission-enforcement.v1",
+  "terraformVariable": "enforce_permissions"
+}
