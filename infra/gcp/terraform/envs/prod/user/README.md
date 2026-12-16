@@ -187,3 +187,7 @@ review, so the User deployment identity needs no Portfolio permissions.
 
 The preparation phase enables the scoped recovery routes (`phase = "prepare"` sets `USER_PRIVATE_SELECTED_OWNER` and `USER_PRIVATE_RECOVERY_READ = "true"`; vault handover was retired). The
 current resource routes are enabled by a separate active phase.
+
+## Internal permission query callers
+
+The optional `permission_callers` map (declared with consumer marker `user-permission-callers.consumer.json`) allows 1 to 4 distinct same-project service account identities (for example `config-api`) to invoke `/internal/v2/permissions/query` via `USER_TRUSTED_PERMISSION_CALLERS`. Caller subjects and emails must be disjoint from `user-api`'s own runtime account, Hub/Web/Portfolio callers, and `workspace-admission`, and require `hub_trust.USER_SERVICE_AUDIENCE` to be pinned.

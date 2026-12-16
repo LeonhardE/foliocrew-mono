@@ -22,7 +22,8 @@ locals {
     USER_STORE_BACKEND  = "firestore"
     MARKET_API_BASE_URL = var.deployment.market_origin
     }, local.hub_trust_environment, local.report_trust_environment, local.web_recovery_environment,
-  local.private_prepare_environment, local.private_current_environment, local.workspace_invitation_environment)
+    local.private_prepare_environment, local.private_current_environment, local.workspace_invitation_environment,
+  local.permission_callers_environment)
   service_configuration = {
     port                  = 8080
     memory                = "512Mi"
