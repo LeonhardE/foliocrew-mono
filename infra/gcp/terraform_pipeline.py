@@ -63,7 +63,10 @@ def command(arguments, directory, allowed=(0,)):
                 # The builder starts this runner using its bundled Python by absolute path.
                 # Terraform provisioners also need to find that interpreter on PATH.
                 "PATH": os.pathsep.join(
-                    (str(Path(sys.executable).parent), os.environ.get("PATH") or os.defpath)
+                    (
+                        str(Path(sys.executable).parent),
+                        os.environ.get("PATH") or os.defpath,
+                    )
                 ),
                 "TF_IN_AUTOMATION": "1",
                 "TF_INPUT": "0",
@@ -142,7 +145,10 @@ class GoogleAPI:
             )
         )
         require(metadata.get("generation"), "Artifact upload did not return its generation.")
-        return {"generation": metadata["generation"], "sha256": hashlib.sha256(data).hexdigest()}
+        return {
+            "generation": metadata["generation"],
+            "sha256": hashlib.sha256(data).hexdigest(),
+        }
 
 
 def instance_target(instance):
@@ -265,10 +271,19 @@ def registry(root, target, instance=None):
     project = policy.get("project_id")
     if instance is not None:
         instance = deployments.parse_target(deployments.canonical(instance))
-        require(instance["target"] == target, "Deployment instance belongs to another target.")
+        require(
+            instance["target"] == target,
+            "Deployment instance belongs to another target.",
+        )
     seen = {
         field: set()
-        for field in ("directory", "state_bucket", "state_prefix", "identity", "trigger")
+        for field in (
+            "directory",
+            "state_bucket",
+            "state_prefix",
+            "identity",
+            "trigger",
+        )
     }
     for name, entry in policy["targets"].items():
         require(isinstance(entry, dict), "Target policy must be an object.")
@@ -308,7 +323,10 @@ def registry(root, target, instance=None):
             "Target directory must match its target.",
         )
         if source == "committed-v2":
-            require(isinstance(project, str) and project, "Legacy instance policy is required.")
+            require(
+                isinstance(project, str) and project,
+                "Legacy instance policy is required.",
+            )
             expected = {
                 "state_prefix": f"prod/{name}",
                 "state_bucket": policy["state_bucket"]
@@ -378,7 +396,8 @@ def registry(root, target, instance=None):
     require(selected["enabled"], "Target is disabled; complete its reviewed adoption first.")
     if instance is not None:
         require(
-            selected.get("deployment_source") == "trigger-v1", "Target is not instance-managed."
+            selected.get("deployment_source") == "trigger-v1",
+            "Target is not instance-managed.",
         )
         project = instance["project"]["id"]
         selected = {**selected, **instance_target(instance)}
@@ -399,17 +418,32 @@ def registry(root, target, instance=None):
         }
     directory = (root / selected["directory"]).resolve()
     allowed = (root / "infra/gcp/terraform/envs/prod").resolve()
-    require(directory.is_relative_to(allowed) and directory != allowed, "Invalid target directory.")
+    require(
+        directory.is_relative_to(allowed) and directory != allowed,
+        "Invalid target directory.",
+    )
     require(directory == root / selected["directory"], "Target roots must not use symlinks.")
     require(directory.is_dir(), "The registered Terraform directory does not exist.")
     if "state_prefix" in selected:
         require(
-            re.fullmatch(r"prod/[a-z][a-z0-9-]*", selected["state_prefix"]), "Invalid state prefix."
+            re.fullmatch(r"prod/[a-z][a-z0-9-]*", selected["state_prefix"]),
+            "Invalid state prefix.",
         )
     if instance is not None and "userHubTrust" in instance:
         require_trust_consumer(directory)
     if instance is not None and "userInvitations" in instance:
         require_user_invitation_consumer(directory)
+    if instance is not None and "userPermissionCallers" in instance:
+        require_consumer_marker(
+            directory / "user-permission-callers.consumer.json",
+            {
+                "schemaVersion": 1,
+                "target": "user",
+                "configurationContract": "user-permission-callers.v1",
+                "terraformVariable": "permission_callers",
+            },
+            "User source has not adopted the reviewed permission caller configuration.",
+        )
     if instance is not None and "portfolioHubTrust" in instance:
         require_trust_consumer(directory, "portfolio")
     if instance is not None and "webOwner" in instance:
@@ -435,6 +469,17 @@ def registry(root, target, instance=None):
                 "terraformVariable": "require_workspace_admission",
             },
             f"{target} source has not adopted the reviewed workspace admission requirement.",
+        )
+    if instance is not None and "enforcePermissions" in instance:
+        require_consumer_marker(
+            directory / "permission-enforcement.consumer.json",
+            {
+                "schemaVersion": 1,
+                "target": "config",
+                "configurationContract": "config-permission-enforcement.v1",
+                "terraformVariable": "enforce_permissions",
+            },
+            "Config source has not adopted the reviewed permission enforcement configuration.",
         )
     if instance is not None and "browserOrigins" in instance:
         require_browser_origins_consumer(directory, target)
@@ -478,10 +523,16 @@ def configuration_hash(root, directory, instance=None):
             )
             if path.is_file():
                 files.add(path)
-    require((directory / ".terraform.lock.hcl").is_file(), "A provider lock file is required.")
+    require(
+        (directory / ".terraform.lock.hcl").is_file(),
+        "A provider lock file is required.",
+    )
     digest = hashlib.sha256()
     for path in sorted(files):
-        require(path.is_file() and not path.is_symlink(), "A pipeline source file is missing.")
+        require(
+            path.is_file() and not path.is_symlink(),
+            "A pipeline source file is missing.",
+        )
         name = path.relative_to(root).as_posix().encode()
         data = path.read_bytes()
         digest.update(len(name).to_bytes(8) + name + len(data).to_bytes(8) + data)
@@ -572,7 +623,10 @@ def verify_build(
             and match[2] == expected_account
         )
 
-    require(same_account(build.get("serviceAccount")), "Unexpected Cloud Build service account.")
+    require(
+        same_account(build.get("serviceAccount")),
+        "Unexpected Cloud Build service account.",
+    )
     trigger = api.trigger(build.get("buildTriggerId", ""))
     instance = policy.get("deployment")
     if instance is not None:
@@ -605,7 +659,10 @@ def verify_build(
             value or "",
             flags=re.ASCII,
         )
-        require(match, "The pipeline repository must belong to this project's regional connection.")
+        require(
+            match,
+            "The pipeline repository must belong to this project's regional connection.",
+        )
         return match[1]
 
     if mode == "plan":
@@ -688,7 +745,10 @@ def preserve_failure(api, bucket, prefix, directory, error):
     state = directory / "errored.tfstate"
     try:
         if state.exists() or state.is_symlink():
-            require(state.is_file() and not state.is_symlink(), "Invalid recovery state file.")
+            require(
+                state.is_file() and not state.is_symlink(),
+                "Invalid recovery state file.",
+            )
             artifacts["errored.tfstate"] = state.read_bytes()
     except (OSError, RuntimeError) as failed:
         failures.append(failed)
@@ -734,7 +794,10 @@ def configuration_replacement(resource, plan, selected, directory, root):
 
 
 def plan_summary(plan, version, selected=None, directory=None, root=ROOT):
-    require(plan.get("terraform_version") == version, "Plan Terraform version does not match.")
+    require(
+        plan.get("terraform_version") == version,
+        "Plan Terraform version does not match.",
+    )
     lines = []
     for resource in plan.get("resource_changes", []):
         actions = resource["change"]["actions"]
@@ -746,9 +809,13 @@ def plan_summary(plan, version, selected=None, directory=None, root=ROOT):
             )
             continue
         require(
-            "delete" not in actions, "Delete and replacement actions require a separate workflow."
+            "delete" not in actions,
+            "Delete and replacement actions require a separate workflow.",
         )
-        require(actions in (["no-op"], ["create"], ["read"], ["update"]), "Unknown plan action.")
+        require(
+            actions in (["no-op"], ["create"], ["read"], ["update"]),
+            "Unknown plan action.",
+        )
         if actions != ["no-op"]:
             lines.append(f"{resource['address']}: {','.join(actions)}")
     return "\n".join(lines) or "No resource changes."
@@ -772,7 +839,10 @@ def run(
 ):
     root = root.resolve()
     require(mode in ("plan", "apply"), "Unsupported pipeline operation.")
-    require(branch == "main" and re.fullmatch(r"[a-f0-9]{40}", commit), "A main SHA is required.")
+    require(
+        branch == "main" and re.fullmatch(r"[a-f0-9]{40}", commit),
+        "A main SHA is required.",
+    )
     build_id(identifier)
     require((mode == "apply") == bool(plan_build_id), "Only apply requires a plan build ID.")
     if plan_build_id:
@@ -838,7 +908,14 @@ def run(
     manifest = None
     if mode == "apply":
         producer = verify_build(
-            api, policy, selected, "plan", plan_build_id, commit, target=target, producer=True
+            api,
+            policy,
+            selected,
+            "plan",
+            plan_build_id,
+            commit,
+            target=target,
+            producer=True,
         )
         metadata = api.object_metadata(bucket, prefix + "manifest.json")
         manifest = json.loads(
@@ -920,7 +997,10 @@ def run(
                 root,
             )
             text = command([terraform, "show", "-no-color", str(binary)], directory)
-            require(generation() == observed, "State changed while planning; create a fresh plan.")
+            require(
+                generation() == observed,
+                "State changed while planning; create a fresh plan.",
+            )
             artifacts = {
                 name: api.upload(bucket, prefix + name, data)
                 for name, data in {
@@ -945,7 +1025,9 @@ def run(
                 **instance_manifest(instance),
             }
             api.upload(
-                bucket, prefix + "manifest.json", json.dumps(manifest, sort_keys=True).encode()
+                bucket,
+                prefix + "manifest.json",
+                json.dumps(manifest, sort_keys=True).encode(),
             )
             print(summary)
             print(f"Private review artifacts: gs://{bucket}/{prefix}")
@@ -959,7 +1041,8 @@ def run(
                 )
                 data = api.download(bucket, prefix + name, artifact["generation"])
                 require(
-                    hashlib.sha256(data).hexdigest() == artifact["sha256"], "Plan digest mismatch."
+                    hashlib.sha256(data).hexdigest() == artifact["sha256"],
+                    "Plan digest mismatch.",
                 )
                 if name == "terraform.tfplan":
                     binary.write_bytes(data)
@@ -972,10 +1055,19 @@ def run(
                 directory,
                 root,
             )
-            require(generation() == observed, "State changed before apply; create a fresh plan.")
+            require(
+                generation() == observed,
+                "State changed before apply; create a fresh plan.",
+            )
             try:
                 command(
-                    [terraform, "apply", "-input=false", "-lock-timeout=60s", str(binary)],
+                    [
+                        terraform,
+                        "apply",
+                        "-input=false",
+                        "-lock-timeout=60s",
+                        str(binary),
+                    ],
                     directory,
                 )
             except (TerraformCommandError, OSError) as error:
