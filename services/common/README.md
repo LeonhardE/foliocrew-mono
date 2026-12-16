@@ -245,3 +245,21 @@ The [valuation contracts guide](docs/valuation.md) describes opt-in cost/provena
 public-only bounded quote/FX snapshots, exact client arithmetic and independent currency/follows
 preferences. Frozen private schemas and existing consumers remain unchanged. New readers precede
 new writers; importing these helpers performs no I/O, migration, provider call or provisioning.
+
+## Fine-grained user permissions
+
+`folioview_shared.permissions` defines the opt-in three-segment `{action}:{resource}:{target}`
+authorization model, minimal canonical normalization, and cross-service query client:
+
+- **Default owner scopes (`OWNER_RESOURCES`)**: `profile`, `watchlists` (consolidating stock
+  watchlists, YouTube channel follows, and FX follows), `settings`, `holdings`, `vault`, `tasks`,
+  and `agents`, targeted by opaque 64-hex `ownerSubject` (`owner_key(uid)`).
+- **Write-implies-read & canonical deduplication**: `write:{resource}:{target}` satisfies both
+  `read` and `write` checks; `normalize_permissions()` drops redundant `read` entries whenever
+  `write` exists for the same target.
+- **Platform special scopes**: `manage:users:*` (implies `read:users:*`, permanently restricted to
+  the workspace admin) and `unlimited:gemini_quota:*` (grantable/revocable per user).
+- **Cross-service verification (`PermissionQueryClient` / `require_owner_permission`)**: queries
+  `POST /internal/v2/permissions/query` over Google OIDC workload tokens using stdlib HTTPS +
+  bounded LRU/TTL caching (`30s` default, configurable `max_age` down to `0` for quota checks)
+  and fails closed (`403` / `503`) without adding `httpx` or `fastapi` import requirements.
