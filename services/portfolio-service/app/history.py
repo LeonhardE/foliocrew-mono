@@ -5,7 +5,6 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
-from folioview_shared.auth import CurrentUser, require_google_user
 from folioview_shared.encrypted.budgets import check_read_response
 from folioview_shared.encrypted.constants import CONTRACT_VERSION
 from folioview_shared.encrypted.errors import ContractError
@@ -23,13 +22,13 @@ from .holdings import (
     _receipt,
 )
 from .lifecycle import state_path
+from .permissions import HoldingsReadOwner
 from .store import StoreUnavailable, document_path
 
 PROFILE = "folioview.holdings-history.v1"
 MAX_HISTORY_BODY_BYTES = 1_024
 MAX_HISTORY_LIMIT = 20
 router = APIRouter(prefix="/api/v3/holdings/sources", route_class=PrivateRoute)
-Owner = Annotated[CurrentUser, Depends(require_google_user)]
 Service = Annotated[PortfolioService, Depends(get_service)]
 
 
@@ -173,7 +172,9 @@ def read_history(
 
 
 @router.post("/{source_id}/history/query")
-async def owner_history(source_id: str, request: Request, user: Owner, service: Service):
+async def owner_history(
+    source_id: str, request: Request, user: HoldingsReadOwner, service: Service
+):
     _invoke(lambda: _transport(request))
     for name in (
         "x-folioview-delegation",

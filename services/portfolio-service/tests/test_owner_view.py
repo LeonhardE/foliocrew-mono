@@ -429,7 +429,10 @@ class OwnerViewTests(unittest.TestCase):
             "PORTFOLIO_USER_AUTHORITY_ORIGIN": "https://user-api-123456.northamerica-northeast2.run.app",
             "PORTFOLIO_USER_AUTHORITY_OWNER": owner_key(UID),
         }
-        with patch.dict(os.environ, env):
+        with (
+            patch.dict(os.environ, env),
+            patch("app.permissions.get_permission_client", return_value=None),
+        ):
             pre_transfer = self.read()
             self.assert_private(pre_transfer, 200)
             self.assertEqual(

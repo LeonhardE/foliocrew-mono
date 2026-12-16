@@ -6,7 +6,6 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
-from folioview_shared.auth import CurrentUser, require_google_user
 from folioview_shared.encrypted.constants import (
     CONTRACT_VERSION,
     MAX_CONTROL_BYTES,
@@ -17,6 +16,7 @@ from folioview_shared.encrypted.jsonutil import strict_json_loads
 from folioview_shared.http import PrivateRoute
 
 from .holdings import PortfolioError, PortfolioService
+from .permissions import HoldingsReadOwner, HoldingsWriteOwner
 from .store import get_store
 
 router = APIRouter(prefix="/api/v2/holdings/sources", route_class=PrivateRoute)
@@ -27,7 +27,6 @@ def get_service():
     return PortfolioService(get_store())
 
 
-Owner = Annotated[CurrentUser, Depends(require_google_user)]
 Service = Annotated[PortfolioService, Depends(get_service)]
 
 
@@ -59,7 +58,7 @@ def _invoke(action):
 
 
 @router.get("/{source_id}")
-def metadata(source_id: str, request: Request, user: Owner, service: Service):
+def metadata(source_id: str, request: Request, user: HoldingsReadOwner, service: Service):
     def read():
         _transport(request)
         return service.metadata(user.uid, source_id)
@@ -68,7 +67,7 @@ def metadata(source_id: str, request: Request, user: Owner, service: Service):
 
 
 @router.get("/{source_id}/latest")
-def latest(source_id: str, request: Request, user: Owner, service: Service):
+def latest(source_id: str, request: Request, user: HoldingsReadOwner, service: Service):
     def read():
         _transport(request)
         return service.snapshot(user.uid, source_id)
@@ -77,7 +76,9 @@ def latest(source_id: str, request: Request, user: Owner, service: Service):
 
 
 @router.get("/{source_id}/snapshots/{snapshot_id}")
-def snapshot(source_id: str, snapshot_id: str, request: Request, user: Owner, service: Service):
+def snapshot(
+    source_id: str, snapshot_id: str, request: Request, user: HoldingsReadOwner, service: Service
+):
     def read():
         _transport(request)
         return service.snapshot(user.uid, source_id, snapshot_id)
@@ -86,7 +87,9 @@ def snapshot(source_id: str, snapshot_id: str, request: Request, user: Owner, se
 
 
 @router.get("/{source_id}/operations/{operation_id}")
-def receipt(source_id: str, operation_id: str, request: Request, user: Owner, service: Service):
+def receipt(
+    source_id: str, operation_id: str, request: Request, user: HoldingsReadOwner, service: Service
+):
     def read():
         _transport(request)
         return service.receipt(user.uid, source_id, operation_id)
@@ -95,7 +98,9 @@ def receipt(source_id: str, operation_id: str, request: Request, user: Owner, se
 
 
 @router.put("/{source_id}/snapshots/{snapshot_id}")
-async def commit(source_id: str, snapshot_id: str, request: Request, user: Owner, service: Service):
+async def commit(
+    source_id: str, snapshot_id: str, request: Request, user: HoldingsWriteOwner, service: Service
+):
     from .fence_sync import publish_committed_revision, revision_client
 
     _invoke(lambda: _transport(request, write=True))
@@ -167,7 +172,9 @@ def _cancellation_transport(request, *, write=False):
 
 
 @router.post("/{source_id}/operation-cancellations")
-async def cancel_upload(source_id: str, request: Request, user: Owner, service: Service):
+async def cancel_upload(
+    source_id: str, request: Request, user: HoldingsWriteOwner, service: Service
+):
     _invoke(lambda: _cancellation_transport(request, write=True))
     value = await _read_json(request, max_bytes=8192)
     return await run_in_threadpool(
@@ -180,7 +187,11 @@ async def cancel_upload(source_id: str, request: Request, user: Owner, service: 
 
 @router.get("/{source_id}/operation-cancellations/{cancellation_id}")
 async def upload_cancellation(
-    source_id: str, cancellation_id: str, request: Request, user: Owner, service: Service
+    source_id: str,
+    cancellation_id: str,
+    request: Request,
+    user: HoldingsReadOwner,
+    service: Service,
 ):
     _invoke(lambda: _cancellation_transport(request))
     try:
@@ -198,7 +209,7 @@ async def upload_cancellation(
 
 @router.post("/{source_id}/mutations/{action}", status_code=202)
 async def begin_mutation(
-    source_id: str, action: str, request: Request, user: Owner, service: Service
+    source_id: str, action: str, request: Request, user: HoldingsWriteOwner, service: Service
 ):
     _invoke(lambda: _transport(request, write=True))
     value = await _read_json(request, max_bytes=MAX_CONTROL_BYTES + 1024)
@@ -224,7 +235,9 @@ async def begin_mutation(
 
 
 @router.get("/{source_id}/mutations/{operation_id}")
-def mutation(source_id: str, operation_id: str, request: Request, user: Owner, service: Service):
+def mutation(
+    source_id: str, operation_id: str, request: Request, user: HoldingsReadOwner, service: Service
+):
     def read():
         _transport(request)
         return service.mutation(user.uid, source_id, operation_id)

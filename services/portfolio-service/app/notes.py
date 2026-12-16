@@ -7,7 +7,6 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
-from folioview_shared.auth import CurrentUser, require_google_user
 from folioview_shared.encrypted.budgets import check_read_response
 from folioview_shared.encrypted.constants import CONTRACT_VERSION
 from folioview_shared.encrypted.errors import ContractError
@@ -24,6 +23,7 @@ from .holdings import (
     _ReadSnapshot,
 )
 from .lifecycle import source_state, state_path
+from .permissions import HoldingsReadOwner, HoldingsWriteOwner
 from .store import StoreUnavailable, document_path
 
 NOTE_PROFILE = "folioview.holdings-snapshot-note.v1"
@@ -49,7 +49,6 @@ _NOTE_DOC_FIELDS = frozenset(
 )
 
 router = APIRouter(prefix="/api/v3/holdings/sources", route_class=PrivateRoute)
-Owner = Annotated[CurrentUser, Depends(require_google_user)]
 Service = Annotated[PortfolioService, Depends(get_service)]
 
 
@@ -290,7 +289,9 @@ def write_note(
 
 
 @router.post("/{source_id}/notes/query")
-async def owner_notes_query(source_id: str, request: Request, user: Owner, service: Service):
+async def owner_notes_query(
+    source_id: str, request: Request, user: HoldingsReadOwner, service: Service
+):
     _invoke(lambda: _check_headers(request))
     if request.headers.getlist("content-type") != ["application/json"]:
         raise HTTPException(415, {"code": "unsupported_media_type"})
@@ -303,7 +304,11 @@ async def owner_notes_query(source_id: str, request: Request, user: Owner, servi
 
 @router.put("/{source_id}/snapshots/{snapshot_id}/note")
 async def owner_note_write(
-    source_id: str, snapshot_id: str, request: Request, user: Owner, service: Service
+    source_id: str,
+    snapshot_id: str,
+    request: Request,
+    user: HoldingsWriteOwner,
+    service: Service,
 ):
     _invoke(lambda: _check_headers(request))
     if request.headers.getlist("content-type") != ["application/json"]:

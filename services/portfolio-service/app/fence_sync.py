@@ -23,10 +23,11 @@ from folioview_shared.encrypted.schema import validate_schema
 from folioview_shared.http import PrivateRoute
 from folioview_shared.identity import owner_key
 
-from .api import Owner, Service, _invoke, _read_json, _transport
+from .api import Service, _invoke, _read_json, _transport
 from .authority_sync import _origin, user_authority_origin
 from .holdings import PortfolioError
 from .lifecycle import public_mutation
+from .permissions import HoldingsWriteOwner
 
 MAX_ACK_BYTES = 8192
 DELIVERY_TIMEOUT_SECONDS = 12
@@ -283,7 +284,11 @@ router = APIRouter(prefix="/api/v2/holdings/sources", route_class=PrivateRoute)
 
 @router.post("/{source_id}/operations/{operation_id}/synchronize-revision")
 async def synchronize_revision(
-    source_id: str, operation_id: str, request: Request, user: Owner, service: Service
+    source_id: str,
+    operation_id: str,
+    request: Request,
+    user: HoldingsWriteOwner,
+    service: Service,
 ):
     _invoke(lambda: _transport(request))
     if request.headers.getlist("content-type") != ["application/json"]:
@@ -306,7 +311,11 @@ async def synchronize_revision(
 
 @router.post("/{source_id}/mutations/{operation_id}/synchronize")
 async def synchronize_mutation(
-    source_id: str, operation_id: str, request: Request, user: Owner, service: Service
+    source_id: str,
+    operation_id: str,
+    request: Request,
+    user: HoldingsWriteOwner,
+    service: Service,
 ):
     _invoke(lambda: _transport(request))
     if request.headers.getlist("content-type") != ["application/json"]:
