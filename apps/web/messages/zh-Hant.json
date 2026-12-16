@@ -5,6 +5,7 @@
     "skip": "跳到圖表",
     "home": "Foliocrew 首頁",
     "primary": "工作台導航",
+    "users": "用戶管理",
     "markets": "行情",
     "settings": "設定",
     "workspace": "你的投資工作台",
@@ -202,9 +203,39 @@
     "signOut": "退出失敗，請重試。",
     "unknown": "操作未完成，請稍後重試。"
   },
-  "settings": {
+  "users": {
+    "title": "用戶管理",
+    "subtitle": "檢視工作區全部使用者、管理平台 Gemini 無限額度與邀請。",
+    "directoryHeading": "全部使用者",
+    "refreshUsers": "重新整理使用者清單",
+    "loadingUsers": "正在載入使用者清單…",
+    "emptyUsers": "目前沒有工作區使用者。",
+    "moreUsers": "顯示更多使用者",
+    "loadFailed": "載入使用者清單失敗，請再試一次。",
+    "updateFailed": "更新使用者權限失敗，請再試一次。",
+    "versionConflict": "該使用者的權限剛才已變更，已自動重新整理清單，請確認後再試。",
+    "youBadge": "目前帳號",
+    "joinedAt": "加入時間：{date}",
+    "lastSignInAt": "最近登入：{date}",
+    "neverSignedIn": "尚無紀錄",
+    "source": {
+      "admin": "管理員",
+      "invited": "受邀註冊",
+      "pre_invitation": "歷史使用者"
+    },
+    "geminiUnlimitedOn": "Gemini 無限額度",
+    "geminiStandard": "標準 Gemini 額度",
+    "grantUnlimited": "開啟無限 Gemini 額度",
+    "revokeUnlimited": "關閉無限 Gemini 額度",
+    "grantUnlimitedFor": "為 {email} 開啟平台內部 Gemini 無限額度",
+    "revokeUnlimitedFor": "關閉 {email} 的平台內部 Gemini 無限額度",
+    "confirmGrantUnlimited": "確認為 {email} 開啟平台內部 Gemini 無限額度？",
+    "confirmRevokeUnlimited": "確認關閉 {email} 的平台內部 Gemini 無限額度？",
+    "updatingPermissions": "正在更新權限…",
+    "permissionUpdated": "{email} · {status}",
+    "cancel": "取消",
     "invitations": {
-      "title": "使用者管理",
+      "title": "邀請與申請",
       "inviteUser": "邀請使用者",
       "email": "主要 Gmail 地址",
       "review": "核對邀請",
@@ -262,7 +293,9 @@
         "expired": "已過期",
         "revoked": "已撤銷"
       }
-    },
+    }
+  },
+  "settings": {
     "eyebrow": "你的工作台",
     "title": "設定",
     "description": "讓 Foliocrew 更符合你的使用習慣。",
@@ -1794,6 +1827,7 @@
     "claudeStatusNeedsRelink": "Claude 自動喚醒觸發器已失效，請於下方重新貼上 curl 指令，或回到對話中手動繼續。",
     "claudeStatusNeedsSubscription": "雲端自動喚醒需要 Claude Pro / Max；你仍可在對話中傳送口令執行或設定個人 API 金鑰。",
     "geminiTrialQuota": "本月剩餘免費試用 {remaining} / {limit} 次（{model}）",
+    "geminiTrialUnlimited": "已開啟平台內部 Gemini 無限額度（{model}）。",
     "geminiTrialGlobalExhausted": "本月平台共享免費試用額度已達上限，下月初自動重設，或於下方新增你的個人 API 金鑰。",
     "geminiTrialEnable": "啟用免費 Gemini 試用",
     "geminiTrialActive": "已將免費 Gemini 試用設為預設執行方式。"
@@ -1974,7 +2008,8 @@
     "routes": {
       "mcp": "MCP 訂閱（無額外 API 費用）",
       "api_key": "個人 API Key（單獨計費）",
-      "platform_trial": "平台試用（本月剩餘 {remaining}/{limit} 次）"
+      "platform_trial": "平台試用（本月剩餘 {remaining}/{limit} 次）",
+      "platform_trial_unlimited": "平台內部 Gemini（無限額度）"
     },
     "executionRoute": "執行通道",
     "executionRouteFor": "{provider} 執行通道",
@@ -2136,6 +2171,7 @@
       "readySummary": {
         "api_key": "伺服器個人 API Key 自動喚醒已就緒（{model}）。",
         "platform_trial": "平台免費試用自動喚醒已就緒（本月剩餘 {remaining}/{limit} 次）。",
+        "platform_trial_unlimited": "平台內部 Gemini 自動喚醒已就緒（無限額度）。",
         "chatgpt_work": "ChatGPT Work 背景自動喚醒已驗證。",
         "claude_routine": "Claude Routine 背景自動喚醒已設定。",
         "agent_reported": "Agent 已回報啟用定時執行計劃。",

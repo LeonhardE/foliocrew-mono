@@ -7,6 +7,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { usePreferences } from "@/components/PreferencesProvider";
 import { MANUAL_MARKET_PATH, useAuth, type OwnerConfigStatus } from "./AuthProvider";
 import {
+  UserManagementPanel,
   SettingsPanel,
   ResourcesPanel,
   HoldingsHistoryPanel,
@@ -104,8 +105,10 @@ export default function WorkspaceShell() {
   const pathname = usePathname();
   const {
     agentHubConfigured,
+    canManageUsers,
     ownerConfigStatus,
     ownerCapabilities,
+    permissionsLoaded,
     privateWorkspaceAvailable,
     status: authStatus,
     requestPrivate,
@@ -113,13 +116,23 @@ export default function WorkspaceShell() {
   } = useAuth();
   const requestedView = workspaceView(pathname) ?? "markets";
   const privateNavigationDisabled = privateWorkspaceAvailable === false;
+  const usersTabVisible =
+    authStatus === "authenticated" && !privateNavigationDisabled && Boolean(canManageUsers);
+  const checkingUsersAccess =
+    requestedView === "users" &&
+    (["loading", "verifying", "signing-in"].includes(authStatus) ||
+      (authStatus === "authenticated" && !permissionsLoaded));
+  const unauthorizedUsersView =
+    requestedView === "users" && !checkingUsersAccess && !usersTabVisible;
   const blockedView = privateNavigationDisabled && requestedView !== "markets";
   const checkingAccess =
-    blockedView &&
-    (ownerConfigStatus === "loading" ||
-      ["loading", "verifying", "signing-in"].includes(authStatus));
+    checkingUsersAccess ||
+    (blockedView &&
+      (ownerConfigStatus === "loading" ||
+        ["loading", "verifying", "signing-in"].includes(authStatus)));
   const routeView = requestedView === "inbox" ? "tasks" : requestedView;
-  const navigationView = blockedView && !checkingAccess ? "markets" : routeView;
+  const navigationView =
+    (blockedView || unauthorizedUsersView) && !checkingAccess ? "markets" : routeView;
   const activeView = checkingAccess ? null : navigationView;
   const visited = useRef(new Set<WorkspaceView>());
   if (activeView) visited.current.add(activeView);
@@ -128,7 +141,9 @@ export default function WorkspaceShell() {
   const signedInOwner = authStatus === "authenticated" ? sessionKey : null;
   const liveSyncOwner = useRef(signedInOwner);
   liveSyncOwner.current = signedInOwner;
-  if (activeView && activeView !== "markets") privateOwner.current = signedInOwner;
+  if (activeView && activeView !== "markets" && activeView !== "users") {
+    privateOwner.current = signedInOwner;
+  }
   const [resourceSync, setResourceSync] = useState<ResourceSyncEntry[]>([]);
   const [marketWatchlistSave, setMarketWatchlistSave] = useState<{
     owner: string;
@@ -550,6 +565,11 @@ export default function WorkspaceShell() {
       if (frame !== undefined) window.cancelAnimationFrame?.(frame);
     };
   }, [navigationView]);
+  useEffect(() => {
+    if (unauthorizedUsersView && pathname === "/users") {
+      window.history.replaceState(null, "", workspaceHref("markets"));
+    }
+  }, [unauthorizedUsersView, pathname]);
   const [taskRequest, setTaskRequest] = useState<TaskRequest | null>(null);
   const taskRequestSerial = useRef(0);
   useEffect(() => setTaskRequest(null), [encryptedWorkspace.owner]);
@@ -692,7 +712,8 @@ export default function WorkspaceShell() {
         : "loading",
   });
   const navigate = (view: WorkspaceView, intent: "page" | "handoff" = "page") => {
-    if (privateNavigationDisabled && view !== "markets") return;
+    if ((privateNavigationDisabled && view !== "markets") || (view === "users" && !usersTabVisible))
+      return;
     markNavigation(intent === "page" ? view : null);
     scrollPositions.current[navigationView] = window.scrollY ?? 0;
     if (view !== "inbox") clearInboxResultLink();
@@ -954,13 +975,14 @@ export default function WorkspaceShell() {
       <WorkspaceSidebar
         activeView={navigationView === "resourcesHistory" ? "resources" : navigationView}
         privateNavigationDisabled={privateNavigationDisabled}
+        canManageUsers={usersTabVisible}
         onNavigate={navigate}
         workspace={encryptedWorkspace}
         onRequestInvite={openInviteRequest}
       />
       {!pickerOpen && activeView === "markets" && <WatchlistNotification watchlist={watchlist} />}
       <main className="workspace-content" id="workspace-content">
-        {blockedView && checkingAccess ? (
+        {(blockedView || checkingUsersAccess) && checkingAccess ? (
           <div className="workspace-session-loading" role="status" aria-live="polite">
             <span className="workspace-session-spinner" aria-hidden="true" />
             <span className="sr-only">{t("account.checking")}</span>
@@ -971,6 +993,11 @@ export default function WorkspaceShell() {
             onRequestInvite={() => setInviteRequestOpen(true)}
           />
         )}
+        <div className="workspace-page" hidden={activeView !== "users"}>
+          {usersTabVisible && visited.current.has("users") && (
+            <UserManagementPanel active={activeView === "users"} />
+          )}
+        </div>
         <div className="workspace-page" hidden={activeView !== "settings"}>
           {!privateNavigationDisabled && visited.current.has("settings") && (
             <SettingsPanel workspace={encryptedWorkspace} />

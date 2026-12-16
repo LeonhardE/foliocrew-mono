@@ -18,6 +18,7 @@ function nodes(tree, predicate) {
 function mountSidebar({
   mobile = false,
   privateNavigationDisabled = false,
+  canManageUsers = false,
   activeView = "markets",
 } = {}) {
   const cells = [];
@@ -122,6 +123,7 @@ function mountSidebar({
         tree = module.exports.WorkspaceSidebar({
           activeView,
           privateNavigationDisabled,
+          canManageUsers,
           onNavigate: (view) => {
             navigations.push(view);
             activeView = view;
@@ -371,4 +373,30 @@ test("resourcesHistory highlights Resources without adding a new top-level sideb
   assert.equal(button(tree, "Resources").props["aria-current"], "page");
   assert.equal(button(tree, "Markets").props["aria-current"], undefined);
   sidebar.unmount();
+});
+
+test("Users tab renders immediately above Markets only when canManageUsers is true and private navigation is enabled", () => {
+  const adminSidebar = mountSidebar({ canManageUsers: true });
+  const adminTree = adminSidebar.render();
+  const adminLinks = nodes(
+    adminTree,
+    (node) => node.type === "a" && Boolean(node.props?.href),
+  ).filter((node) => node.props["aria-label"] !== "Foliocrew home");
+  assert.deepEqual(
+    adminLinks.map((node) => [node.props["aria-label"], node.props.href]),
+    [
+      ["Users", "/users"],
+      ["Markets", "/market"],
+      ["Resources", "/resources"],
+      ["Tasks", "/tasks"],
+      ["Agent management", "/agents"],
+      ["Settings", "/settings"],
+    ],
+  );
+  adminSidebar.unmount();
+
+  const restrictedSidebar = mountSidebar({ canManageUsers: true, privateNavigationDisabled: true });
+  const restrictedTree = restrictedSidebar.render();
+  assert.equal(nodes(restrictedTree, (node) => node.props?.["aria-label"] === "Users").length, 0);
+  restrictedSidebar.unmount();
 });

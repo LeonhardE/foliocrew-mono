@@ -79,11 +79,20 @@ function configResponse(portfolio = true, agentHub = false, headers = {}) {
   });
 }
 
+function permissionsResponse(permissions = [], ownerSubject = "0".repeat(64), revision = 0) {
+  return {
+    ok: true,
+    status: 200,
+    json: async () => ({ ownerSubject, permissions, revision }),
+  };
+}
+
 function mountProvider({
   logout = async () => {},
   login = async () => {},
   fetchProfile = async () => profileResponse("a"),
   fetchOwnerConfig = async () => configResponse(),
+  fetchPermissions = async () => permissionsResponse(),
   env = {},
   hostname = "folioview.example.test",
   browser = true,
@@ -103,6 +112,7 @@ function mountProvider({
   const cells = [];
   const requests = [];
   const configRequests = [];
+  const permissionRequests = [];
   const timers = new Map();
   let timerId = 0;
   const auth = { currentUser: null };
@@ -180,6 +190,9 @@ function mountProvider({
     "@/lib/workspace-invitations": require("./resource-library-helpers.cjs").compile(
       "../lib/workspace-invitations.ts",
     ),
+    "@/lib/user-management": require("./resource-library-helpers.cjs").compile(
+      "../lib/user-management.ts",
+    ),
     "@/lib/holdings-view": require("./holdings-view-helpers.cjs"),
     "@/lib/holdings-history": require("./holdings-history-helpers.cjs"),
     "@/lib/task-detail-read": require("./task-overview-helpers.cjs").detail,
@@ -219,6 +232,10 @@ function mountProvider({
         configRequests.push(args);
         return fetchOwnerConfig(...args);
       }
+      if (typeof args[0] === "string" && args[0].endsWith("/api/v1/permissions/me")) {
+        permissionRequests.push(args);
+        return fetchPermissions(...args);
+      }
       requests.push(args);
       return fetchProfile(...args);
     },
@@ -247,6 +264,7 @@ function mountProvider({
     auth,
     requests,
     configRequests,
+    permissionRequests,
     state: render,
     emitUser: (next) => {
       auth.currentUser = next;
@@ -4261,6 +4279,85 @@ test("actual AuthProvider admits Portfolio holdings history query and rejects ma
       [seen[2].method, seen[2].url],
       ["PUT", "/api/private/portfolio" + noteWritePath],
     );
+  } finally {
+    h.unmount();
+  }
+});
+
+test("AuthProvider loads user permissions on sign-in with the verified token, fails closed on bad payload, clears on sign-out, and allowlists user-management routes", async () => {
+  let tokens = 0;
+  let permsPayload = permissionsResponse(
+    ["manage:users:*", "unlimited:gemini_quota:*", "write:profile:" + "a".repeat(64)],
+    "a".repeat(64),
+    3,
+  );
+  const seenUserMgmt = [];
+  const h = mountProvider({
+    fetchProfile: async (url) => {
+      if (typeof url === "string" && url.startsWith("/api/private/user-management")) {
+        seenUserMgmt.push(url);
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return profileResponse("a");
+    },
+    fetchPermissions: async () => permsPayload,
+  });
+  try {
+    h.emitUser({ uid: "a", getIdToken: async () => `tok-${++tokens}` });
+    await settle();
+    await settle();
+    assert.equal(tokens, 1, "initial sign-in reuses verified token for /api/v1/permissions/me");
+    assert.equal(h.permissionRequests.length, 1);
+    assert.equal(h.actions.status, "authenticated");
+    assert.equal(h.actions.permissionsLoaded, true);
+    assert.equal(h.actions.canManageUsers, true);
+    assert.equal(h.actions.hasUnlimitedGeminiQuota, true);
+
+    const key = h.actions.sessionKey;
+    const targetOwner = "b".repeat(64);
+    await h.actions.requestPrivate("user", "/api/private/user-management/users", key);
+    await h.actions.requestPrivate(
+      "user",
+      `/api/private/user-management/users/${targetOwner}/permissions`,
+      key,
+      {
+        method: "PUT",
+        json: { expectedRevision: 0, unlimitedGeminiQuota: true },
+      },
+    );
+    await assert.rejects(
+      h.actions.requestPrivate("user", "/api/private/user-management/users?evil=1", key),
+      /Invalid private API path/,
+    );
+    await assert.rejects(
+      h.actions.requestPrivate("user", "/api/private/user-management/users", key, {
+        method: "PUT",
+        json: { expectedRevision: 0, unlimitedGeminiQuota: true },
+      }),
+      /Invalid private API path/,
+    );
+    assert.deepEqual(seenUserMgmt, [
+      "/api/private/user-management/users",
+      `/api/private/user-management/users/${targetOwner}/permissions`,
+    ]);
+
+    permsPayload = {
+      ok: true,
+      status: 200,
+      json: async () => ({ ownerSubject: "bad", permissions: [], revision: 0 }),
+    };
+    await h.actions.refreshPermissions();
+    await settle();
+    assert.equal(h.actions.status, "authenticated");
+    assert.equal(h.actions.permissionsLoaded, true);
+    assert.equal(h.actions.canManageUsers, false);
+    assert.equal(h.actions.hasUnlimitedGeminiQuota, false);
+
+    h.emitUser(null);
+    await settle();
+    assert.equal(h.actions.permissionsLoaded, false);
+    assert.equal(h.actions.canManageUsers, false);
+    assert.deepEqual([...h.actions.permissions], []);
   } finally {
     h.unmount();
   }

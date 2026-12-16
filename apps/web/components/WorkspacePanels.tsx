@@ -16,6 +16,8 @@ import { InlineError, LoadingIndicator } from "./WorkspaceFeedback";
 
 // Literal local imports keep private editors and chart code out of the initial shell.
 const modules = {
+  users: () =>
+    import("./UserManagementPanel").then((m) => ({ default: m.default as ComponentType<any> })),
   settings: () =>
     import("./SettingsPanel").then((m) => ({ default: m.default as ComponentType<any> })),
   resources: () =>
@@ -177,6 +179,11 @@ function Panel({
       </Suspense>
     </WorkspaceModuleBoundary>
   );
+}
+export function UserManagementPanel(
+  props: ComponentProps<typeof import("./UserManagementPanel").default>,
+) {
+  return <Panel name="users" panelProps={props ?? {}} />;
 }
 export function SettingsPanel(props: ComponentProps<typeof import("./SettingsPanel").default>) {
   return <Panel name="settings" panelProps={props ?? {}} />;

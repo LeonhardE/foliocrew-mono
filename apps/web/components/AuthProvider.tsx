@@ -7,6 +7,13 @@ import {
 } from "@/lib/holdings-history";
 import { USER_RECOVERY_PROXY, userRecoveryRoute } from "@/lib/user-recovery-route";
 import { INVITATION_REQUIRED_MESSAGE, invitationRoute } from "@/lib/workspace-invitations";
+import {
+  PERMISSIONS_ME_PATH,
+  hasManageUsersPermission,
+  hasUnlimitedGeminiQuotaPermission,
+  readUserPermissionsSnapshot,
+  userManagementRoute,
+} from "@/lib/user-management";
 import { taskControlsRequest, taskDetailRequest } from "@/lib/task-detail-read";
 import { taskOverviewRequest } from "@/lib/task-overview-request";
 import {
@@ -680,6 +687,11 @@ type AuthContextValue = AuthState & {
   portfolioConfigured: boolean;
   agentHubConfigured: boolean;
   sessionKey: string | null;
+  permissions: readonly string[];
+  permissionsLoaded: boolean;
+  canManageUsers: boolean;
+  hasUnlimitedGeminiQuota: boolean;
+  refreshPermissions: () => Promise<void>;
   requestPrivate: (
     service: PrivateService,
     path: string,
@@ -703,6 +715,18 @@ type AuthContextValue = AuthState & {
   signIn: () => Promise<void>;
   signOut: () => Promise<void>;
   retry: () => Promise<void>;
+};
+
+type PermissionsState = {
+  sessionKey: string | null;
+  loaded: boolean;
+  permissions: readonly string[];
+};
+
+const emptyPermissions: PermissionsState = {
+  sessionKey: null,
+  loaded: false,
+  permissions: [],
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -777,6 +801,69 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (state.status !== "authenticated") preferenceReads.current.clear();
   }, [state.status]);
   const verifiedSessionRef = useRef<{ key: string; user: User } | null>(null);
+  const [permissionsState, setPermissionsState] = useState<PermissionsState>(emptyPermissions);
+  const permissionsRequestRef = useRef<AbortController | null>(null);
+  const permissionsGenerationRef = useRef(0);
+
+  const clearPermissions = useCallback(() => {
+    ++permissionsGenerationRef.current;
+    permissionsRequestRef.current?.abort();
+    permissionsRequestRef.current = null;
+    setPermissionsState(emptyPermissions);
+  }, []);
+
+  const loadPermissionsWithToken = useCallback(
+    async (token: string, targetSessionKey: string, preserveLoaded: boolean) => {
+      const permissionsGeneration = ++permissionsGenerationRef.current;
+      permissionsRequestRef.current?.abort();
+      const controller = new AbortController();
+      permissionsRequestRef.current = controller;
+      if (!preserveLoaded) {
+        setPermissionsState({ sessionKey: targetSessionKey, loaded: false, permissions: [] });
+      }
+      try {
+        const reply = await fetch(`${USER_API_BASE_URL}${PERMISSIONS_ME_PATH}`, {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: "no-store",
+          credentials: "omit",
+          redirect: "error",
+          referrerPolicy: "no-referrer",
+          signal: controller.signal,
+        });
+        if (
+          controller.signal.aborted ||
+          permissionsGeneration !== permissionsGenerationRef.current ||
+          verifiedSessionRef.current?.key !== targetSessionKey
+        ) {
+          return;
+        }
+        const payload = reply.ok ? await reply.json().catch(() => null) : null;
+        if (
+          controller.signal.aborted ||
+          permissionsGeneration !== permissionsGenerationRef.current ||
+          verifiedSessionRef.current?.key !== targetSessionKey
+        ) {
+          return;
+        }
+        const snapshot = readUserPermissionsSnapshot(payload);
+        setPermissionsState({
+          sessionKey: targetSessionKey,
+          loaded: true,
+          permissions: snapshot ? snapshot.permissions : [],
+        });
+      } catch {
+        if (
+          controller.signal.aborted ||
+          permissionsGeneration !== permissionsGenerationRef.current ||
+          verifiedSessionRef.current?.key !== targetSessionKey
+        ) {
+          return;
+        }
+        setPermissionsState({ sessionKey: targetSessionKey, loaded: true, permissions: [] });
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     // SSR and the first hydration render must expose the same capabilities.
@@ -784,78 +871,87 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setClientMounted(true);
   }, []);
 
-  const verifyUser = useCallback(async (user: User | null, forceRefresh = false) => {
-    // A refresh notification for the old user can arrive while sign-out is pending.
-    if (user && signingOutRef.current) return;
-    // Reverify token rotation without replacing the already verified SDK owner's
-    // session. A different User instance or explicit retry starts a new session.
-    const verified = verifiedSessionRef.current;
-    const retained =
-      !forceRefresh &&
-      user &&
-      verified?.user === user &&
-      firebaseUserRef.current === user &&
-      authRef.current?.currentUser === user
-        ? verified
-        : null;
-    const generation = ++generationRef.current;
-    if (!retained) verifiedSessionRef.current = null;
-    requestRef.current?.abort();
-    const controller = new AbortController();
-    requestRef.current = controller;
-    firebaseUserRef.current = user;
+  const verifyUser = useCallback(
+    async (user: User | null, forceRefresh = false) => {
+      // A refresh notification for the old user can arrive while sign-out is pending.
+      if (user && signingOutRef.current) return;
+      // Reverify token rotation without replacing the already verified SDK owner's
+      // session. A different User instance or explicit retry starts a new session.
+      const verified = verifiedSessionRef.current;
+      const retained =
+        !forceRefresh &&
+        user &&
+        verified?.user === user &&
+        firebaseUserRef.current === user &&
+        authRef.current?.currentUser === user
+          ? verified
+          : null;
+      const generation = ++generationRef.current;
+      if (!retained) verifiedSessionRef.current = null;
+      requestRef.current?.abort();
+      const controller = new AbortController();
+      requestRef.current = controller;
+      firebaseUserRef.current = user;
 
-    if (!user) {
-      setState(anonymousState);
-      return;
-    }
+      if (!user) {
+        clearPermissions();
+        setState(anonymousState);
+        return;
+      }
 
-    if (!retained)
-      setState({ status: "verifying", profile: null, error: null, hasFirebaseUser: true });
-    let message = "Could not verify your account. Please try again.";
-    let timedOut = false;
-    const timeout = window.setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-      if (generation === generationRef.current) {
-        verifiedSessionRef.current = null;
-        setState({
-          status: "error",
-          profile: null,
-          error: "Account verification took too long. Please try again.",
-          hasFirebaseUser: true,
+      if (!retained)
+        setState({ status: "verifying", profile: null, error: null, hasFirebaseUser: true });
+      let message = "Could not verify your account. Please try again.";
+      let timedOut = false;
+      const timeout = window.setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+        if (generation === generationRef.current) {
+          verifiedSessionRef.current = null;
+          clearPermissions();
+          setState({
+            status: "error",
+            profile: null,
+            error: "Account verification took too long. Please try again.",
+            hasFirebaseUser: true,
+          });
+        }
+      }, 15_000);
+      try {
+        const token = await user.getIdToken(forceRefresh);
+        if (generation !== generationRef.current || controller.signal.aborted) return;
+        const response = await fetch(`${USER_API_BASE_URL}/api/v1/me`, {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: "no-store",
+          credentials: "omit",
+          signal: controller.signal,
         });
+        if (response.status === 401) {
+          message = "Your session could not be verified. Sign out and sign in again.";
+        } else if (response.status === 403 && ownerConfigRef.current.flags.invitationRequired) {
+          message = INVITATION_MESSAGE;
+        } else if (response.status === 503) {
+          message = "Sign-in is temporarily unavailable. Please try again.";
+        }
+        if (!response.ok) throw new Error("Account verification failed");
+        const profile = readProfile(await response.json(), user.uid);
+        if (generation !== generationRef.current || controller.signal.aborted) return;
+        const session = retained ?? { key: `${user.uid}:${generation}`, user };
+        verifiedSessionRef.current = session;
+        setState({ status: "authenticated", profile, error: null, hasFirebaseUser: true });
+        void loadPermissionsWithToken(token, session.key, Boolean(retained));
+      } catch {
+        if (generation !== generationRef.current || (controller.signal.aborted && !timedOut))
+          return;
+        verifiedSessionRef.current = null;
+        clearPermissions();
+        setState({ status: "error", profile: null, error: message, hasFirebaseUser: true });
+      } finally {
+        window.clearTimeout(timeout);
       }
-    }, 15_000);
-    try {
-      const token = await user.getIdToken(forceRefresh);
-      if (generation !== generationRef.current || controller.signal.aborted) return;
-      const response = await fetch(`${USER_API_BASE_URL}/api/v1/me`, {
-        headers: { Authorization: `Bearer ${token}` },
-        cache: "no-store",
-        credentials: "omit",
-        signal: controller.signal,
-      });
-      if (response.status === 401) {
-        message = "Your session could not be verified. Sign out and sign in again.";
-      } else if (response.status === 403 && ownerConfigRef.current.flags.invitationRequired) {
-        message = INVITATION_MESSAGE;
-      } else if (response.status === 503) {
-        message = "Sign-in is temporarily unavailable. Please try again.";
-      }
-      if (!response.ok) throw new Error("Account verification failed");
-      const profile = readProfile(await response.json(), user.uid);
-      if (generation !== generationRef.current || controller.signal.aborted) return;
-      verifiedSessionRef.current = retained ?? { key: `${user.uid}:${generation}`, user };
-      setState({ status: "authenticated", profile, error: null, hasFirebaseUser: true });
-    } catch {
-      if (generation !== generationRef.current || (controller.signal.aborted && !timedOut)) return;
-      verifiedSessionRef.current = null;
-      setState({ status: "error", profile: null, error: message, hasFirebaseUser: true });
-    } finally {
-      window.clearTimeout(timeout);
-    }
-  }, []);
+    },
+    [clearPermissions, loadPermissionsWithToken],
+  );
 
   useEffect(() => {
     let active = true;
@@ -910,6 +1006,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             if (signingOutRef.current) return;
             ++generationRef.current;
             verifiedSessionRef.current = null;
+            clearPermissions();
             requestRef.current?.abort();
             firebaseUserRef.current = auth.currentUser;
             setState({
@@ -927,17 +1024,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       ++generationRef.current;
       verifiedSessionRef.current = null;
+      clearPermissions();
       requestRef.current?.abort();
       unsubscribe?.();
       authRef.current = null;
     };
-  }, [verifyUser]);
+  }, [clearPermissions, verifyUser]);
 
   const signIn = useCallback(async () => {
     const auth = authRef.current;
     if (!auth || signingOutRef.current) return;
     const generation = ++generationRef.current;
     verifiedSessionRef.current = null;
+    clearPermissions();
     requestRef.current?.abort();
     setState({ ...anonymousState, status: "signing-in" });
     const provider = new GoogleAuthProvider();
@@ -957,7 +1056,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         error: message,
       });
     }
-  }, []);
+  }, [clearPermissions]);
 
   const signOut = useCallback(async () => {
     const auth = authRef.current;
@@ -965,6 +1064,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     signingOutRef.current = true;
     const generation = ++generationRef.current;
     verifiedSessionRef.current = null;
+    clearPermissions();
     requestRef.current?.abort();
     // Clear verified identity immediately, before the asynchronous SDK operation.
     setState({ status: "signing-out", profile: null, error: null, hasFirebaseUser: true });
@@ -986,12 +1086,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } finally {
       signingOutRef.current = false;
     }
-  }, []);
+  }, [clearPermissions]);
 
   const retry = useCallback(async () => {
     if (firebaseUserRef.current) await verifyUser(firebaseUserRef.current, true);
     else await signIn();
   }, [signIn, verifyUser]);
+
+  const refreshPermissions = useCallback(async () => {
+    const session = verifiedSessionRef.current;
+    if (!session || signingOutRef.current) return;
+    try {
+      const token = await session.user.getIdToken();
+      if (verifiedSessionRef.current !== session || signingOutRef.current) return;
+      await loadPermissionsWithToken(token, session.key, true);
+    } catch {
+      // Keep the last known permissions state if token lookup fails.
+    }
+  }, [loadPermissionsWithToken]);
 
   const requestPrivate = useCallback(async function requestPrivate(
     service: PrivateService,
@@ -1081,6 +1193,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } else if (service === "user" && invitationRoute(path, method) !== null) {
       origin = "";
       maxBodyBytes = 512;
+    } else if (service === "user" && userManagementRoute(path, method) !== null) {
+      if (
+        Object.keys(options.headers ?? {}).length ||
+        (method !== "PUT" && options.json !== undefined)
+      ) {
+        throw new Error("Invalid private API request");
+      }
+      origin = "";
+      maxBodyBytes = 512;
     } else if (recoveryRead) {
       if (
         !exact(options.json, recoveryRead.keys) ||
@@ -1148,6 +1269,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const preferencesPath = Boolean(preferenceSection) || unifiedPreferences;
       const followsPath = service === "user" && path === "/api/v1/channel-follows";
       const fxPath = service === "user" && path === FX_FOLLOWS_PATH;
+      const permissionsMePath = service === "user" && path === PERMISSIONS_ME_PATH;
       const jsonPath = preferencesPath || followsPath || fxPath;
       const watchlistPath =
         /^\/api\/v1\/watchlist(?:\/[A-Z][A-Z0-9]{0,9}(?:[.-][A-Z0-9]{1,3})?)?(?:\?includeRevision=true)?$/.test(
@@ -1155,11 +1277,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         );
       if (
         (service !== "user" && service !== "config") ||
-        (service === "user" && !watchlistPath && !followsPath && !fxPath) ||
+        (service === "user" && !watchlistPath && !followsPath && !fxPath && !permissionsMePath) ||
         (service === "config" && !preferencesPath)
       )
         throw new Error("Invalid private API path");
       if (
+        (permissionsMePath && method !== "GET") ||
         !["GET", "PUT", "DELETE"].includes(method) ||
         Object.keys(options.headers ?? {}).length ||
         (options.json !== undefined && (!jsonPath || method !== "PUT")) ||
@@ -1238,6 +1361,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const invalidateSession = () => {
       ++generationRef.current;
       verifiedSessionRef.current = null;
+      clearPermissions();
       preferenceReads.current.clear();
       requestRef.current?.abort();
       setState({
@@ -1520,8 +1644,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [],
   );
 
-  const value = useMemo(
-    () => ({
+  const value = useMemo(() => {
+    const activeSessionKey =
+      state.status === "authenticated" ? (verifiedSessionRef.current?.key ?? null) : null;
+    const activePermissions =
+      activeSessionKey !== null && permissionsState.sessionKey === activeSessionKey
+        ? permissionsState.permissions
+        : [];
+    const activePermissionsLoaded =
+      activeSessionKey !== null &&
+      permissionsState.sessionKey === activeSessionKey &&
+      permissionsState.loaded;
+    return {
       ...state,
       ownerConfigStatus: ownerConfig.status,
       privateWorkspaceAvailable:
@@ -1534,27 +1668,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       agentHubConfigured:
         (ownerConfig.status === "ready" && ownerConfig.flags.agentHub) ||
         (clientMounted && developmentEncryptedOrigin("agent-hub") !== null),
-      sessionKey:
-        state.status === "authenticated" ? (verifiedSessionRef.current?.key ?? null) : null,
+      sessionKey: activeSessionKey,
+      permissions: activePermissions,
+      permissionsLoaded: activePermissionsLoaded,
+      canManageUsers: hasManageUsersPermission(activePermissions),
+      hasUnlimitedGeminiQuota: hasUnlimitedGeminiQuotaPermission(activePermissions),
+      refreshPermissions,
       requestPrivate,
       requestNativeAccount,
       requestMcpV4Authorization,
       signIn,
       signOut,
       retry,
-    }),
-    [
-      clientMounted,
-      state,
-      ownerConfig,
-      requestPrivate,
-      requestNativeAccount,
-      requestMcpV4Authorization,
-      signIn,
-      signOut,
-      retry,
-    ],
-  );
+    };
+  }, [
+    clientMounted,
+    state,
+    ownerConfig,
+    permissionsState,
+    refreshPermissions,
+    requestPrivate,
+    requestNativeAccount,
+    requestMcpV4Authorization,
+    signIn,
+    signOut,
+    retry,
+  ]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 

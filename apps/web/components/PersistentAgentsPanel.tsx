@@ -847,10 +847,13 @@ export function PersistentAgentsPanel({
                   : (group.accountStep ?? providerStatus);
           const badgeKey = checkingPasskey ? "loading" : needsPasskey ? "passkeyRequired" : value;
           const geminiTrial = group.provider === "gemini" ? (model.geminiTrial ?? null) : null;
+          const isTrialUnlimited = Boolean(geminiTrial?.enabled && geminiTrial.unlimited === true);
           const effectiveTrialRemaining = geminiTrial
-            ? geminiTrial.globalExhausted
-              ? 0
-              : geminiTrial.remainingRuns
+            ? isTrialUnlimited
+              ? Number.MAX_SAFE_INTEGER
+              : geminiTrial.globalExhausted
+                ? 0
+                : geminiTrial.remainingRuns
             : 0;
           const activeRoute: ExecutionRoute =
             group.preferredRoute && (!isGemini || group.preferredRoute !== "mcp")
@@ -917,15 +920,25 @@ export function PersistentAgentsPanel({
                 )}
               {geminiTrial && showProviderDetails && geminiTrial.enabled && (
                 <div className={styles.quotaBox}>
-                  <p className={styles.note}>
-                    {t("geminiTrialQuota", {
-                      remaining: effectiveTrialRemaining,
-                      limit: geminiTrial.userLimit,
-                      model: geminiTrial.model,
-                    })}
-                  </p>
-                  {geminiTrial.globalExhausted && (
-                    <p className={styles.fallbackNotice}>{t("geminiTrialGlobalExhausted")}</p>
+                  {isTrialUnlimited ? (
+                    <p className={styles.note}>
+                      {t("geminiTrialUnlimited", {
+                        model: geminiTrial.model,
+                      })}
+                    </p>
+                  ) : (
+                    <>
+                      <p className={styles.note}>
+                        {t("geminiTrialQuota", {
+                          remaining: effectiveTrialRemaining,
+                          limit: geminiTrial.userLimit,
+                          model: geminiTrial.model,
+                        })}
+                      </p>
+                      {geminiTrial.globalExhausted && (
+                        <p className={styles.fallbackNotice}>{t("geminiTrialGlobalExhausted")}</p>
+                      )}
+                    </>
                   )}
                 </div>
               )}
@@ -1074,8 +1087,8 @@ export function PersistentAgentsPanel({
                       disabled={
                         !canChangeConnection ||
                         !workspace.canWriteState ||
-                        geminiTrial.exhausted ||
-                        geminiTrial.globalExhausted
+                        (!isTrialUnlimited &&
+                          (geminiTrial.exhausted || geminiTrial.globalExhausted))
                       }
                       onClick={() => {
                         setActionBusyProvider("gemini");
