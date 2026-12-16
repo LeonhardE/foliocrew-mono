@@ -105,3 +105,7 @@ guards and malformed/mixed-instance inputs. Existing Config service tests exerci
 storage, authentication failures, bounded bodies, conflict handling and emulator refusal. They do
 not connect to accounts, production state or cloud services. Full repository checks and review of
 a complete unchanged production plan remain required after integration with the shared foundation.
+
+## Settings permission enforcement
+
+The optional `user_permission_origin` and `enforce_permissions` variables (declared with consumer marker `permission-enforcement.consumer.json`) inject `USER_PERMISSION_ORIGIN` (the exact numbered `user-api` Run origin in Config's region) and `FOLIOCREW_ENFORCE_PERMISSIONS = "1"` on `config-api` once `INF-033` allowlists `config-api` on `user-api`. Both default unset/false so staged rollout plans produce no unintended environment diffs prior to activation.

@@ -3,6 +3,12 @@ locals {
   region               = var.deployment.region
   existing_config_uid  = var.deployment.existing_service_uid
   browser_cors_origins = join(",", concat([var.deployment.web_origin], var.browser_origin_aliases))
+  environment = merge({
+    CORS_ORIGINS         = local.browser_cors_origins
+    FIREBASE_PROJECT_ID  = local.project_id
+    FIRESTORE_DATABASE   = "(default)"
+    CONFIG_STORE_BACKEND = "firestore"
+  }, var.require_workspace_admission ? { FOLIOCREW_REQUIRE_ADMISSION_CLAIM = "1" } : {}, local.permission_enforcement_environment)
   service_configuration = {
     port                  = 8080
     memory                = "512Mi"
@@ -58,12 +64,7 @@ module "config" {
   service_max_instances = local.service_configuration.service_max_instances
   ingress               = local.service_configuration.ingress
 
-  environment = merge({
-    CORS_ORIGINS         = local.browser_cors_origins
-    FIREBASE_PROJECT_ID  = local.project_id
-    FIRESTORE_DATABASE   = "(default)"
-    CONFIG_STORE_BACKEND = "firestore"
-  }, var.require_workspace_admission ? { FOLIOCREW_REQUIRE_ADMISSION_CLAIM = "1" } : {})
+  environment        = local.environment
   secret_environment = {}
 
   # Public invocation already uses invokerIamDisabled=true. Do not add an

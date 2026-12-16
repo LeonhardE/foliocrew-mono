@@ -64,7 +64,9 @@ run "adopt_existing_config_and_preserve_external_access_and_service_cap" {
       output.adoption_boundary.uid == local.existing_config_uid &&
       output.adoption_boundary.invoker_iam_disabled &&
       output.adoption_boundary.service_max_instances == 1 &&
-      local.browser_cors_origins == var.deployment.web_origin
+      local.browser_cors_origins == var.deployment.web_origin &&
+      !contains(keys(local.environment), "USER_PERMISSION_ORIGIN") &&
+      !contains(keys(local.environment), "FOLIOCREW_ENFORCE_PERMISSIONS")
     )
     error_message = "The Config root must retain its existing service identity, runtime, public invocation mode, and service-wide instance cap."
   }
@@ -524,4 +526,49 @@ run "reject_null_web_origin" {
     }
   }
   expect_failures = [var.deployment]
+}
+
+run "enable_permission_enforcement_with_exact_user_origin" {
+  command = plan
+  variables {
+    user_permission_origin = "https://user-api-630815932903.asia-northeast1.run.app"
+    enforce_permissions    = true
+  }
+
+  assert {
+    condition = (
+      local.environment.USER_PERMISSION_ORIGIN == "https://user-api-630815932903.asia-northeast1.run.app" &&
+      local.environment.FOLIOCREW_ENFORCE_PERMISSIONS == "1"
+    )
+    error_message = "Config must inject USER_PERMISSION_ORIGIN and FOLIOCREW_ENFORCE_PERMISSIONS when permission enforcement is enabled."
+  }
+}
+
+run "reject_enforce_permissions_without_user_origin" {
+  command = plan
+  variables {
+    enforce_permissions = true
+  }
+
+  expect_failures = [var.enforce_permissions]
+}
+
+run "reject_wrong_region_user_permission_origin" {
+  command = plan
+  variables {
+    user_permission_origin = "https://user-api-630815932903.us-central1.run.app"
+    enforce_permissions    = true
+  }
+
+  expect_failures = [var.user_permission_origin]
+}
+
+run "reject_non_numbered_user_permission_origin" {
+  command = plan
+  variables {
+    user_permission_origin = "https://user.example.invalid"
+    enforce_permissions    = true
+  }
+
+  expect_failures = [var.user_permission_origin]
 }
