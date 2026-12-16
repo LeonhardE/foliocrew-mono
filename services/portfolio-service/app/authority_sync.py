@@ -18,7 +18,6 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
-from folioview_shared.auth import CurrentUser, require_google_user
 from folioview_shared.encrypted.constants import CONTRACT_VERSION, MAX_READ_BYTES
 from folioview_shared.encrypted.errors import ContractError
 from folioview_shared.encrypted.jsonutil import canonical_json, strict_json_loads
@@ -36,6 +35,7 @@ from folioview_shared.identity import owner_key
 from .api import _invoke, _read_json, _transport, get_service
 from .erasure import authority_generation
 from .holdings import PortfolioService
+from .permissions import HoldingsWriteOwner
 
 MAX_AUTHORITY_BYTES = MAX_READ_BYTES
 USER_AUTHORITY_PATH = "/internal/v2/private-resources/portfolio-authority/read"
@@ -285,14 +285,17 @@ def get_authority_client():
 
 
 router = APIRouter(prefix="/api/v2/holdings/sources", route_class=PrivateRoute)
-Owner = Annotated[CurrentUser, Depends(require_google_user)]
 Service = Annotated[PortfolioService, Depends(get_service)]
 Client = Annotated[HubAuthorityClient, Depends(get_authority_client)]
 
 
 @router.post("/{source_id}/authority-sync")
 async def synchronize(
-    source_id: str, request: Request, user: Owner, service: Service, client: Client
+    source_id: str,
+    request: Request,
+    user: HoldingsWriteOwner,
+    service: Service,
+    client: Client,
 ):
     _invoke(lambda: _transport(request))
     if request.headers.getlist("content-type") != ["application/json"]:

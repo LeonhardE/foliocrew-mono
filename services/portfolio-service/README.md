@@ -6,8 +6,12 @@ currency validation, previews, deduplication hints and encryption belong to the 
 Accepting ciphertext does not mean the backend checked financial accuracy or the ciphertext AEAD tag.
 
 `GET /health` remains independent of credentials, storage and other services. Private routes verify
-the configured project's Firebase Google ID token with revocation checking and derive ownership
-from its verified UID. All private successes and failures use `Cache-Control: no-store`.
+the configured project's Firebase Google ID token with revocation checking, derive ownership
+from its verified UID, and enforce fine-grained `read:holdings:{owner}` /
+`write:holdings:{owner}` permissions (`write` implies `read`, explicit `read` bindings on
+`POST .../view/query`, `.../history/query`, `.../notes/query`, fail-closed via
+`PORTFOLIO_USER_AUTHORITY_ORIGIN` or `PORTFOLIO_USER_PERMISSION_ORIGIN`). All private
+successes and failures use `Cache-Control: no-store`.
 
 ## HTTP contract
 

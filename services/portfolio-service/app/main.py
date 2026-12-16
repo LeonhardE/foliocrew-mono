@@ -1,10 +1,14 @@
 """Owner-only encrypted holdings storage without a brokerage connection."""
 
+import asyncio
 import os
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
 
 from folioview_shared.auth import warm_firebase_app
 from folioview_shared.http import create_app
-from folioview_shared.warmup import make_startup_lifespan
+from folioview_shared.warmup import run_startup_warmup
 
 from .api import router as holdings_router
 from .authority_sync import router as authority_router
@@ -13,6 +17,7 @@ from .fence_sync import router as fence_router
 from .history import router as history_router
 from .notes import router as notes_router
 from .owner_view import router as owner_view_router
+from .permissions import clear_permission_client_cache
 from .resource_api import get_delegation_verifier
 from .resource_api import router as resources_router
 from .store import get_store
@@ -46,6 +51,20 @@ def _warm_delegation() -> bool:
     return bool(caller_ok and keys_ok)
 
 
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    await asyncio.to_thread(
+        run_startup_warmup,
+        lambda: warm_firebase_app(),
+        lambda: _warm_store(),
+        lambda: _warm_delegation(),
+    )
+    try:
+        yield
+    finally:
+        clear_permission_client_cache()
+
+
 app = create_app(
     "FolioView Portfolio API",
     private=True,
@@ -55,11 +74,7 @@ app = create_app(
         "Encrypted owner holdings snapshots. "
         "No brokerage login or browser-supplied authority enrollment API."
     ),
-    lifespan=make_startup_lifespan(
-        lambda: warm_firebase_app(),
-        lambda: _warm_store(),
-        lambda: _warm_delegation(),
-    ),
+    lifespan=_lifespan,
 )
 app.include_router(holdings_router)
 app.include_router(authority_router)
