@@ -37,6 +37,7 @@ from .resources import (
     read_list_bindings,
     read_list_catalogue,
 )
+from .user_permissions import require_user_permission
 
 MAX_BODY_BYTES = 131_072
 Kind = Literal["watchlist", "channel_follows"]
@@ -295,7 +296,11 @@ Store = Annotated[UserResourceStore, Depends(get_resource_store)]
 Principal = Annotated[DelegatedPrincipal, Depends(delegated_metadata)]
 
 
-@public.post("", status_code=201)
+@public.post(
+    "",
+    status_code=201,
+    dependencies=[Depends(require_user_permission("write", "watchlists"))],
+)
 async def initialize_resource(request: Request, user: User, store: Store):
     update = await body(request, InitializeResource)
     try:

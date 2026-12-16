@@ -11,6 +11,8 @@ from folioview_shared.warmup import make_startup_lifespan
 
 from .channel_follows import router as channel_follows_router
 from .fx_follows import router as fx_follows_router
+from .permission_internal import configured_permission_callers
+from .permission_internal import router as internal_permissions_router
 from .private_resources.api import (
     HUB_AUTHORITY_PATH,
     configured_owner_proxy,
@@ -25,6 +27,11 @@ from .resource_api import V2MetadataErrors, configured_verifier
 from .resource_api import internal as metadata_router
 from .resource_api import public as initialization_router
 from .resources import get_resource_store
+from .user_permissions import (
+    permissions_router,
+    require_user_permission,
+    user_management_router,
+)
 from .watchlist import router as watchlist_router
 from .workspace_invitations import internal as invitation_admission_router
 from .workspace_invitations import require_workspace_member
@@ -65,6 +72,13 @@ def _warm_callers() -> bool:
         auth_verifier._caller.warm()
         auth_verifier._keys.warm()
         warmed = True
+    portfolio_caller = os.getenv("USER_PRIVATE_PORTFOLIO_CALLER", "")
+    permission_callers = os.getenv("USER_TRUSTED_PERMISSION_CALLERS", "")
+    if svc_aud and (hub_callers or portfolio_caller or permission_callers):
+        configured_permission_callers(
+            svc_aud, hub_callers, portfolio_caller, permission_callers
+        ).warm()
+        warmed = True
     return warmed
 
 
@@ -88,6 +102,9 @@ app.include_router(initialization_router, dependencies=workspace_access)
 app.include_router(metadata_router)
 app.include_router(private_resources_router, dependencies=workspace_access)
 app.include_router(private_resource_internal_router)
+app.include_router(permissions_router, dependencies=workspace_access)
+app.include_router(user_management_router)
+app.include_router(internal_permissions_router)
 app.include_router(workspace_invitations_router)
 app.include_router(invitation_admission_router)
 
@@ -97,6 +114,10 @@ def health() -> dict[str, str]:
     return {"status": "ok", "service": "user"}
 
 
-@app.get("/api/v1/me", response_model=CurrentUser, dependencies=workspace_access)
+@app.get(
+    "/api/v1/me",
+    response_model=CurrentUser,
+    dependencies=[*workspace_access, Depends(require_user_permission("read", "profile"))],
+)
 def current_user(user: Annotated[CurrentUser, Depends(require_google_user)]) -> CurrentUser:
     return user

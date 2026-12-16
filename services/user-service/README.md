@@ -202,3 +202,10 @@ Internal routes serve bounded access-request intake (`/internal/v2/workspace-inv
 ## Private resource authority and recovery
 
 `/api/v3/private-resources/vaults/*` provides owner-authorized recovery evidence, paginated registry history, current vault/directory reads, encrypted source display names, archive lifecycle transitions, holdings source registrations, key renewals, and registry advancement (`private_resources/api.py`), paired with internal report-source, fence, and source-revision routes. See [Private resource recovery evidence](docs/private-resource-recovery.md) and [Consistent source reads](docs/read-batches.md).
+
+## Fine-grained user permissions and directory
+
+- `GET /api/v1/permissions/me` returns `{ownerSubject, permissions, revision}` for the verified caller (`read:profile:{owner}`).
+- `GET /api/v1/user-management/users` and `PUT /api/v1/user-management/users/{owner}/permissions` require `manage:users:*` (bound exclusively to `FOLIOCREW_INVITATION_ADMIN_UID`), reconcile `user_workspace_members` and `user_permissions` with Firebase Auth (`firebase_admin.auth.list_users`), and allow the administrator to toggle `unlimited:gemini_quota:*` for any user (including their own account) with `expectedRevision` optimistic concurrency.
+- `POST /internal/v2/permissions/query` verifies `X-FolioView-Contract: folioview.agent-workspace.v2.0` and Google OIDC caller tokens against `USER_TRUSTED_HUB_CALLERS`, `USER_PRIVATE_PORTFOLIO_CALLER`, and optional `USER_TRUSTED_PERMISSION_CALLERS`.
+- All User private routes enforce explicit `{action}:{resource}:{owner}` permissions (`profile`, `watchlists`, `vault`, `users`), `app/account_erasure.py` includes `user_permissions` in `fixed_keys()`, and `python -m app.backfill_user_permissions` backfills member directory and default permissions idempotently without overwriting toggled `unlimited:gemini_quota:*` flags.

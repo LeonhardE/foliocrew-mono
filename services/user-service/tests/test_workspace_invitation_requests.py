@@ -225,7 +225,7 @@ class WorkspaceInvitationRequestDeliveryTests(unittest.TestCase):
         self.assertEqual(payload["from"], delivery.INVITATION_FROM)
         self.assertEqual(payload["to"], [ADMIN_EMAIL])
         self.assertIn(REQUESTER_EMAIL, payload["subject"])
-        self.assertIn("https://hub.foliocrew.app/settings", payload["text"])
+        self.assertIn("https://hub.foliocrew.app/users", payload["text"])
         self.assertIn("Interested in portfolio analysis", payload["text"])
         self.assertIn("UTC", payload["text"])
 
@@ -234,7 +234,7 @@ class WorkspaceInvitationRequestDeliveryTests(unittest.TestCase):
         delivery.send_invitation_request_alert(ADMIN_EMAIL, REQUESTER_EMAIL, "", NOW, "req-key-2")
         payload = json.loads(self.transport.return_value.request.call_args.args[2])
         self.assertTrue(payload["subject"].startswith("[Staging] "))
-        self.assertIn("https://fixture-invite-staging.web.app/settings", payload["text"])
+        self.assertIn("https://fixture-invite-staging.web.app/users", payload["text"])
         self.assertIn("(none)", payload["text"])
 
         os.environ["FOLIOCREW_INVITATION_STAGING_ORIGIN"] = "https://evil.example.test"

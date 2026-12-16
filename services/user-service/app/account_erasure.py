@@ -50,6 +50,7 @@ from .private_resources.source_invalidations import INVALIDATION_RECEIPTS, SOURC
 from .private_resources.source_registrations import SOURCE_REGISTRATIONS
 from .resource_versions import KINDS, version_key
 from .resources import COLLECTIONS, FirestoreUserResourceStore
+from .user_permissions import PERMISSIONS
 from .watchlist import fx_owner
 from .workspace_invitation_requests import INVITATION_REQUESTS
 from .workspace_invitations import INVITATIONS, MEMBERS, invitation_id
@@ -91,6 +92,7 @@ def fixed_keys(subject):
             ARCHIVE_RECORDS,
             SOURCE_INDEX,
             MEMBERS,
+            PERMISSIONS,
         )
     ]
     refs.append((COLLECTIONS["watchlist"], fx_owner(uid)))

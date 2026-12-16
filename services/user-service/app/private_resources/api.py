@@ -34,6 +34,7 @@ from folioview_shared.service_identity import (
 
 from ..resource_api import ResourceRoute, body, configured_verifier, require_v2
 from ..resources import FirestoreUserResourceStore, get_resource_store
+from ..user_permissions import require_user_permission
 from .archive_lifecycle import PROFILE as ARCHIVE_LIFECYCLE_PROFILE
 from .archive_lifecycle import PrivateArchiveLifecycle
 from .authority_cutover import UserAuthorityCutover
@@ -243,7 +244,10 @@ def owner_recovery_store() -> RecoveryHeads:
     return RecoveryHeads(store)
 
 
-@router.post("/{vault_id}/recovery-evidence")
+@router.post(
+    "/{vault_id}/recovery-evidence",
+    dependencies=[Depends(require_user_permission("read", "vault"))],
+)
 async def recovery_evidence(
     vault_id: str,
     request: Request,
@@ -262,7 +266,10 @@ async def recovery_evidence(
     return result
 
 
-@router.post("/{vault_id}/registry-pages/read")
+@router.post(
+    "/{vault_id}/registry-pages/read",
+    dependencies=[Depends(require_user_permission("read", "vault"))],
+)
 async def registry_page(
     vault_id: str,
     request: Request,
@@ -279,7 +286,10 @@ async def registry_page(
     return result
 
 
-@router.post("/{vault_id}/original-registry-head/read")
+@router.post(
+    "/{vault_id}/original-registry-head/read",
+    dependencies=[Depends(require_user_permission("read", "vault"))],
+)
 async def original_registry_head(
     vault_id: str,
     request: Request,
@@ -334,7 +344,10 @@ def owner_directory() -> PrivateResourceDirectory:
     return PrivateResourceDirectory(get_resource_store())
 
 
-@router.post("/{vault_id}/directory/read")
+@router.post(
+    "/{vault_id}/directory/read",
+    dependencies=[Depends(require_user_permission("read", "vault"))],
+)
 async def read_owner_directory(
     vault_id: str,
     request: Request,
@@ -369,7 +382,10 @@ def owner_display_names() -> PrivateDisplayNames:
     return PrivateDisplayNames(get_resource_store())
 
 
-@router.post("/{vault_id}/display-names/read")
+@router.post(
+    "/{vault_id}/display-names/read",
+    dependencies=[Depends(require_user_permission("read", "vault"))],
+)
 async def read_display_names(
     vault_id: str,
     request: Request,
@@ -389,7 +405,10 @@ async def read_display_names(
     return result
 
 
-@router.post("/{vault_id}/display-names/write")
+@router.post(
+    "/{vault_id}/display-names/write",
+    dependencies=[Depends(require_user_permission("write", "vault"))],
+)
 async def write_display_name(
     vault_id: str,
     request: Request,
@@ -429,7 +448,10 @@ def _compact_history(request: Request) -> bool:
     raise ContractError("malformed_request")
 
 
-@router.post("/current/read")
+@router.post(
+    "/current/read",
+    dependencies=[Depends(require_user_permission("read", "vault"))],
+)
 async def read_owner_current_vault(
     request: Request,
     response: Response,
@@ -454,7 +476,10 @@ async def read_owner_current_vault(
     return result
 
 
-@router.post("/{vault_id}/registry-start/read")
+@router.post(
+    "/{vault_id}/registry-start/read",
+    dependencies=[Depends(require_user_permission("read", "vault"))],
+)
 async def read_registry_start(
     vault_id: str,
     request: Request,
@@ -488,7 +513,10 @@ def owner_archive_lifecycle() -> PrivateArchiveLifecycle:
     return PrivateArchiveLifecycle(get_resource_store())
 
 
-@router.post("/{vault_id}/archive-lifecycle/read")
+@router.post(
+    "/{vault_id}/archive-lifecycle/read",
+    dependencies=[Depends(require_user_permission("read", "vault"))],
+)
 async def read_owner_archive_lifecycle(
     vault_id: str,
     request: Request,
@@ -514,7 +542,10 @@ class OwnerArchiveLifecycleAdvance(CutoverScope):
     archive: dict | None
 
 
-@router.post("/{vault_id}/archive-lifecycle/advance")
+@router.post(
+    "/{vault_id}/archive-lifecycle/advance",
+    dependencies=[Depends(require_user_permission("write", "vault"))],
+)
 async def advance_owner_archive_lifecycle(
     vault_id: str,
     request: Request,
@@ -552,7 +583,10 @@ class OwnerArchiveRemoval(CutoverScope):
     deletionCommand: dict | None
 
 
-@router.post("/{vault_id}/archive-lifecycle/removal")
+@router.post(
+    "/{vault_id}/archive-lifecycle/removal",
+    dependencies=[Depends(require_user_permission("write", "vault"))],
+)
 async def owner_archive_removal(
     vault_id: str,
     request: Request,
@@ -616,7 +650,10 @@ def owner_holdings_registration() -> HoldingsRegistrations:
     return HoldingsRegistrations(get_resource_store())
 
 
-@router.post("/{vault_id}/holdings-sources/{source_id}")
+@router.post(
+    "/{vault_id}/holdings-sources/{source_id}",
+    dependencies=[Depends(require_user_permission("write", "vault"))],
+)
 async def register_owner_holdings(
     vault_id: str,
     source_id: str,
@@ -675,7 +712,10 @@ def _renewal_reply(value, result, response):
     }
 
 
-@router.post("/{vault_id}/key-renewals/read")
+@router.post(
+    "/{vault_id}/key-renewals/read",
+    dependencies=[Depends(require_user_permission("read", "vault"))],
+)
 async def read_owner_key_renewal(
     vault_id: str,
     request: Request,
@@ -693,7 +733,10 @@ async def read_owner_key_renewal(
     return _renewal_reply(value, result, response)
 
 
-@router.post("/{vault_id}/key-renewals/apply")
+@router.post(
+    "/{vault_id}/key-renewals/apply",
+    dependencies=[Depends(require_user_permission("write", "vault"))],
+)
 async def apply_owner_key_renewal(
     vault_id: str,
     request: Request,
@@ -725,7 +768,10 @@ def owner_registry_writer() -> RegistryUpdates:
     return RegistryUpdates(get_resource_store())
 
 
-@router.post("/{vault_id}/registry/advance")
+@router.post(
+    "/{vault_id}/registry/advance",
+    dependencies=[Depends(require_user_permission("write", "vault"))],
+)
 async def advance_owner_registry(
     vault_id: str,
     request: Request,
