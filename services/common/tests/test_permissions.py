@@ -5,6 +5,7 @@ import json
 import os
 import unittest
 from importlib.util import find_spec
+from types import SimpleNamespace
 from typing import Annotated
 from unittest.mock import patch
 
@@ -398,9 +399,7 @@ class DirectFastAPIPermissionDependencyTests(unittest.TestCase):
     def test_dependency_callable_direct_enforcement(self) -> None:
         from fastapi import HTTPException
 
-        from folioview_shared.auth import CurrentUser
-
-        user = CurrentUser(
+        user = SimpleNamespace(
             uid="firebase-uid-alpha", email="a@gmail.com", displayName="A", photoURL=None
         )
         dep_read = permissions.require_owner_permission(
@@ -446,9 +445,7 @@ class FastAPIPermissionDependencyTests(unittest.TestCase):
         from fastapi import Depends, FastAPI
         from fastapi.testclient import TestClient
 
-        from folioview_shared.auth import CurrentUser
-
-        user = CurrentUser(
+        user = SimpleNamespace(
             uid="firebase-uid-alpha", email="a@gmail.com", displayName="A", photoURL=None
         )
         current_perms: list[str] = [f"read:holdings:{OWNER_A}"]
@@ -464,7 +461,7 @@ class FastAPIPermissionDependencyTests(unittest.TestCase):
         @app.get("/read")
         def read_route(
             principal: Annotated[
-                CurrentUser,
+                object,
                 Depends(
                     permissions.require_owner_permission(
                         "read", "holdings", resolver=resolve, user_dependency=lambda: user
@@ -477,7 +474,7 @@ class FastAPIPermissionDependencyTests(unittest.TestCase):
         @app.post("/write")
         def write_route(
             principal: Annotated[
-                CurrentUser,
+                object,
                 Depends(
                     permissions.require_owner_permission(
                         "write", "holdings", resolver=resolve, user_dependency=lambda: user
