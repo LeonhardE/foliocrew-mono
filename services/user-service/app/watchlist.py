@@ -38,6 +38,7 @@ from .firestore_reads import read_documents
 from .list_writes import require_list_writes
 from .market_client import MarketResolver, get_market_resolver
 from .resource_versions import MAX_REVISION, new_version, validate_version, version_key
+from .user_permissions import require_user_permission
 
 LIMIT = 50
 UNAVAILABLE = "Your watchlist is temporarily unavailable. Please try again later."
@@ -471,7 +472,11 @@ def snapshot_response(snapshot: WatchlistSnapshot, include_revision: bool) -> di
     return result
 
 
-@router.get("", response_model=VersionedWatchlistResponse | WatchlistResponse)
+@router.get(
+    "",
+    response_model=VersionedWatchlistResponse | WatchlistResponse,
+    dependencies=[Depends(require_user_permission("read", "watchlists"))],
+)
 def list_watchlist(user: User, store: Store, include_revision: IncludeRevision = False) -> dict:
     try:
         if include_revision:
@@ -481,7 +486,11 @@ def list_watchlist(user: User, store: Store, include_revision: IncludeRevision =
         raise HTTPException(503, UNAVAILABLE) from error
 
 
-@router.put("/{symbol}", response_model=VersionedWatchlistResponse | WatchlistResponse)
+@router.put(
+    "/{symbol}",
+    response_model=VersionedWatchlistResponse | WatchlistResponse,
+    dependencies=[Depends(require_user_permission("write", "watchlists"))],
+)
 async def add_watchlist_item(
     symbol: Symbol,
     user: User,
@@ -516,7 +525,11 @@ async def add_watchlist_item(
         raise
 
 
-@router.delete("/{symbol}", response_model=VersionedWatchlistResponse | WatchlistResponse)
+@router.delete(
+    "/{symbol}",
+    response_model=VersionedWatchlistResponse | WatchlistResponse,
+    dependencies=[Depends(require_user_permission("write", "watchlists"))],
+)
 def remove_watchlist_item(
     symbol: Symbol, user: User, store: Store, include_revision: IncludeRevision = False
 ) -> dict:

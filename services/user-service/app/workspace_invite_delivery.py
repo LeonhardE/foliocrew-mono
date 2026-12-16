@@ -84,7 +84,7 @@ def send_invitation_request_alert(
     if not key or not admin_email:
         raise DeliveryUnconfirmed
     base_link, is_staging = _resolve_origin()
-    settings_link = base_link + "settings"
+    users_link = base_link + "users"
     prefix = "[Staging] " if is_staging else ""
     subject = f"{prefix}New Foliocrew invitation request: {requester_email}"
     requested_utc = datetime.fromtimestamp(requested_at, tz=UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
@@ -94,8 +94,7 @@ def send_invitation_request_alert(
         f"Gmail: {requester_email}\n"
         f"Requested at: {requested_utc}\n"
         f"Note: {rendered_note}\n\n"
-        "Review and approve or dismiss this request in "
-        f"Settings -> User management: {settings_link}"
+        f"Review and approve or dismiss this request in Users: {users_link}"
     )
     message = {
         "from": INVITATION_FROM,

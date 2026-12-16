@@ -36,6 +36,7 @@ from .firestore_reads import read_documents
 from .list_writes import require_list_writes
 from .resource_versions import MAX_REVISION, content_digest, validate_version
 from .resource_versions import version_key as resource_version_key
+from .user_permissions import require_user_permission
 
 LIMIT = 50
 MAX_BODY_BYTES = 131_072
@@ -462,7 +463,11 @@ User = Annotated[CurrentUser, Depends(require_google_user)]
 Store = Annotated[ChannelFollowsStore, Depends(get_channel_follows_store)]
 
 
-@router.get("", response_model=ChannelFollowsResponse)
+@router.get(
+    "",
+    response_model=ChannelFollowsResponse,
+    dependencies=[Depends(require_user_permission("read", "watchlists"))],
+)
 def list_channel_follows(user: User, store: Store) -> dict:
     try:
         return store.get(user.uid)
@@ -477,6 +482,7 @@ _UPDATE_SCHEMA["properties"]["items"]["items"] = _UPDATE_SCHEMA.pop("$defs")["Ch
 @router.put(
     "",
     response_model=ChannelFollowsResponse,
+    dependencies=[Depends(require_user_permission("write", "watchlists"))],
     openapi_extra={
         "requestBody": {
             "required": True,

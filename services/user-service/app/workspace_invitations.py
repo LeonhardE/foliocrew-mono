@@ -2,7 +2,6 @@
 
 import asyncio
 import hashlib
-import hmac
 import os
 import re
 import time
@@ -24,9 +23,20 @@ from folioview_shared.encrypted.jsonutil import strict_json_loads
 from folioview_shared.firestore import BoundedTransaction
 from folioview_shared.http import PrivateRoute
 from folioview_shared.identity import owner_key
+from folioview_shared.permissions import (
+    PERM_MANAGE_USERS,
+    default_owner_permissions,
+    normalize_permissions,
+)
 
 from .private_resources.api import _require_private_workload, require_owner_proxy
 from .resource_api import ResourceRoute, body
+from .user_permissions import (
+    PERMISSIONS,
+    _valid_ascii_email,
+    is_admin_uid,
+    require_manage_users,
+)
 from .workspace_invitation_requests import (
     RATE_KEY,
     InvitationRequestStore,
@@ -64,21 +74,10 @@ def invitation_id(email: str) -> str:
 
 
 def can_manage_invitations(user: CurrentUser) -> bool:
-    uid = os.environ.get("FOLIOCREW_INVITATION_ADMIN_UID", "")
-    return (
-        os.environ.get("FOLIOCREW_INVITATIONS_ENABLED") == "1"
-        and bool(uid)
-        and hmac.compare_digest(uid.encode(), user.uid.encode())
-    )
+    return is_admin_uid(user.uid)
 
 
-def authorize(user: User) -> CurrentUser:
-    if not can_manage_invitations(user):
-        raise HTTPException(403, "Invitation administration is unavailable.")
-    return user
-
-
-Admin = Annotated[CurrentUser, Depends(authorize)]
+Admin = Annotated[CurrentUser, Depends(require_manage_users)]
 
 
 def _checked_id(value: str) -> str:
@@ -147,39 +146,131 @@ class InvitationStore:
         return self.collection.document(key).get(retry=None, timeout=4).to_dict()
 
     def admit(self, uid: str, google_subject: str, email: str, now: int, *, bind: bool) -> bool:
-        membership = self.client.collection(MEMBERS).document(owner_key(uid))
+        owner = owner_key(uid)
+        membership = self.client.collection(MEMBERS).document(owner)
         invitation = self.collection.document(invitation_id(email))
+        perm_ref = self.client.collection(PERMISSIONS).document(owner)
 
         @firestore.transactional
         def operation(transaction):
-            member, invite = [
-                ref.get(transaction=transaction, retry=None, timeout=2).to_dict()
-                for ref in (membership, invitation)
+            refs = (membership, invitation, perm_ref) if bind else (membership, invitation)
+            docs = [
+                ref.get(transaction=transaction, retry=None, timeout=2).to_dict() for ref in refs
             ]
+            member, invite = docs[0], docs[1]
+            perm_doc = docs[2] if bind else None
             admitted = admission_allowed(member, invite, google_subject, now)
-            if admitted and bind and member is None:
-                transaction.set(
-                    membership,
-                    {
-                        "googleSubject": google_subject,
-                        "state": "active",
-                        "joinedAt": now,
-                        "invitationId": invitation.id,
-                    },
-                )
-                transaction.set(
-                    invitation,
-                    {
-                        **invite,
-                        "status": "joined",
+            if admitted and bind:
+                if member is None:
+                    transaction.set(
+                        membership,
+                        {
+                            "googleSubject": google_subject,
+                            "state": "active",
+                            "joinedAt": now,
+                            "invitationId": invitation.id,
+                            "email": email,
+                            "registrationSource": "invited",
+                            "lastSignInAt": now,
+                            "updatedAt": now,
+                        },
+                    )
+                    transaction.set(
+                        invitation,
+                        {
+                            **invite,
+                            "status": "joined",
+                            "updatedAt": now,
+                            "joinedOwner": membership.id,
+                            "joinedGoogleSubject": google_subject,
+                        },
+                    )
+                else:
+                    existing_source = member.get("registrationSource")
+                    if existing_source not in ("invited", "pre_invitation"):
+                        existing_source = (
+                            "invited" if member.get("invitationId") else "pre_invitation"
+                        )
+                    updated_member = {
+                        **member,
+                        "email": email,
+                        "registrationSource": existing_source,
+                        "lastSignInAt": now,
                         "updatedAt": now,
-                        "joinedOwner": membership.id,
-                        "joinedGoogleSubject": google_subject,
-                    },
-                )
+                    }
+                    if "joinedAt" not in updated_member:
+                        updated_member["joinedAt"] = now
+                    transaction.set(membership, updated_member)
+
+                if perm_doc is None:
+                    transaction.set(
+                        perm_ref,
+                        {
+                            "ownerSubject": owner,
+                            "permissions": list(default_owner_permissions(owner, is_admin=False)),
+                            "revision": 1,
+                            "seededAt": now,
+                            "updatedAt": now,
+                            "updatedBy": "system:bind",
+                        },
+                    )
             return admitted
 
         return operation(BoundedTransaction(self.client, max_attempts=2))
+
+    def admit_admin(self, uid: str, google_subject: str, email: str, now: int) -> None:
+        owner = owner_key(uid)
+        membership = self.client.collection(MEMBERS).document(owner)
+        perm_ref = self.client.collection(PERMISSIONS).document(owner)
+
+        @firestore.transactional
+        def operation(transaction):
+            member, perm_doc = [
+                ref.get(transaction=transaction, retry=None, timeout=2).to_dict()
+                for ref in (membership, perm_ref)
+            ]
+            updated_member = {
+                **(member or {}),
+                "googleSubject": google_subject,
+                "state": "active",
+                "email": email,
+                "registrationSource": "admin",
+                "joinedAt": (member or {}).get("joinedAt", now),
+                "lastSignInAt": now,
+                "updatedAt": now,
+            }
+            transaction.set(membership, updated_member)
+
+            if perm_doc is None:
+                transaction.set(
+                    perm_ref,
+                    {
+                        "ownerSubject": owner,
+                        "permissions": list(default_owner_permissions(owner, is_admin=True)),
+                        "revision": 1,
+                        "seededAt": now,
+                        "updatedAt": now,
+                        "updatedBy": "system:bind",
+                    },
+                )
+            else:
+                existing = normalize_permissions(perm_doc.get("permissions", ()))
+                if PERM_MANAGE_USERS not in existing:
+                    next_perms = normalize_permissions((*existing, PERM_MANAGE_USERS))
+                    revision = int(perm_doc.get("revision", 0)) + 1
+                    transaction.set(
+                        perm_ref,
+                        {
+                            "ownerSubject": owner,
+                            "permissions": list(next_perms),
+                            "revision": revision,
+                            "seededAt": int(perm_doc.get("seededAt", now)),
+                            "updatedAt": now,
+                            "updatedBy": "system:bind",
+                        },
+                    )
+
+        operation(BoundedTransaction(self.client, max_attempts=2))
 
     def has_membership(self, uid: str) -> bool:
         member = (
@@ -582,6 +673,19 @@ async def assess_sign_in(request: Request, response: Response, action: Literal["
         raise ContractError("insufficient_scope")
     user = CurrentUser(uid=event["uid"], email=None, displayName=None, photoURL=None)
     if can_manage_invitations(user):
+        if action == "bind":
+            admin_email = _valid_ascii_email(event["email"])
+            if admin_email is None:
+                raise ContractError("insufficient_scope")
+            store = get_invitation_store()
+            if hasattr(store, "admit_admin"):
+                await run_in_threadpool(
+                    store.admit_admin,
+                    user.uid,
+                    event["subject"],
+                    admin_email,
+                    int(time.time()),
+                )
         return {"admitted": True}
     try:
         email = gmail_address(event["email"])

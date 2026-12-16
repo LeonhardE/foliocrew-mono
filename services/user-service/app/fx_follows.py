@@ -17,6 +17,7 @@ from folioview_shared.valuation import (
     validate_valuation_schema,
 )
 
+from .user_permissions import require_user_permission
 from .watchlist import (
     FxPreferencesConflict,
     WatchlistStore,
@@ -62,7 +63,7 @@ async def checked_update(request):
         raise HTTPException(422, "Invalid currency follows request.") from None
 
 
-@router.get("")
+@router.get("", dependencies=[Depends(require_user_permission("read", "watchlists"))])
 def get_fx_follows(user: User, store: Store) -> dict:
     try:
         return store.get_fx(user.uid)
@@ -72,6 +73,7 @@ def get_fx_follows(user: User, store: Store) -> dict:
 
 @router.put(
     "",
+    dependencies=[Depends(require_user_permission("write", "watchlists"))],
     openapi_extra={
         "requestBody": {
             "required": True,
