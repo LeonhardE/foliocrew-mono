@@ -19,6 +19,7 @@ from . import claude_routine_trigger, gemini_trial_executor, work_events
 from .agent_rollout import owner_allowed
 from .byok_credentials import byok_dispatch_enabled
 from .errors import HubDomainError
+from .permissions import has_owner_unlimited_gemini_quota
 from .provider_connections import (
     api_key_path,
     route_pref_path,
@@ -93,6 +94,7 @@ def resolve_execution_route(
     manual_route: str | None = None,
     manual_model_id: str | None = None,
     now: int | None = None,
+    unlimited_gemini: bool = False,
 ) -> tuple[str | None, str | None]:
     """Resolve route & modelId with manual -> task -> wallet-safe connection precedence."""
     if provider not in PROVIDERS:
@@ -122,9 +124,13 @@ def resolve_execution_route(
     has_slot = current is not None and slot_conn is not None and slot_conn.get("status") == "active"
     has_trial = bool(provider == "gemini" and has_slot and gemini_trial_executor.trial_enabled())
     effective_now = int(time.time()) if now is None else now
+    trial_quota = (
+        gemini_trial_executor.quota_status(unit, owner, effective_now, unlimited=unlimited_gemini)
+        if has_trial
+        else None
+    )
     has_trial_quota = bool(
-        has_trial
-        and gemini_trial_executor.quota_status(unit, owner, effective_now)["remainingRuns"] > 0
+        trial_quota is not None and (trial_quota["unlimited"] or trial_quota["remainingRuns"] > 0)
     )
 
     if manual_route is not None:
@@ -229,7 +235,14 @@ def _scheduled_dispatch_ready(
     return False
 
 
-def schedule(unit, definition: dict, assignment: dict | None, now: int):
+def schedule(
+    unit,
+    definition: dict,
+    assignment: dict | None,
+    now: int,
+    *,
+    unlimited_gemini: bool = False,
+):
     if not assignment:
         return
     owner, vault, task = (definition[k] for k in ("ownerSubject", "vaultId", "taskId"))
@@ -244,7 +257,9 @@ def schedule(unit, definition: dict, assignment: dict | None, now: int):
             unit.delete(path)
         return
     due = next_slot(definition, now)
-    route, model_id = resolve_execution_route(unit, owner, vault, provider, assignment, now=now)
+    route, model_id = resolve_execution_route(
+        unit, owner, vault, provider, assignment, now=now, unlimited_gemini=unlimited_gemini
+    )
     if due and _scheduled_dispatch_ready(unit, owner, vault, provider, route):
         stage(
             unit,
@@ -271,6 +286,7 @@ def schedule_task(
     *,
     updated_assignment: dict | None = None,
     assignments_by_id: dict[str, dict] | None = None,
+    unlimited_gemini: bool = False,
 ) -> None:
     from .provider_connections import slot_path
     from .task_center import assigned_row, assignment_path
@@ -321,7 +337,7 @@ def schedule_task(
     active_providers: set[str] = set()
     seen_ids: set[str] = set()
     if updated_assignment is not None:
-        schedule(unit, definition, updated_assignment, now)
+        schedule(unit, definition, updated_assignment, now, unlimited_gemini=unlimited_gemini)
         if updated_assignment.get("status") == "active":
             active_providers.add(updated_assignment["provider"])
         seen_ids.add(updated_assignment["assignmentId"])
@@ -335,7 +351,7 @@ def schedule_task(
             if arow is None:
                 continue
             assigned = arow["assignment"]
-        schedule(unit, definition, assigned, now)
+        schedule(unit, definition, assigned, now, unlimited_gemini=unlimited_gemini)
         if assigned.get("status") == "active":
             active_providers.add(assigned["provider"])
     for provider in PROVIDERS:
@@ -388,6 +404,7 @@ def manual(
     route_overrides: dict[str, str] | None = None,
     model_overrides: dict[str, str] | None = None,
     allow_platform_trial: bool = False,
+    unlimited_gemini: bool = False,
 ) -> list[str]:
     """Stage wake jobs for manual MCP auto-wake providers (plus agent-triggered Gemini trial)."""
     staged: list[str] = []
@@ -412,6 +429,7 @@ def manual(
             assignment,
             manual_route=manual_route,
             manual_model_id=manual_model,
+            unlimited_gemini=unlimited_gemini,
         )
         if (
             allow_platform_trial
@@ -517,14 +535,29 @@ def reconcile(unit, path, row, now: int):
     unit.delete(path)
 
 
-def complete(unit, path, row, definition, assignment, now: int):
+def complete(
+    unit,
+    path,
+    row,
+    definition,
+    assignment,
+    now: int,
+    *,
+    unlimited_gemini: bool = False,
+):
     if row["kind"] == "scheduled" and definition and assignment:
-        schedule(unit, definition, assignment, max(row["expiresAt"] + 1, now))
+        schedule(
+            unit,
+            definition,
+            assignment,
+            max(row["expiresAt"] + 1, now),
+            unlimited_gemini=unlimited_gemini,
+        )
     else:
         unit.delete(path)
 
 
-def authorized(unit, row: dict, now: int):
+def authorized(unit, row: dict, now: int, *, unlimited_gemini: bool = False):
     from .manual_intents import _intent, _summary
     from .persistent_agents import require_managed_credential, stored_identity
     from .provider_connections import require_provider_current
@@ -611,6 +644,7 @@ def authorized(unit, row: dict, now: int):
         manual_route=manual_route,
         manual_model_id=manual_model,
         now=now,
+        unlimited_gemini=unlimited_gemini,
     )
     return definition, assignment, conn, route, model_id
 
@@ -641,6 +675,17 @@ def dispatch(
 ):
     """Claim one due dispatch item atomically and deliver via its resolved route."""
 
+    peek = store.transact(lambda u: u.get(path))
+    if not peek:
+        return None
+    unlimited_gemini = (
+        has_owner_unlimited_gemini_quota(peek["ownerSubject"])
+        if peek.get("provider") == "gemini"
+        and peek.get("kind") in {"scheduled", "manual"}
+        and gemini_trial_executor.trial_enabled()
+        else False
+    )
+
     def claim(unit):
         now = int(clock())
         row = unit.get(path)
@@ -649,7 +694,7 @@ def dispatch(
         if row["kind"] == "enrollment":
             reconcile(unit, path, row, now)
             return None
-        binding = authorized(unit, row, now)
+        binding = authorized(unit, row, now, unlimited_gemini=unlimited_gemini)
         if not binding:
             unit.delete(path)
             return None
@@ -739,8 +784,8 @@ def dispatch(
             ):
                 complete(unit, path, row, definition, assignment, now)
                 return None
-            quota = gemini_trial_executor.quota_status(unit, owner, now)
-            if quota["remainingRuns"] <= 0:
+            quota = gemini_trial_executor.quota_status(unit, owner, now, unlimited=unlimited_gemini)
+            if not quota["unlimited"] and quota["remainingRuns"] <= 0:
                 api_row = unit.get(api_key_path(owner, vault, "gemini"))
                 if (
                     row["kind"] == "scheduled"

@@ -9,9 +9,10 @@ from folioview_shared.encrypted.errors import ContractError
 from folioview_shared.http import PrivateRoute
 
 from .agent_transport import recovery_transport
-from .api import Owner, _invoke, body
+from .api import _invoke, body
 from .catalogue import CatalogueService, get_sources
 from .native_origin import native_oauth_configuration
+from .permissions import TasksReadOwner
 from .persistent_execution_routes import execution_enabled
 from .persistent_plans import PersistentOwnerPlanService, PersistentPlanService
 from .persistent_routes import control_transport
@@ -76,7 +77,12 @@ async def report(owner: str, vault: str, connection: str, request: Request, serv
 
 @owner_router.get("/{vault_id}/{connection_id}/{task_id}")
 def owner_state(
-    vault_id: str, connection_id: str, task_id: str, request: Request, user: Owner, service: History
+    vault_id: str,
+    connection_id: str,
+    task_id: str,
+    request: Request,
+    user: TasksReadOwner,
+    service: History,
 ):
     _invoke(lambda: control_transport(request))
     return _invoke(lambda: service.state(user.uid, vault_id, connection_id, task_id))

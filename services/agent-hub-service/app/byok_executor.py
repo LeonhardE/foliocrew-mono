@@ -59,6 +59,7 @@ from .gemini_trial_executor import (
     trial_enabled,
 )
 from .native_transport import NativeConnectionOwnerService
+from .permissions import has_owner_unlimited_gemini_quota
 from .persistent_agents import snapshot, stored_identity
 from .persistent_execution import PersistentExecutionService, run_path
 from .persistent_plans import observe_execution
@@ -152,7 +153,7 @@ def _safe_release_trial(store, owner: str, trial_info: dict | None, now: int) ->
     if not month:
         return
     try:
-        release_trial_run(store, owner, month, now)
+        release_trial_run(store, owner, month, now, unlimited=bool(trial_info.get("unlimited")))
     except Exception:
         logger.warning("gemini_trial_release_failed month=%s", month)
 
@@ -571,10 +572,16 @@ class ByokExecutor:
         sys_prompt: str,
         usr_prompt: str,
         now: int,
+        unlimited_gemini: bool | None = None,
     ) -> tuple[str, str, dict | None]:
         """Execute provider inference or platform trial while refunding trial quota on failure."""
         if route == "platform_trial":
-            trial_info = reserve_trial_run(self.store, owner, now)
+            is_unlimited = (
+                has_owner_unlimited_gemini_quota(owner)
+                if unlimited_gemini is None
+                else bool(unlimited_gemini)
+            )
+            trial_info = reserve_trial_run(self.store, owner, now, unlimited=is_unlimited)
             try:
                 markdown, used_model = invoke_vertex_gemini(
                     system_prompt=sys_prompt,
@@ -874,6 +881,11 @@ class ByokExecutor:
 
         owner_uid = self.store.transact(lookup_uid)
         initial_user_scope = self.user_vaults.read(owner_uid, vault)
+        unlimited_gemini = (
+            has_owner_unlimited_gemini_quota(owner)
+            if provider == "gemini" and trial_enabled()
+            else False
+        )
 
         def load_inputs(unit):
             now = self.now()
@@ -905,10 +917,13 @@ class ByokExecutor:
             api_row = unit.get(api_key_path(owner, vault, provider))
             pref_row = unit.get(route_pref_path(owner, vault, provider))
             has_api = bool(api_row and api_row.get("configured"))
+            quota = (
+                quota_status(unit, owner, now, unlimited=unlimited_gemini)
+                if provider == "gemini" and trial_enabled()
+                else None
+            )
             trial_has_quota = bool(
-                provider == "gemini"
-                and trial_enabled()
-                and quota_status(unit, owner, now)["remainingRuns"] > 0
+                quota is not None and (quota["unlimited"] or quota["remainingRuns"] > 0)
             )
             route = (
                 execution_route
@@ -1211,6 +1226,7 @@ class ByokExecutor:
                 sys_prompt=sys_prompt,
                 usr_prompt=usr_prompt,
                 now=ctx["now"],
+                unlimited_gemini=unlimited_gemini,
             )
 
             try:

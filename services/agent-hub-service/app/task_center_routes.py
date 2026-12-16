@@ -16,8 +16,9 @@ from folioview_shared.identity import owner_key
 
 from .agent_rollout import admitted_users_enabled, owner_allowed, uid_allowed
 from .agent_transport import recovery_transport
-from .api import Owner, _invoke, body
+from .api import _invoke, body
 from .manual_intents import ManualAgentService, ManualOwnerService
+from .permissions import TasksReadOwner, TasksWriteOwner
 from .persistent_execution_routes import get_execution
 from .persistent_routes import control_transport
 from .provider_connection_routes import provider_slots_enabled
@@ -63,7 +64,7 @@ AgentService = Annotated[TaskCenterAgentService, Depends(get_agent_center)]
 
 
 @owner_router.get("/capabilities")
-def capabilities(request: Request, user: Owner):
+def capabilities(request: Request, user: TasksReadOwner):
     _invoke(lambda: control_transport(request))
     return _invoke(lambda: owner_capabilities(user.uid))
 
@@ -87,19 +88,21 @@ def owner_capabilities(uid):
 
 
 @owner_router.get("/{vault}/orchestrated-tasks")
-def orchestrated_tasks(vault: str, request: Request, user: Owner, service: OwnerService):
+def orchestrated_tasks(vault: str, request: Request, user: TasksReadOwner, service: OwnerService):
     _invoke(lambda: control_transport(request))
     return _invoke(lambda: service.orchestrated_tasks(user.uid, vault))
 
 
 @owner_router.get("/{vault}/tasks/{task}")
-def state(vault: str, task: str, request: Request, user: Owner, service: OwnerService):
+def state(vault: str, task: str, request: Request, user: TasksReadOwner, service: OwnerService):
     _invoke(lambda: control_transport(request))
     return _invoke(lambda: service.state(user.uid, vault, task))
 
 
 @owner_router.post("/{vault}/tasks/{task}/detail/query")
-async def detail(vault: str, task: str, request: Request, user: Owner, service: OwnerService):
+async def detail(
+    vault: str, task: str, request: Request, user: TasksReadOwner, service: OwnerService
+):
     _invoke(lambda: control_transport(request))
     _invoke(lambda: _protocol(request))
     options = await body(
@@ -115,7 +118,7 @@ async def detail(vault: str, task: str, request: Request, user: Owner, service: 
 
 @owner_router.post("/{vault}/tasks/{task}/activate-batch", status_code=201)
 async def activate_batch(
-    vault: str, task: str, request: Request, user: Owner, service: OwnerService
+    vault: str, task: str, request: Request, user: TasksWriteOwner, service: OwnerService
 ):
     _invoke(lambda: control_transport(request, operation=True))
     value = await body(
@@ -135,14 +138,14 @@ async def activate_batch(
 
 
 @owner_router.get("/{vault}/tasks/{task}/readiness")
-def readiness(vault: str, task: str, request: Request, user: Owner, service: OwnerService):
+def readiness(vault: str, task: str, request: Request, user: TasksReadOwner, service: OwnerService):
     _invoke(lambda: control_transport(request))
     return _invoke(lambda: service.readiness_state(user.uid, vault, task))
 
 
 @owner_router.post("/{vault}/tasks/{task}/readiness")
 async def confirm_readiness(
-    vault: str, task: str, request: Request, user: Owner, service: OwnerService
+    vault: str, task: str, request: Request, user: TasksWriteOwner, service: OwnerService
 ):
     _invoke(lambda: control_transport(request))
     value = await body(
@@ -173,7 +176,12 @@ async def confirm_readiness(
 
 @owner_router.delete("/{vault}/tasks/{task}/readiness/{assignment}")
 def clear_readiness(
-    vault: str, task: str, assignment: str, request: Request, user: Owner, service: OwnerService
+    vault: str,
+    task: str,
+    assignment: str,
+    request: Request,
+    user: TasksWriteOwner,
+    service: OwnerService,
 ):
     _invoke(lambda: control_transport(request))
     return _invoke(lambda: service.delete_readiness(user.uid, vault, task, assignment))
@@ -181,14 +189,21 @@ def clear_readiness(
 
 @owner_router.get("/{vault}/tasks/{task}/operations/{operation}")
 def receipt(
-    vault: str, task: str, operation: str, request: Request, user: Owner, service: OwnerService
+    vault: str,
+    task: str,
+    operation: str,
+    request: Request,
+    user: TasksReadOwner,
+    service: OwnerService,
 ):
     _invoke(lambda: control_transport(request))
     return _invoke(lambda: service.receipt(user.uid, vault, task, operation))
 
 
 @owner_router.post("/{vault}/tasks/{task}/commands", status_code=201)
-async def command(vault: str, task: str, request: Request, user: Owner, service: OwnerService):
+async def command(
+    vault: str, task: str, request: Request, user: TasksWriteOwner, service: OwnerService
+):
     _invoke(lambda: control_transport(request, operation=True))
     value = await body(request, {"contractVersion", "command"}, max_bytes=24576)
 
@@ -208,7 +223,9 @@ async def command(vault: str, task: str, request: Request, user: Owner, service:
 
 
 @owner_router.post("/{vault}/tasks/{task}/results/query")
-async def results(vault: str, task: str, request: Request, user: Owner, service: OwnerService):
+async def results(
+    vault: str, task: str, request: Request, user: TasksReadOwner, service: OwnerService
+):
     _invoke(lambda: control_transport(request))
     value = await body(request, {"contractVersion", "request"}, max_bytes=8192)
     return await run_in_threadpool(
@@ -218,7 +235,7 @@ async def results(vault: str, task: str, request: Request, user: Owner, service:
 
 @owner_router.post("/{vault}/tasks/{task}/local-report-import", status_code=201)
 async def local_report_import(
-    vault: str, task: str, request: Request, user: Owner, service: OwnerService
+    vault: str, task: str, request: Request, user: TasksWriteOwner, service: OwnerService
 ):
     _invoke(lambda: control_transport(request, operation=True))
     value = await body(request, {"contractVersion", "envelope"}, max_bytes=262144)
@@ -235,14 +252,21 @@ async def local_report_import(
 
 @owner_router.get("/{vault}/tasks/{task}/local-report-imports/{result}")
 def get_local_report_import(
-    vault: str, task: str, result: str, request: Request, user: Owner, service: OwnerService
+    vault: str,
+    task: str,
+    result: str,
+    request: Request,
+    user: TasksReadOwner,
+    service: OwnerService,
 ):
     _invoke(lambda: control_transport(request))
     return _invoke(lambda: service.get_local_report_import(user.uid, vault, task, result))
 
 
 @owner_router.post("/{vault}/tasks/{task}/progress/query")
-async def progress(vault: str, task: str, request: Request, user: Owner, service: OwnerService):
+async def progress(
+    vault: str, task: str, request: Request, user: TasksReadOwner, service: OwnerService
+):
     _invoke(lambda: control_transport(request))
     value = await body(request, {"contractVersion", "request"}, max_bytes=8192)
     return await run_in_threadpool(
@@ -298,7 +322,7 @@ for route, method in {
 
 
 @owner_router.post("/{vault}/trash/query")
-async def trash_query(vault: str, request: Request, user: Owner, service: OwnerService):
+async def trash_query(vault: str, request: Request, user: TasksReadOwner, service: OwnerService):
     _invoke(lambda: control_transport(request))
     value = await body(request, {"contractVersion", "cursor"}, max_bytes=2048)
     return await run_in_threadpool(
@@ -307,7 +331,9 @@ async def trash_query(vault: str, request: Request, user: Owner, service: OwnerS
 
 
 @owner_router.post("/{vault}/tasks/{task}/maintenance")
-async def maintenance(vault: str, task: str, request: Request, user: Owner, service: OwnerService):
+async def maintenance(
+    vault: str, task: str, request: Request, user: TasksWriteOwner, service: OwnerService
+):
     _invoke(lambda: control_transport(request))
     await body(request, {"contractVersion"}, max_bytes=1024)
     return await run_in_threadpool(_invoke, lambda: service.maintenance(user.uid, vault, task))
@@ -318,7 +344,7 @@ async def manual(
     vault: str,
     task: str,
     request: Request,
-    user: Owner,
+    user: TasksWriteOwner,
     service: OwnerService,
     background: BackgroundTasks,
 ):
@@ -360,14 +386,21 @@ async def manual(
 
 
 @owner_router.get("/{vault}/tasks/{task}/manual")
-def manual_list(vault: str, task: str, request: Request, user: Owner, service: OwnerService):
+def manual_list(
+    vault: str, task: str, request: Request, user: TasksReadOwner, service: OwnerService
+):
     _invoke(lambda: control_transport(request))
     return _invoke(lambda: service.manual_list(user.uid, vault, task))
 
 
 @owner_router.get("/{vault}/tasks/{task}/manual/{intent}")
 def manual_state(
-    vault: str, task: str, intent: str, request: Request, user: Owner, service: OwnerService
+    vault: str,
+    task: str,
+    intent: str,
+    request: Request,
+    user: TasksReadOwner,
+    service: OwnerService,
 ):
     _invoke(lambda: control_transport(request))
     return _invoke(lambda: service.manual_state(user.uid, vault, task, intent))
@@ -375,7 +408,12 @@ def manual_state(
 
 @owner_router.post("/{vault}/tasks/{task}/manual/{intent}/cancel")
 async def manual_cancel(
-    vault: str, task: str, intent: str, request: Request, user: Owner, service: OwnerService
+    vault: str,
+    task: str,
+    intent: str,
+    request: Request,
+    user: TasksWriteOwner,
+    service: OwnerService,
 ):
     _invoke(lambda: control_transport(request))
     await body(request, {"contractVersion"}, max_bytes=1024)
@@ -386,7 +424,12 @@ async def manual_cancel(
 
 @owner_router.post("/{vault}/tasks/{task}/operations/{operation}/cancel")
 async def cancel_operation(
-    vault: str, task: str, operation: str, request: Request, user: Owner, service: OwnerService
+    vault: str,
+    task: str,
+    operation: str,
+    request: Request,
+    user: TasksWriteOwner,
+    service: OwnerService,
 ):
     _invoke(lambda: control_transport(request))
     value = await body(request, {"contractVersion", "fingerprint"}, max_bytes=1024)

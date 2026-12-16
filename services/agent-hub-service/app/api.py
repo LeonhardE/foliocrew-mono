@@ -7,7 +7,6 @@ from functools import lru_cache
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from fastapi.security import HTTPBearer
 from starlette.concurrency import run_in_threadpool
 
 from folioview_shared.delegation import (
@@ -31,6 +30,16 @@ from folioview_shared.service_identity import (
 from .errors import HubDomainError
 from .fences import FenceService
 from .key_renewals import VaultKeyRenewalService
+from .permissions import (
+    Owner as Owner,
+)
+from .permissions import (
+    VaultReadOwner,
+    VaultWriteOwner,
+)
+from .permissions import (
+    require_owner as require_owner,
+)
 from .private_authority import issue_portfolio_authority_token
 from .signing import get_signer, mint_authority_token, origin, token_configuration
 from .store import get_store
@@ -40,7 +49,6 @@ from .vaults import VaultService
 owner_router = APIRouter(prefix="/api/v2/vaults", route_class=PrivateRoute)
 internal_router = APIRouter(prefix="/internal/v2", route_class=PrivateRoute)
 public_router = APIRouter(route_class=PrivateRoute)
-_bearer = HTTPBearer(auto_error=False)
 
 
 def _invoke(action):
@@ -63,15 +71,6 @@ def _invoke(action):
         ) from None
 
 
-async def require_owner(request: Request):
-    # Keep health/import independent of Firebase/ADC. This is the existing strict
-    # verifier, not an alternate token scheme or local auth bypass.
-    credentials = await _bearer(request)
-    from folioview_shared.auth import require_google_user
-
-    return await run_in_threadpool(require_google_user, request, credentials)
-
-
 def get_service():
     return VaultService(get_store())
 
@@ -88,7 +87,6 @@ def get_key_renewal_service():
     return VaultKeyRenewalService(get_store())
 
 
-Owner = Annotated[object, Depends(require_owner)]
 Service = Annotated[VaultService, Depends(get_service)]
 Fences = Annotated[FenceService, Depends(get_fence_service)]
 Lifecycle = Annotated[VaultLifecycleService, Depends(get_lifecycle_service)]
@@ -139,13 +137,13 @@ async def body(request, fields, *, optional_fields=(), max_bytes=MAX_HTTP_WRITE_
 
 
 @owner_router.get("/current")
-def current(request: Request, user: Owner, service: Service):
+def current(request: Request, user: VaultReadOwner, service: Service):
     _invoke(lambda: transport(request))
     return _invoke(lambda: service.current(user.uid))
 
 
 @owner_router.post("", status_code=201)
-async def bootstrap(request: Request, user: Owner, service: Service):
+async def bootstrap(request: Request, user: VaultWriteOwner, service: Service):
     _invoke(lambda: transport(request, operation=True))
     value = await body(
         request, {"contractVersion", "vaultId", "rootJwk", "rootKeyId", "registryBundle", "archive"}
@@ -156,7 +154,7 @@ async def bootstrap(request: Request, user: Owner, service: Service):
 
 
 @owner_router.put("/{vault_id}/registry")
-async def registry(vault_id: str, request: Request, user: Owner, service: Service):
+async def registry(vault_id: str, request: Request, user: VaultWriteOwner, service: Service):
     _invoke(lambda: transport(request, operation=True))
     value = await body(request, {"contractVersion", "expectedVersion", "registryBundle"})
     return await run_in_threadpool(
@@ -186,13 +184,15 @@ async def _lifecycle_read(request):
 
 
 @owner_router.get("/{vault_id}/archive")
-async def archive_state(vault_id: str, request: Request, user: Owner, service: Lifecycle):
+async def archive_state(vault_id: str, request: Request, user: VaultReadOwner, service: Lifecycle):
     await _lifecycle_read(request)
     return await run_in_threadpool(_invoke, lambda: service.state(user.uid, vault_id))
 
 
 @owner_router.put("/{vault_id}/archive")
-async def replace_archive(vault_id: str, request: Request, user: Owner, service: Lifecycle):
+async def replace_archive(
+    vault_id: str, request: Request, user: VaultWriteOwner, service: Lifecycle
+):
     _invoke(lambda: _lifecycle_transport(request, operation=True))
     value = await body(request, {"contractVersion", "archive", "command"}, max_bytes=65536)
     return await run_in_threadpool(
@@ -204,7 +204,9 @@ async def replace_archive(vault_id: str, request: Request, user: Owner, service:
 
 
 @owner_router.post("/{vault_id}/recovery-authorizations", status_code=201)
-async def authorize_recovery(vault_id: str, request: Request, user: Owner, service: Lifecycle):
+async def authorize_recovery(
+    vault_id: str, request: Request, user: VaultWriteOwner, service: Lifecycle
+):
     _invoke(lambda: _lifecycle_transport(request, operation=True))
     value = await body(request, {"contractVersion", "command"}, max_bytes=8192)
     return await run_in_threadpool(
@@ -216,7 +218,9 @@ async def authorize_recovery(vault_id: str, request: Request, user: Owner, servi
 
 
 @owner_router.post("/{vault_id}/archive-deletions", status_code=201)
-async def delete_archive(vault_id: str, request: Request, user: Owner, service: Lifecycle):
+async def delete_archive(
+    vault_id: str, request: Request, user: VaultWriteOwner, service: Lifecycle
+):
     _invoke(lambda: _lifecycle_transport(request, operation=True))
     value = await body(request, {"contractVersion", "command"}, max_bytes=8192)
     return await run_in_threadpool(
@@ -228,7 +232,9 @@ async def delete_archive(vault_id: str, request: Request, user: Owner, service: 
 
 
 @owner_router.post("/{vault_id}/retired-archive-cleanup")
-async def retired_archive_cleanup(vault_id: str, request: Request, user: Owner, service: Service):
+async def retired_archive_cleanup(
+    vault_id: str, request: Request, user: VaultWriteOwner, service: Service
+):
     from .retired_archive import cleanup_retired_archive
 
     await body(request, {"contractVersion"}, max_bytes=1024)
@@ -239,7 +245,7 @@ async def retired_archive_cleanup(vault_id: str, request: Request, user: Owner, 
 
 @owner_router.post("/{vault_id}/archive-deletion-withdrawals", status_code=201)
 async def withdraw_archive_deletion(
-    vault_id: str, request: Request, user: Owner, service: Lifecycle
+    vault_id: str, request: Request, user: VaultWriteOwner, service: Lifecycle
 ):
     _invoke(lambda: _lifecycle_transport(request, operation=True))
     value = await body(request, {"contractVersion", "command", "deletionCommand"}, max_bytes=24576)
@@ -252,7 +258,9 @@ async def withdraw_archive_deletion(
 
 
 @owner_router.post("/{vault_id}/archive-deletion-checks")
-async def check_archive_deletion(vault_id: str, request: Request, user: Owner, service: Lifecycle):
+async def check_archive_deletion(
+    vault_id: str, request: Request, user: VaultReadOwner, service: Lifecycle
+):
     _invoke(lambda: _lifecycle_transport(request))
     if request.headers.getlist("idempotency-key"):
         raise HTTPException(400, {"code": "malformed_request"})
@@ -264,7 +272,11 @@ async def check_archive_deletion(vault_id: str, request: Request, user: Owner, s
 
 @owner_router.post("/{vault_id}/recovery-authorizations/{authorization_id}/revoke")
 async def revoke_recovery(
-    vault_id: str, authorization_id: str, request: Request, user: Owner, service: Lifecycle
+    vault_id: str,
+    authorization_id: str,
+    request: Request,
+    user: VaultWriteOwner,
+    service: Lifecycle,
 ):
     _invoke(lambda: _lifecycle_transport(request, operation=True))
     value = await body(request, {"contractVersion", "command"}, max_bytes=8192)
@@ -278,7 +290,7 @@ async def revoke_recovery(
 
 @owner_router.get("/{vault_id}/archive-operations/{operation_id}")
 async def archive_receipt(
-    vault_id: str, operation_id: str, request: Request, user: Owner, service: Lifecycle
+    vault_id: str, operation_id: str, request: Request, user: VaultReadOwner, service: Lifecycle
 ):
     await _lifecycle_read(request)
     return await run_in_threadpool(
@@ -308,13 +320,17 @@ async def _key_renewal_read(request):
 
 
 @owner_router.get("/{vault_id}/key-renewal-state")
-async def key_renewal_state(vault_id: str, request: Request, user: Owner, service: KeyRenewal):
+async def key_renewal_state(
+    vault_id: str, request: Request, user: VaultReadOwner, service: KeyRenewal
+):
     await _key_renewal_read(request)
     return await run_in_threadpool(_invoke, lambda: service.state(user.uid, vault_id))
 
 
 @owner_router.post("/{vault_id}/key-renewals", status_code=201)
-async def renew_owner_keys(vault_id: str, request: Request, user: Owner, service: KeyRenewal):
+async def renew_owner_keys(
+    vault_id: str, request: Request, user: VaultWriteOwner, service: KeyRenewal
+):
     _invoke(lambda: _key_renewal_transport(request, operation=True))
     value = await body(
         request,
@@ -329,7 +345,7 @@ async def renew_owner_keys(vault_id: str, request: Request, user: Owner, service
 
 @owner_router.get("/{vault_id}/key-renewal-operations/{operation_id}")
 async def key_renewal_receipt(
-    vault_id: str, operation_id: str, request: Request, user: Owner, service: KeyRenewal
+    vault_id: str, operation_id: str, request: Request, user: VaultReadOwner, service: KeyRenewal
 ):
     await _key_renewal_read(request)
     return await run_in_threadpool(
@@ -339,7 +355,7 @@ async def key_renewal_receipt(
 
 @owner_router.post("/{vault_id}/holdings-sources/{source_id}", status_code=201)
 async def create_source(
-    vault_id: str, source_id: str, request: Request, user: Owner, service: Service
+    vault_id: str, source_id: str, request: Request, user: VaultWriteOwner, service: Service
 ):
     _invoke(lambda: transport(request, operation=True, author=True))
     value = await body(request, {"contractVersion", "command"})
@@ -357,7 +373,7 @@ async def create_source(
 
 
 @owner_router.post("/current/authority-token")
-async def authority_token(request: Request, user: Owner, service: Service):
+async def authority_token(request: Request, user: VaultReadOwner, service: Service):
     await body(request, {"contractVersion"})
 
     def mint():
@@ -369,7 +385,9 @@ async def authority_token(request: Request, user: Owner, service: Service):
 
 
 @owner_router.post("/{vault_id}/portfolio-authority-tokens")
-async def portfolio_authority_token(vault_id: str, request: Request, user: Owner, service: Service):
+async def portfolio_authority_token(
+    vault_id: str, request: Request, user: VaultReadOwner, service: Service
+):
     value = await body(
         request, {"contractVersion", "sourceId", "nonce", "minimumRegistryEpoch"}, max_bytes=4096
     )

@@ -13,7 +13,8 @@ from folioview_shared.encrypted.reference_history_v2 import TRANSPORT_HISTORY_FO
 from folioview_shared.http import PrivateRoute
 
 from .agent_transport import recovery_transport
-from .api import Owner, _invoke, body, transport
+from .api import _invoke, body, transport
+from .permissions import TasksReadOwner, TasksWriteOwner
 from .persistent_execution_routes import get_execution, record_run_checkpoint
 from .persistent_results import PersistentOwnerResultService, PersistentResultService
 from .report_source_authority import get_report_source_authority, selected_report_owner
@@ -111,7 +112,7 @@ async def receipt(owner: str, vault: str, connection: str, request: Request, ser
 
 
 @owner_router.get("/{vault_id}")
-def results(vault_id: str, request: Request, user: Owner, service: History):
+def results(vault_id: str, request: Request, user: TasksReadOwner, service: History):
     _invoke(lambda: _protocol(request, allowed={"limit", "cursor"}))
     limit = _invoke(lambda: _number(request.query_params.get("limit", "20"), query=True))
     return _invoke(
@@ -131,7 +132,7 @@ def _compact_history(request: Request) -> bool:
 
 
 @owner_router.get("/{vault_id}/{result_id}")
-def result(vault_id: str, result_id: str, request: Request, user: Owner, service: History):
+def result(vault_id: str, result_id: str, request: Request, user: TasksReadOwner, service: History):
     _invoke(lambda: _protocol(request))
     compact_history = _invoke(lambda: _compact_history(request))
     options = {"compact_history": True} if compact_history else {}
@@ -139,7 +140,9 @@ def result(vault_id: str, result_id: str, request: Request, user: Owner, service
 
 
 @owner_router.patch("/{vault_id}/{result_id}/state")
-async def state(vault_id: str, result_id: str, request: Request, user: Owner, service: History):
+async def state(
+    vault_id: str, result_id: str, request: Request, user: TasksWriteOwner, service: History
+):
     _invoke(lambda: _protocol(request, write=True))
     value = await body(request, {"contractVersion", "command"}, max_bytes=24576)
     return await run_in_threadpool(

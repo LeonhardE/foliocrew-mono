@@ -17,8 +17,9 @@ from folioview_shared.http import PrivateRoute
 
 from .agent_credentials import AgentCredentialService
 from .agent_rollout import uid_allowed
-from .api import Owner, _invoke, body
+from .api import _invoke, body
 from .oauth_config import OAuthConfig
+from .permissions import AgentsReadOwner, AgentsWriteOwner
 from .persistent_execution_routes import execution_enabled
 from .persistent_routes import control_transport
 from .store import get_store
@@ -52,7 +53,7 @@ Service = Annotated[AgentCredentialService, Depends(get_credential_service)]
 
 
 @router.get("/capabilities")
-def capabilities(request: Request, user: Owner):
+def capabilities(request: Request, user: AgentsReadOwner):
     _invoke(lambda: control_transport(request))
     enabled = _invoke(agent_owned_enabled) and uid_allowed(user.uid)
     if enabled:
@@ -70,14 +71,19 @@ def capabilities(request: Request, user: Owner):
 
 
 @router.get("/{vault}/{connection}")
-def state(vault: str, connection: str, request: Request, user: Owner, service: Service):
+def state(vault: str, connection: str, request: Request, user: AgentsReadOwner, service: Service):
     _invoke(lambda: control_transport(request))
     return _invoke(lambda: service.state(user.uid, vault, connection))
 
 
 @router.get("/{vault}/{connection}/setups/{intent}")
 def setup(
-    vault: str, connection: str, intent: str, request: Request, user: Owner, service: Service
+    vault: str,
+    connection: str,
+    intent: str,
+    request: Request,
+    user: AgentsReadOwner,
+    service: Service,
 ):
     _invoke(lambda: control_transport(request))
     return _invoke(lambda: service.owner_setup(user.uid, vault, connection, intent))
@@ -85,14 +91,21 @@ def setup(
 
 @router.get("/{vault}/{connection}/operations/{operation}")
 def receipt(
-    vault: str, connection: str, operation: str, request: Request, user: Owner, service: Service
+    vault: str,
+    connection: str,
+    operation: str,
+    request: Request,
+    user: AgentsReadOwner,
+    service: Service,
 ):
     _invoke(lambda: control_transport(request))
     return _invoke(lambda: service.receipt(user.uid, vault, connection, operation))
 
 
 @router.post("/{vault}/{connection}/approvals", status_code=201)
-async def approve(vault: str, connection: str, request: Request, user: Owner, service: Service):
+async def approve(
+    vault: str, connection: str, request: Request, user: AgentsWriteOwner, service: Service
+):
     _invoke(lambda: control_transport(request, operation=True))
 
     def require_enabled():
@@ -110,7 +123,9 @@ async def approve(vault: str, connection: str, request: Request, user: Owner, se
 
 
 @router.get("/{vault}/{connection}/restoration")
-def restoration_head(vault: str, connection: str, request: Request, user: Owner, service: Service):
+def restoration_head(
+    vault: str, connection: str, request: Request, user: AgentsReadOwner, service: Service
+):
     from .credential_restoration import head
 
     _invoke(lambda: control_transport(request))
@@ -124,7 +139,7 @@ def restoration_source(
     source_connection: str,
     fingerprint: str,
     request: Request,
-    user: Owner,
+    user: AgentsReadOwner,
     service: Service,
 ):
     from .credential_restoration import source

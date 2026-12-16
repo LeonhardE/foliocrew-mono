@@ -15,9 +15,10 @@ from folioview_shared.http import PrivateRoute
 from .agent_credential_routes import agent_owned_enabled
 from .agent_credential_routes import capabilities as credential_capabilities
 from .agent_rollout import uid_allowed
-from .api import Owner, _invoke, body
+from .api import _invoke, body
 from .native_transport_routes import capabilities as account_capabilities
 from .oauth_config import OAuthConfig
+from .permissions import AgentsReadOwner, AgentsWriteOwner
 from .persistent_routes import capabilities as agent_capabilities
 from .persistent_routes import control_transport
 from .provider_connections import ProviderConnectionService
@@ -64,7 +65,7 @@ def _read_version(request):
 
 
 @router.get("/capabilities")
-def capabilities(request: Request, user: Owner):
+def capabilities(request: Request, user: AgentsReadOwner):
     version = _invoke(lambda: _read_version(request))
     enabled = _invoke(provider_slots_enabled) and uid_allowed(user.uid)
     base = {
@@ -96,7 +97,7 @@ async def _empty_read(request, *, allow_version_2=False):
     return version
 
 
-def _capability_flags(request: Request, user: Owner, *, version: int = 1) -> dict:
+def _capability_flags(request: Request, user: object, *, version: int = 1) -> dict:
     # ?version=2 was already validated on the outer route; strip query params so
     # sibling capability helpers keep enforcing clean queries on their own endpoints.
     flags_request = Request({**request.scope, "query_string": b""}) if version == 2 else request
@@ -108,7 +109,7 @@ def _capability_flags(request: Request, user: Owner, *, version: int = 1) -> dic
 
 
 @router.get("/{vault}/display")
-async def display(vault: str, request: Request, user: Owner, service: Service):
+async def display(vault: str, request: Request, user: AgentsReadOwner, service: Service):
     version = await _empty_read(request, allow_version_2=True)
     flags = _capability_flags(request, user, version=version)
     if version == 2:
@@ -117,7 +118,7 @@ async def display(vault: str, request: Request, user: Owner, service: Service):
 
 
 @router.get("/{vault}/summary")
-async def summary(vault: str, request: Request, user: Owner, service: Service):
+async def summary(vault: str, request: Request, user: AgentsReadOwner, service: Service):
     version = await _empty_read(request, allow_version_2=True)
     if version == 2:
         result = await run_in_threadpool(_invoke, lambda: service.summary_v2(user.uid, vault))
@@ -135,13 +136,15 @@ async def summary(vault: str, request: Request, user: Owner, service: Service):
 
 
 @router.get("/{vault}/chatgpt/work-events")
-async def work_events(vault: str, request: Request, user: Owner, service: Service):
+async def work_events(vault: str, request: Request, user: AgentsReadOwner, service: Service):
     await _empty_read(request)
     return await run_in_threadpool(_invoke, lambda: service.work_subscription(user.uid, vault))
 
 
 @router.post("/{vault}/activation-contexts/query")
-async def activation_contexts_batch(vault: str, request: Request, user: Owner, service: Service):
+async def activation_contexts_batch(
+    vault: str, request: Request, user: AgentsReadOwner, service: Service
+):
     _invoke(lambda: control_transport(request))
     value = await body(request, {"contractVersion", "profile", "providers"}, max_bytes=4096)
     return await run_in_threadpool(
@@ -150,21 +153,28 @@ async def activation_contexts_batch(vault: str, request: Request, user: Owner, s
 
 
 @router.get("/{vault}/{provider}")
-def state(vault: str, provider: str, request: Request, user: Owner, service: Service):
+def state(vault: str, provider: str, request: Request, user: AgentsReadOwner, service: Service):
     _invoke(lambda: control_transport(request))
     return _invoke(lambda: service.state(user.uid, vault, provider))
 
 
 @router.get("/{vault}/{provider}/operations/{operation}")
 def receipt(
-    vault: str, provider: str, operation: str, request: Request, user: Owner, service: Service
+    vault: str,
+    provider: str,
+    operation: str,
+    request: Request,
+    user: AgentsReadOwner,
+    service: Service,
 ):
     _invoke(lambda: control_transport(request))
     return _invoke(lambda: service.receipt(user.uid, vault, provider, operation))
 
 
 @router.post("/{vault}/{provider}/commands", status_code=201)
-async def command(vault: str, provider: str, request: Request, user: Owner, service: Service):
+async def command(
+    vault: str, provider: str, request: Request, user: AgentsWriteOwner, service: Service
+):
     _invoke(lambda: control_transport(request, operation=True))
 
     def require_enabled():
@@ -182,7 +192,9 @@ async def command(vault: str, provider: str, request: Request, user: Owner, serv
 
 
 @router.post("/{vault}/{provider}/direct-enroll", status_code=201)
-async def direct_enroll(vault: str, provider: str, request: Request, user: Owner, service: Service):
+async def direct_enroll(
+    vault: str, provider: str, request: Request, user: AgentsWriteOwner, service: Service
+):
     _invoke(lambda: control_transport(request, operation=True))
 
     def require_enabled():
@@ -216,7 +228,7 @@ async def direct_enroll(vault: str, provider: str, request: Request, user: Owner
 
 @router.put("/{vault}/{provider}/server-sealed-keys")
 async def put_server_sealed_keys(
-    vault: str, provider: str, request: Request, user: Owner, service: Service
+    vault: str, provider: str, request: Request, user: AgentsWriteOwner, service: Service
 ):
     _invoke(lambda: control_transport(request))
 
@@ -245,7 +257,7 @@ async def put_server_sealed_keys(
 
 @router.delete("/{vault}/{provider}/server-sealed-keys")
 async def remove_server_sealed_keys(
-    vault: str, provider: str, request: Request, user: Owner, service: Service
+    vault: str, provider: str, request: Request, user: AgentsWriteOwner, service: Service
 ):
     _invoke(lambda: control_transport(request))
 
@@ -261,7 +273,7 @@ async def remove_server_sealed_keys(
 
 @router.put("/{vault}/{provider}/route-preference")
 async def put_route_preference(
-    vault: str, provider: str, request: Request, user: Owner, service: Service
+    vault: str, provider: str, request: Request, user: AgentsWriteOwner, service: Service
 ):
     _invoke(lambda: control_transport(request))
 

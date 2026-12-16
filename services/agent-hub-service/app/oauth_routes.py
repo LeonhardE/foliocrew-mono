@@ -18,9 +18,10 @@ from starlette.concurrency import run_in_threadpool
 from folioview_shared.encrypted.errors import ContractError
 from folioview_shared.http import PrivateRoute
 
-from .api import Owner, _invoke, body, transport
+from .api import _invoke, body, transport
 from .oauth import PENDING_SECONDS, OAuthFailure, get_oauth_service, get_owner_connection_service
 from .oauth_config import owner_agent_capabilities
+from .permissions import AgentsReadOwner, AgentsWriteOwner
 from .store import StoreUnavailable
 
 COOKIE = "fv_oauth_flow"
@@ -220,21 +221,23 @@ async def revoke(request: Request, service: Service):
 
 
 @owner_router.get("/api/v2/agent-authorizations/{request_id}")
-async def authorization_status(request_id: str, request: Request, user: Owner, service: Service):
+async def authorization_status(
+    request_id: str, request: Request, user: AgentsReadOwner, service: Service
+):
     _invoke(lambda: transport(request))
     browser = _invoke(lambda: _browser(request, service))
     return await run_in_threadpool(_invoke, lambda: service.status(user.uid, request_id, browser))
 
 
 @owner_router.post("/api/v2/agent-authorizations/{request_id}/claim")
-async def claim(request_id: str, request: Request, user: Owner, service: Service):
+async def claim(request_id: str, request: Request, user: AgentsWriteOwner, service: Service):
     await body(request, {"contractVersion"})
     browser = _invoke(lambda: _browser(request, service))
     return await run_in_threadpool(_invoke, lambda: service.claim(user.uid, request_id, browser))
 
 
 @owner_router.post("/api/v2/agent-authorizations/{request_id}/prepare")
-async def prepare(request_id: str, request: Request, user: Owner, service: Service):
+async def prepare(request_id: str, request: Request, user: AgentsWriteOwner, service: Service):
     value = await body(request, {"contractVersion", "taskIds", "connectionId", "approvedScopes"})
     if (
         type(value["approvedScopes"]) is not list
@@ -257,7 +260,7 @@ async def prepare(request_id: str, request: Request, user: Owner, service: Servi
 
 
 @owner_router.post("/api/v2/agent-authorizations/{request_id}/decision")
-async def decide(request_id: str, request: Request, user: Owner, service: Service):
+async def decide(request_id: str, request: Request, user: AgentsWriteOwner, service: Service):
     value = await body(request, {"contractVersion", "decision", "signedGrants"})
     browser = _invoke(lambda: _browser(request, service))
     location = await run_in_threadpool(
@@ -274,20 +277,20 @@ async def decide(request_id: str, request: Request, user: Owner, service: Servic
 
 
 @owner_router.get("/api/v2/agent-capabilities")
-async def agent_capabilities(request: Request, user: Owner):
+async def agent_capabilities(request: Request, user: AgentsReadOwner):
     _invoke(lambda: transport(request))
     return owner_agent_capabilities()
 
 
 @owner_router.get("/api/v2/agent-connections")
-async def connections(request: Request, user: Owner, service: OwnerConnections):
+async def connections(request: Request, user: AgentsReadOwner, service: OwnerConnections):
     _invoke(lambda: transport(request))
     return await run_in_threadpool(_invoke, lambda: service.connections(user.uid))
 
 
 @owner_router.post("/api/v2/agent-connections/{connection_id}/revoke")
 async def revoke_connection(
-    connection_id: str, request: Request, user: Owner, service: OwnerConnections
+    connection_id: str, request: Request, user: AgentsWriteOwner, service: OwnerConnections
 ):
     await body(request, {"contractVersion"})
     return await run_in_threadpool(
@@ -297,7 +300,11 @@ async def revoke_connection(
 
 @owner_router.post("/api/v2/agent-connections/{connection_id}/grants/{grant_id}/revoke")
 async def revoke_grant(
-    connection_id: str, grant_id: str, request: Request, user: Owner, service: OwnerConnections
+    connection_id: str,
+    grant_id: str,
+    request: Request,
+    user: AgentsWriteOwner,
+    service: OwnerConnections,
 ):
     await body(request, {"contractVersion"})
     return await run_in_threadpool(
