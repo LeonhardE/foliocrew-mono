@@ -18,8 +18,9 @@ from folioview_shared.encrypted.schema import validate_schema
 from folioview_shared.http import PrivateRoute
 from folioview_shared.identity import owner_key
 
-from .api import Owner, _invoke, body
+from .api import _invoke, body
 from .native_transport import NativeConnectionOwnerService
+from .permissions import TasksReadOwner
 from .persistent_results import PersistentOwnerResultService
 from .persistent_results import result_path as persistent_result_path
 from .persistent_routes import control_transport
@@ -356,7 +357,7 @@ Overview = Annotated[TaskOverviewService, Depends(get_overview)]
 
 
 @router.post("/{vault}/overview/query")
-async def overview(vault: str, request: Request, user: Owner, service: Overview):
+async def overview(vault: str, request: Request, user: TasksReadOwner, service: Overview):
     def protocol():
         control_transport(request)
         _protocol(request)

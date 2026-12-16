@@ -19,7 +19,7 @@ from folioview_shared.encrypted.jsonutil import strict_json_loads
 from folioview_shared.http import PrivateRoute
 
 from .agent_rollout import uid_allowed
-from .api import Owner, _invoke, body
+from .api import _invoke, body
 from .mcp_v4_oauth import MCP_V4_PROFILE, MCP_V4_SCOPE, McpV4OAuthService
 from .native_origin import MCP_V4_FLOW, branded_native_request
 from .oauth import PENDING_SECONDS, OAuthFailure
@@ -33,6 +33,7 @@ from .oauth_routes import (
     _pairs,
     _protocol,
 )
+from .permissions import AgentsReadOwner, AgentsWriteOwner
 from .persistent_routes import control_transport
 from .store import get_store
 from .vaults import VaultService
@@ -348,7 +349,7 @@ async def revoke(request: Request, service: Service):
 
 
 @owner_router.get("/capabilities")
-def capabilities(request: Request, user: Owner):
+def capabilities(request: Request, user: AgentsReadOwner):
     _invoke(lambda: control_transport(request))
 
     def configured():
@@ -366,7 +367,7 @@ def capabilities(request: Request, user: Owner):
 
 
 @owner_router.post("/{request_id}/pending")
-async def pending(request_id: str, request: Request, user: Owner, service: Service):
+async def pending(request_id: str, request: Request, user: AgentsReadOwner, service: Service):
     _invoke(lambda: control_transport(request))
     browser = _invoke(lambda: _v4_browser(request, service))
     await body(request, {"contractVersion"}, max_bytes=4096)
@@ -374,7 +375,7 @@ async def pending(request_id: str, request: Request, user: Owner, service: Servi
 
 
 @owner_router.post("/{request_id}/complete")
-async def complete(request_id: str, request: Request, user: Owner, service: Service):
+async def complete(request_id: str, request: Request, user: AgentsWriteOwner, service: Service):
     _invoke(lambda: control_transport(request, operation=True))
     browser = _invoke(lambda: _v4_browser(request, service))
     value = await body(request, {"contractVersion", "payload"}, max_bytes=204800)

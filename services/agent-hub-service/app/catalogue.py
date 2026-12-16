@@ -31,9 +31,10 @@ from folioview_shared.http import PrivateRoute
 from folioview_shared.identity import owner_key
 
 from ._catalogue_timings import CatalogueTimings
-from .api import Owner, Service, _invoke, transport
+from .api import Service, _invoke, transport
 from .catalogue_paths import FenceKeyHints
 from .fences import _state, fence_path
+from .permissions import VaultReadOwner
 from .signing import _EMAIL, get_signer, origin
 from .store import StoreUnavailable, document_path, private_resource_writer_fence_path
 from .vaults import _verify_row
@@ -950,7 +951,7 @@ Sources = Annotated[CatalogueSources, Depends(get_sources)]
 
 
 @router.get("/catalogue")
-async def catalogue(request: Request, user: Owner, vaults: Service, sources: Sources):
+async def catalogue(request: Request, user: VaultReadOwner, vaults: Service, sources: Sources):
     def validate():
         transport(request)
         if request.headers.getlist("x-folioview-delegation") or request.headers.getlist(

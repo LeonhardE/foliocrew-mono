@@ -16,7 +16,7 @@ from folioview_shared.encrypted.errors import ContractError
 from folioview_shared.http import PrivateRoute
 
 from .agent_rollout import uid_allowed
-from .api import Owner, _invoke, body
+from .api import _invoke, body
 from .native_origin import branded_native_request, native_oauth_configuration
 from .native_transport import PROFILE, SCOPE, NativeTransportService
 from .oauth import PENDING_SECONDS
@@ -30,6 +30,7 @@ from .oauth_routes import (
     _pairs,
     _protocol,
 )
+from .permissions import AgentsReadOwner, AgentsWriteOwner
 from .persistent_routes import control_transport
 from .store import get_store
 
@@ -148,7 +149,7 @@ async def revoke(request: Request, service: Service):
 
 
 @owner_router.get("/capabilities")
-def capabilities(request: Request, user: Owner):
+def capabilities(request: Request, user: AgentsReadOwner):
     _invoke(lambda: control_transport(request))
 
     def configured():
@@ -171,7 +172,9 @@ def capabilities(request: Request, user: Owner):
 
 
 @owner_router.post("/{request_id}/pending")
-async def browser_pending(request_id: str, request: Request, user: Owner, service: Service):
+async def browser_pending(
+    request_id: str, request: Request, user: AgentsReadOwner, service: Service
+):
     # The browser sends Origin on this closed POST, bound to the Owner and cookie.
     _invoke(lambda: control_transport(request))
     cookie = _invoke(lambda: native_browser(request, service))
@@ -180,7 +183,7 @@ async def browser_pending(request_id: str, request: Request, user: Owner, servic
 
 
 @owner_router.post("/{request_id}/approvals")
-async def approve(request_id: str, request: Request, user: Owner, service: Service):
+async def approve(request_id: str, request: Request, user: AgentsWriteOwner, service: Service):
     _invoke(lambda: control_transport(request))
     cookie = _invoke(lambda: native_browser(request, service))
     value = await body(request, {"contractVersion", "vaultId"}, max_bytes=4096)
@@ -205,13 +208,15 @@ connections_router = APIRouter(prefix="/api/v2/persistent-connections", route_cl
 
 
 @connections_router.get("")
-def connections(request: Request, user: Owner, service: Connections):
+def connections(request: Request, user: AgentsReadOwner, service: Connections):
     _invoke(lambda: control_transport(request))
     return _invoke(lambda: service.native_connections(user.uid))
 
 
 @connections_router.post("/{connection_id}/revocations")
-async def disconnect(connection_id: str, request: Request, user: Owner, service: Connections):
+async def disconnect(
+    connection_id: str, request: Request, user: AgentsWriteOwner, service: Connections
+):
     _invoke(lambda: control_transport(request))
     await body(request, {"contractVersion"}, max_bytes=4096)
     return await run_in_threadpool(

@@ -10,9 +10,10 @@ from folioview_shared.encrypted.constants import CONTRACT_VERSION
 from folioview_shared.encrypted.errors import ContractError
 from folioview_shared.http import PrivateRoute
 
-from .api import Owner, _invoke, body, transport
+from .api import _invoke, body, transport
 from .catalogue import CatalogueService, get_sources
 from .oauth_config import OAuthConfig
+from .permissions import AgentsReadOwner, AgentsWriteOwner
 from .persistent_agents import PersistentAgentService
 from .resource_consents import ResourceConsentService
 from .store import get_store
@@ -64,7 +65,7 @@ def control_transport(request, *, operation=False):
 
 
 @router.get("/capabilities")
-def capabilities(request: Request, user: Owner):
+def capabilities(request: Request, user: AgentsReadOwner):
     from .persistent_execution_routes import execution_enabled
 
     _invoke(lambda: control_transport(request))
@@ -78,7 +79,9 @@ def capabilities(request: Request, user: Owner):
 
 
 @router.get("/{vault_id}/{connection_id}")
-def state(vault_id: str, connection_id: str, request: Request, user: Owner, service: Service):
+def state(
+    vault_id: str, connection_id: str, request: Request, user: AgentsReadOwner, service: Service
+):
     _invoke(lambda: control_transport(request))
     return _invoke(lambda: service.state(user.uid, vault_id, connection_id))
 
@@ -89,7 +92,7 @@ def receipt(
     connection_id: str,
     operation_id: str,
     request: Request,
-    user: Owner,
+    user: AgentsReadOwner,
     service: Service,
 ):
     _invoke(lambda: control_transport(request))
@@ -101,7 +104,7 @@ async def revoke(
     vault_id: str,
     connection_id: str,
     request: Request,
-    user: Owner,
+    user: AgentsWriteOwner,
     service: Service,
 ):
     _invoke(lambda: control_transport(request, operation=True))
@@ -124,7 +127,7 @@ def resource_state(
     vault_id: str,
     connection_id: str,
     request: Request,
-    user: Owner,
+    user: AgentsReadOwner,
     service: Resources,
 ):
     _invoke(lambda: control_transport(request))
@@ -137,7 +140,7 @@ def resource_receipt(
     connection_id: str,
     operation_id: str,
     request: Request,
-    user: Owner,
+    user: AgentsReadOwner,
     service: Resources,
 ):
     _invoke(lambda: control_transport(request))
@@ -149,7 +152,7 @@ def activation_context(
     vault_id: str,
     connection_id: str,
     request: Request,
-    user: Owner,
+    user: AgentsReadOwner,
     service: Resources,
 ):
     _invoke(lambda: control_transport(request))
@@ -161,7 +164,7 @@ async def approve_resources(
     vault_id: str,
     connection_id: str,
     request: Request,
-    user: Owner,
+    user: AgentsWriteOwner,
     service: Resources,
 ):
     _invoke(lambda: control_transport(request, operation=True))
@@ -184,7 +187,7 @@ async def revoke_resources(
     vault_id: str,
     connection_id: str,
     request: Request,
-    user: Owner,
+    user: AgentsWriteOwner,
     service: Resources,
 ):
     _invoke(lambda: control_transport(request, operation=True))

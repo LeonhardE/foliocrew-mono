@@ -220,6 +220,7 @@ class VaultRoutesTests(unittest.TestCase):
             patch.dict(os.environ, config, clear=True),
             patch("app.private_authority.get_signer", return_value=signer) as signing,
             patch("app.private_authority.time.time", return_value=NOW),
+            patch("app.permissions.get_permission_client", return_value=None),
         ):
             self.failure(post(), 404)
             set_writer("frozen")

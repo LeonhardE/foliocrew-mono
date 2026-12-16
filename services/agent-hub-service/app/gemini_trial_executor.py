@@ -12,6 +12,7 @@ from folioview_shared.identity import owner_key
 
 from .byok_credentials import pinned_json_request
 from .errors import HubDomainError
+from .permissions import has_owner_unlimited_gemini_quota
 from .store import document_path
 
 _LOCATION_PATTERN = re.compile(r"^[a-z0-9-]{4,40}\Z")
@@ -96,8 +97,8 @@ def trial_usage_path(month: str) -> str:
     return document_path("hub_gemini_trial_usage", month)
 
 
-def quota_status(unit, owner: str, now: int) -> dict:
-    """Compute effective monthly free quota: global exhaustion immediately zeroes every user."""
+def quota_status(unit, owner: str, now: int, *, unlimited: bool = False) -> dict:
+    """Compute effective monthly free quota: global exhaustion zeroes non-unlimited users."""
     month = month_key(now)
     row = unit.get(trial_usage_path(month)) or {}
     u_limit = user_monthly_limit()
@@ -107,7 +108,8 @@ def quota_status(unit, owner: str, now: int) -> dict:
     global_used = int(row.get("globalUsed", 0) or 0)
     user_remaining = max(0, u_limit - user_used)
     global_remaining = max(0, g_limit - global_used)
-    remaining = min(user_remaining, global_remaining)
+    is_unlimited = bool(unlimited)
+    remaining = max(1, u_limit) if is_unlimited else min(user_remaining, global_remaining)
     return {
         "enabled": trial_enabled(),
         "month": month,
@@ -117,18 +119,20 @@ def quota_status(unit, owner: str, now: int) -> dict:
         "globalLimit": g_limit,
         "globalUsed": global_used,
         "remainingRuns": remaining,
-        "exhausted": remaining <= 0,
-        "globalExhausted": global_remaining <= 0,
+        "exhausted": False if is_unlimited else remaining <= 0,
+        "globalExhausted": False if is_unlimited else global_remaining <= 0,
+        "unlimited": is_unlimited,
     }
 
 
 def owner_trial_quota(store, uid: str, now: int) -> dict:
     owner = owner_key(uid)
-    return store.transact(lambda unit: quota_status(unit, owner, now))
+    unlimited = has_owner_unlimited_gemini_quota(owner)
+    return store.transact(lambda unit: quota_status(unit, owner, now, unlimited=unlimited))
 
 
-def reserve_trial_run(store, owner: str, now: int) -> dict:
-    """Atomically verify & increment both per-user (5) and global (60) trial counters."""
+def reserve_trial_run(store, owner: str, now: int, *, unlimited: bool = False) -> dict:
+    """Atomically reserve one trial slot, isolating unlimited runs from the 60/mo pool."""
     if not trial_enabled():
         raise ContractError("authorization_unavailable")
     month = month_key(now)
@@ -136,12 +140,40 @@ def reserve_trial_run(store, owner: str, now: int) -> dict:
     u_limit = user_monthly_limit()
     g_limit = global_monthly_limit()
     model = trial_model()
+    is_unlimited = bool(unlimited)
 
     def write(unit):
         row = unit.get(path) or {"month": month, "globalUsed": 0, "userUsed": {}, "updatedAt": now}
         user_map = dict(row.get("userUsed") or {})
         user_used = int(user_map.get(owner, 0) or 0)
         global_used = int(row.get("globalUsed", 0) or 0)
+        if is_unlimited:
+            unlimited_map = dict(row.get("unlimitedUserUsed") or {})
+            unlimited_user_used = int(unlimited_map.get(owner, 0) or 0) + 1
+            unlimited_map[owner] = unlimited_user_used
+            unlimited_global_used = int(row.get("unlimitedGlobalUsed", 0) or 0) + 1
+            unit.put(
+                path,
+                {
+                    **row,
+                    "month": month,
+                    "globalUsed": global_used,
+                    "userUsed": user_map,
+                    "unlimitedGlobalUsed": unlimited_global_used,
+                    "unlimitedUserUsed": unlimited_map,
+                    "updatedAt": now,
+                },
+            )
+            return {
+                "month": month,
+                "model": model,
+                "userLimit": u_limit,
+                "userUsed": user_used,
+                "globalLimit": g_limit,
+                "globalUsed": global_used,
+                "remainingRuns": max(1, u_limit),
+                "unlimited": True,
+            }
         if user_used >= u_limit or global_used >= g_limit:
             raise HubDomainError("gemini_trial_exhausted")
         user_map[owner] = user_used + 1
@@ -149,6 +181,7 @@ def reserve_trial_run(store, owner: str, now: int) -> dict:
         unit.put(
             path,
             {
+                **row,
                 "month": month,
                 "globalUsed": global_used,
                 "userUsed": user_map,
@@ -164,20 +197,42 @@ def reserve_trial_run(store, owner: str, now: int) -> dict:
             "globalLimit": g_limit,
             "globalUsed": global_used,
             "remainingRuns": remaining,
+            "unlimited": False,
         }
 
     return store.transact(write)
 
 
-def release_trial_run(store, owner: str, month: str, now: int) -> None:
+def release_trial_run(store, owner: str, month: str, now: int, *, unlimited: bool = False) -> None:
     """Atomically refund one reserved trial slot when execution or commit fails."""
     if not owner or not month:
         return
     path = trial_usage_path(month)
+    is_unlimited = bool(unlimited)
 
     def write(unit):
         row = unit.get(path)
         if not isinstance(row, dict):
+            return
+        if is_unlimited:
+            unlimited_map = dict(row.get("unlimitedUserUsed") or {})
+            prev_user = int(unlimited_map.get(owner, 0) or 0)
+            prev_global = int(row.get("unlimitedGlobalUsed", 0) or 0)
+            if prev_user <= 0 and prev_global <= 0:
+                return
+            if prev_user > 0:
+                unlimited_map[owner] = prev_user - 1
+            next_global = max(0, prev_global - 1) if prev_global > 0 else 0
+            unit.put(
+                path,
+                {
+                    **row,
+                    "month": month,
+                    "unlimitedGlobalUsed": next_global,
+                    "unlimitedUserUsed": unlimited_map,
+                    "updatedAt": now,
+                },
+            )
             return
         user_map = dict(row.get("userUsed") or {})
         prev_user = int(user_map.get(owner, 0) or 0)

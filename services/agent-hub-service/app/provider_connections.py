@@ -789,7 +789,10 @@ class ProviderConnectionService(AgentCredentialService):
         has_trial_quota = bool(
             has_platform_trial
             and trial_enabled
-            and int(gemini_trial.get("remainingRuns", 0) or 0) > 0
+            and (
+                bool(gemini_trial.get("unlimited"))
+                or int(gemini_trial.get("remainingRuns", 0) or 0) > 0
+            )
         )
         webhook_active = bool(
             has_mcp and webhook_row.get("configured") and webhook_row.get("status") == "active"
@@ -883,6 +886,13 @@ class ProviderConnectionService(AgentCredentialService):
             None if user_scope is None else user_scope.writer_fence["transitionFingerprint"]
         )
         target_providers = ALL_PROVIDERS if version == 2 else LEGACY_PROVIDERS
+        unlimited_gemini = False
+        if version == 2:
+            from .gemini_trial_executor import trial_enabled
+            from .permissions import has_owner_unlimited_gemini_quota
+
+            if trial_enabled():
+                unlimited_gemini = has_owner_unlimited_gemini_quota(owner)
 
         def read(unit):
             from . import work_events
@@ -1081,7 +1091,7 @@ class ProviderConnectionService(AgentCredentialService):
             if version == 2:
                 from .gemini_trial_executor import quota_status
 
-                gemini_trial_quota = quota_status(unit, owner, now)
+                gemini_trial_quota = quota_status(unit, owner, now, unlimited=unlimited_gemini)
                 for provider in target_providers:
                     slot = providers[provider]["slot"]
                     ref = None if slot is None else slot["currentCredential"]

@@ -28,9 +28,10 @@ from folioview_shared.encrypted.schema import validate_schema
 from folioview_shared.http import PrivateRoute
 from folioview_shared.identity import owner_key
 
-from .api import Owner, _invoke, body, transport
+from .api import _invoke, body, transport
 from .oauth import OAuthFailure
 from .oauth_routes import Service, _browser
+from .permissions import AgentsReadOwner, AgentsWriteOwner
 from .store import StoreUnavailable, document_path
 from .tasks import _head, _index, _response, _task_binding
 from .vaults import _current, identifier
@@ -871,7 +872,9 @@ owner_router = APIRouter(route_class=PrivateRoute, dependencies=[Depends(require
 
 
 @owner_router.post("/api/v2/agent-authorizations/{request_id}/prepare-encrypted")
-async def prepare_encrypted(request_id: str, request: Request, user: Owner, oauth: Service):
+async def prepare_encrypted(
+    request_id: str, request: Request, user: AgentsWriteOwner, oauth: Service
+):
     value = await body(
         request, {"contractVersion", "taskIds", "connectionId", "approvedScopes", "historyPolicy"}
     )
@@ -926,7 +929,9 @@ OWNER_BASE = "/api/v2/agent-connections/{connection_id}/tasks/{task_id}"
 
 
 @owner_router.get(OWNER_BASE + "/preparation-intent")
-def intent(connection_id: str, task_id: str, request: Request, user: Owner, service: Preparations):
+def intent(
+    connection_id: str, task_id: str, request: Request, user: AgentsReadOwner, service: Preparations
+):
     _invoke(lambda: transport(request))
     return _invoke(lambda: service.intent(user.uid, connection_id, task_id))
 
@@ -937,7 +942,7 @@ async def stage(
     task_id: str,
     object_id: str,
     request: Request,
-    user: Owner,
+    user: AgentsWriteOwner,
     service: Preparations,
 ):
     _invoke(lambda: transport(request, operation=True, author=True))
@@ -958,7 +963,11 @@ async def stage(
 
 @owner_router.post(OWNER_BASE + "/preparation/commit")
 async def commit(
-    connection_id: str, task_id: str, request: Request, user: Owner, service: Preparations
+    connection_id: str,
+    task_id: str,
+    request: Request,
+    user: AgentsWriteOwner,
+    service: Preparations,
 ):
     _invoke(lambda: transport(request, operation=True))
     value = await body(request, {"contractVersion", "objects"})

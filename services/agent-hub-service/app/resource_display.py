@@ -13,7 +13,7 @@ from folioview_shared.encrypted.jsonutil import canonical_json
 from folioview_shared.http import PrivateRoute
 from folioview_shared.identity import owner_key
 
-from .api import Owner, Service, _invoke, _lifecycle_read
+from .api import Service, _invoke, _lifecycle_read
 from .catalogue import (
     FINALIZE_SECONDS,
     TOTAL_SECONDS,
@@ -25,6 +25,7 @@ from .catalogue import (
     remaining,
 )
 from .fences import fence_path
+from .permissions import VaultReadOwner
 from .persistent_routes import control_transport
 from .private_display_names import _listing, display_name_capabilities, name_path
 from .store import StoreUnavailable, document_path
@@ -174,7 +175,7 @@ router = APIRouter(prefix="/api/v3/resources", route_class=PrivateRoute)
 
 
 @router.get("/display")
-async def display(request: Request, user: Owner, vaults: Service, sources: Sources):
+async def display(request: Request, user: VaultReadOwner, vaults: Service, sources: Sources):
     def validate():
         control_transport(request)
         if request.headers.getlist("x-serverless-authorization"):

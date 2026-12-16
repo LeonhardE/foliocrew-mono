@@ -55,7 +55,7 @@ from folioview_shared.encrypted.task_center import (
     verify_agent_orchestration_control,
 )
 
-from . import provider_dispatch, work_events
+from . import gemini_trial_executor, provider_dispatch, work_events
 from .agent_rollout import admitted_users_enabled, owner_allowed
 from .manual_intents import (
     MAX_PENDING,
@@ -68,6 +68,7 @@ from .manual_intents import (
     queue_path,
 )
 from .oauth_config import PROVIDERS
+from .permissions import has_owner_unlimited_gemini_quota
 from .persistent_agents import require_managed_credential, snapshot, stored_identity
 from .persistent_execution import PersistentExecutionService, run_path, stored_run
 from .persistent_plans import observe_execution
@@ -1418,6 +1419,11 @@ class McpV4Service:
         if action not in {"upsert", "trash"}:
             raise ContractError("malformed_request")
         owner, vault, cid = principal.owner_subject, principal.vault_id, principal.connection_id
+        unlimited_gemini = (
+            has_owner_unlimited_gemini_quota(owner)
+            if action == "upsert" and gemini_trial_executor.trial_enabled()
+            else False
+        )
 
         def write(unit):
             now, _, vault_row, registry, _, ident_row = self._context_and_registry(
@@ -1592,14 +1598,16 @@ class McpV4Service:
                     has_api = bool(api_row and api_row.get("keyCiphertext"))
                     has_trial_quota = False
                     if prov == "gemini":
-                        from . import gemini_trial_executor
-
+                        trial_q = (
+                            gemini_trial_executor.quota_status(
+                                unit, owner, now, unlimited=unlimited_gemini
+                            )
+                            if gemini_trial_executor.trial_enabled()
+                            else None
+                        )
                         has_trial_quota = bool(
-                            gemini_trial_executor.trial_enabled()
-                            and gemini_trial_executor.quota_status(unit, owner, now)[
-                                "remainingRuns"
-                            ]
-                            > 0
+                            trial_q is not None
+                            and (trial_q["unlimited"] or trial_q["remainingRuns"] > 0)
                         )
                     if has_mcp and has_api:
                         route = "mcp"
@@ -1880,6 +1888,7 @@ class McpV4Service:
                 planned_def,
                 [a["assignmentId"] for a in new_assignments],
                 now,
+                unlimited_gemini=unlimited_gemini,
             )
             from .byok_credentials import reconcile_server_sealed_keys
 
@@ -1932,6 +1941,11 @@ class McpV4Service:
         ):
             raise ContractError("malformed_request")
         owner, vault, cid = principal.owner_subject, principal.vault_id, principal.connection_id
+        unlimited_gemini = (
+            has_owner_unlimited_gemini_quota(owner)
+            if gemini_trial_executor.trial_enabled()
+            else False
+        )
 
         def write(unit):
             now, _, _, registry, _, ident_row = self._context_and_registry(
@@ -2017,6 +2031,7 @@ class McpV4Service:
                     a,
                     manual_route=route_overrides.get(prov),
                     manual_model_id=model_overrides.get(prov),
+                    unlimited_gemini=unlimited_gemini,
                 )
                 if route is None:
                     route = "mcp"
@@ -2161,6 +2176,7 @@ class McpV4Service:
                 route_overrides=route_overrides,
                 model_overrides=model_overrides,
                 allow_platform_trial=True,
+                unlimited_gemini=unlimited_gemini,
             )
             unit.put(intent_path(owner, vault, task_id, request_id), stored)
             unit.put(queue_path(owner, vault, task_id), {"ids": [*active_requests, request_id]})

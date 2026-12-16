@@ -9,7 +9,8 @@ from starlette.concurrency import run_in_threadpool
 from folioview_shared.encrypted.private_display_names import MAX_DISPLAY_HTTP_BYTES
 from folioview_shared.http import PrivateRoute
 
-from .api import Owner, _invoke, _lifecycle_read, body
+from .api import _invoke, _lifecycle_read, body
+from .permissions import VaultReadOwner, VaultWriteOwner
 from .persistent_routes import control_transport
 from .private_display_names import PrivateDisplayNameService, display_name_capabilities
 from .store import get_store
@@ -31,26 +32,33 @@ async def read_transport(request):
 
 
 @router.get("/capabilities")
-async def capabilities(request: Request, user: Owner):
+async def capabilities(request: Request, user: VaultReadOwner):
     await read_transport(request)
     return display_name_capabilities()
 
 
 @router.get("/{vault}/holdings")
-async def listing(vault: str, request: Request, user: Owner, service: Service):
+async def listing(vault: str, request: Request, user: VaultReadOwner, service: Service):
     await read_transport(request)
     return await run_in_threadpool(_invoke, lambda: service.listing(user.uid, vault))
 
 
 @router.get("/{vault}/holdings/{source}")
-async def current(vault: str, source: str, request: Request, user: Owner, service: Service):
+async def current(
+    vault: str, source: str, request: Request, user: VaultReadOwner, service: Service
+):
     await read_transport(request)
     return await run_in_threadpool(_invoke, lambda: service.read(user.uid, vault, source))
 
 
 @router.get("/{vault}/holdings/{source}/operations/{operation}")
 async def receipt(
-    vault: str, source: str, operation: str, request: Request, user: Owner, service: Service
+    vault: str,
+    source: str,
+    operation: str,
+    request: Request,
+    user: VaultReadOwner,
+    service: Service,
 ):
     await read_transport(request)
     return await run_in_threadpool(
@@ -59,7 +67,7 @@ async def receipt(
 
 
 @router.post("/{vault}/holdings/{source}/commands", status_code=201)
-async def write(vault: str, source: str, request: Request, user: Owner, service: Service):
+async def write(vault: str, source: str, request: Request, user: VaultWriteOwner, service: Service):
     _invoke(lambda: control_transport(request, operation=True))
     value = await body(request, {"contractVersion", "command"}, max_bytes=MAX_DISPLAY_HTTP_BYTES)
     return await run_in_threadpool(

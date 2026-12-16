@@ -11,11 +11,12 @@ from folioview_shared.encrypted.errors import ContractError
 from folioview_shared.http import PrivateRoute
 
 from .agent_rollout import uid_allowed
-from .api import Owner, _invoke, body
+from .api import _invoke, body
 from .byok_credentials import ByokCredentialService
 from .byok_executor import ByokExecutor
 from .claude_routine_trigger import ClaudeRoutineTriggerService
 from .gemini_trial_executor import owner_trial_quota
+from .permissions import AgentsReadOwner, AgentsWriteOwner, TasksReadOwner, TasksWriteOwner
 from .persistent_routes import control_transport
 from .provider_connection_routes import provider_slots_enabled
 from .store import get_store
@@ -47,7 +48,7 @@ def _require_slots_owner(uid: str) -> None:
 
 
 @provider_byok_router.get("/{vault}/gemini/trial-quota")
-def gemini_trial_quota(vault: str, request: Request, user: Owner, service: ByokCreds):
+def gemini_trial_quota(vault: str, request: Request, user: AgentsReadOwner, service: ByokCreds):
     _invoke(lambda: control_transport(request))
 
     def read():
@@ -60,14 +61,16 @@ def gemini_trial_quota(vault: str, request: Request, user: Owner, service: ByokC
 
 
 @provider_byok_router.get("/{vault}/claude/routine-trigger")
-def claude_routine_status(vault: str, request: Request, user: Owner, service: ClaudeTrigger):
+def claude_routine_status(
+    vault: str, request: Request, user: AgentsReadOwner, service: ClaudeTrigger
+):
     _invoke(lambda: control_transport(request))
     return _invoke(lambda: service.get_status(user.uid, vault))
 
 
 @provider_byok_router.put("/{vault}/claude/routine-trigger")
 async def save_claude_routine_trigger(
-    vault: str, request: Request, user: Owner, service: ClaudeTrigger
+    vault: str, request: Request, user: AgentsWriteOwner, service: ClaudeTrigger
 ):
     _invoke(lambda: control_transport(request))
     _invoke(lambda: _require_slots_owner(user.uid))
@@ -91,7 +94,7 @@ async def save_claude_routine_trigger(
 
 @provider_byok_router.delete("/{vault}/claude/routine-trigger")
 async def delete_claude_routine_trigger(
-    vault: str, request: Request, user: Owner, service: ClaudeTrigger
+    vault: str, request: Request, user: AgentsWriteOwner, service: ClaudeTrigger
 ):
     _invoke(lambda: control_transport(request))
     _invoke(lambda: _require_slots_owner(user.uid))
@@ -99,14 +102,16 @@ async def delete_claude_routine_trigger(
 
 
 @provider_byok_router.get("/{vault}/{provider}/byok")
-def byok_status(vault: str, provider: str, request: Request, user: Owner, service: ByokCreds):
+def byok_status(
+    vault: str, provider: str, request: Request, user: AgentsReadOwner, service: ByokCreds
+):
     _invoke(lambda: control_transport(request))
     return _invoke(lambda: service.get_status(user.uid, vault, provider))
 
 
 @provider_byok_router.put("/{vault}/{provider}/byok")
 async def bind_byok_key(
-    vault: str, provider: str, request: Request, user: Owner, service: ByokCreds
+    vault: str, provider: str, request: Request, user: AgentsWriteOwner, service: ByokCreds
 ):
     _invoke(lambda: control_transport(request))
     _invoke(lambda: _require_slots_owner(user.uid))
@@ -130,7 +135,7 @@ async def bind_byok_key(
 
 @provider_byok_router.post("/{vault}/{provider}/byok/refresh-models")
 async def refresh_byok_models(
-    vault: str, provider: str, request: Request, user: Owner, service: ByokCreds
+    vault: str, provider: str, request: Request, user: AgentsWriteOwner, service: ByokCreds
 ):
     _invoke(lambda: control_transport(request))
     _invoke(lambda: _require_slots_owner(user.uid))
@@ -142,7 +147,7 @@ async def refresh_byok_models(
 
 @provider_byok_router.patch("/{vault}/{provider}/byok/default-model")
 async def update_byok_default_model(
-    vault: str, provider: str, request: Request, user: Owner, service: ByokCreds
+    vault: str, provider: str, request: Request, user: AgentsWriteOwner, service: ByokCreds
 ):
     _invoke(lambda: control_transport(request))
     _invoke(lambda: _require_slots_owner(user.uid))
@@ -155,7 +160,7 @@ async def update_byok_default_model(
 
 @provider_byok_router.delete("/{vault}/{provider}/byok")
 async def delete_byok_key(
-    vault: str, provider: str, request: Request, user: Owner, service: ByokCreds
+    vault: str, provider: str, request: Request, user: AgentsWriteOwner, service: ByokCreds
 ):
     _invoke(lambda: control_transport(request))
     _invoke(lambda: _require_slots_owner(user.uid))
@@ -163,7 +168,9 @@ async def delete_byok_key(
 
 
 @task_byok_router.post("/{vault}/tasks/{task}/byok-run", status_code=201)
-async def manual_byok_run(vault: str, task: str, request: Request, user: Owner, executor: ByokExec):
+async def manual_byok_run(
+    vault: str, task: str, request: Request, user: TasksWriteOwner, executor: ByokExec
+):
     _invoke(lambda: control_transport(request, operation=True))
     _invoke(lambda: _require_slots_owner(user.uid))
     value = await body(
@@ -191,7 +198,7 @@ async def manual_byok_run(vault: str, task: str, request: Request, user: Owner, 
 
 @task_byok_router.get("/{vault}/tasks/{task}/byok-results/{result}")
 def read_byok_result(
-    vault: str, task: str, result: str, request: Request, user: Owner, executor: ByokExec
+    vault: str, task: str, result: str, request: Request, user: TasksReadOwner, executor: ByokExec
 ):
     _invoke(lambda: control_transport(request))
     return _invoke(lambda: executor.get_byok_result(user.uid, vault, task, result))

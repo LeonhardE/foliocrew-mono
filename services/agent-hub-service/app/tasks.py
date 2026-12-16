@@ -31,9 +31,10 @@ from folioview_shared.encrypted.schema import validate_schema
 from folioview_shared.http import PrivateRoute
 from folioview_shared.identity import owner_key
 
-from .api import Owner, _invoke, body, transport
+from .api import _invoke, body, transport
 from .catalogue import CatalogueService, get_sources
 from .fences import require_current_bindings
+from .permissions import TasksReadOwner, TasksWriteOwner
 from .registry_reads import RegistryPrefixCache
 from .store import StoreUnavailable, document_path, get_store, private_resource_writer_fence_path
 from .task_lifecycle import lifecycle_index, require_visible
@@ -992,7 +993,7 @@ Tasks = Annotated[TaskService, Depends(get_task_service)]
 
 
 @router.get("")
-def list_tasks(request: Request, user: Owner, service: Tasks):
+def list_tasks(request: Request, user: TasksReadOwner, service: Tasks):
     def read():
         _protocol(request)
         if request.headers.getlist("x-folioview-contract") != [CONTRACT_VERSION]:
@@ -1010,7 +1011,7 @@ def list_tasks(request: Request, user: Owner, service: Tasks):
 
 
 @router.post("/packets/query")
-async def query_task_packets(request: Request, user: Owner, service: Tasks):
+async def query_task_packets(request: Request, user: TasksReadOwner, service: Tasks):
     _invoke(lambda: _protocol(request))
     value = await body(request, {"contractVersion", "taskIds"}, max_bytes=4096)
     return await run_in_threadpool(
@@ -1019,13 +1020,15 @@ async def query_task_packets(request: Request, user: Owner, service: Tasks):
 
 
 @router.get("/{task_id}")
-def get_task(task_id: str, request: Request, user: Owner, service: Tasks):
+def get_task(task_id: str, request: Request, user: TasksReadOwner, service: Tasks):
     _invoke(lambda: (_protocol(request), transport(request)))
     return _invoke(lambda: service.get(user.uid, task_id))
 
 
 @router.get("/{task_id}/versions/{version}")
-def get_task_version(task_id: str, version: str, request: Request, user: Owner, service: Tasks):
+def get_task_version(
+    task_id: str, version: str, request: Request, user: TasksReadOwner, service: Tasks
+):
     _invoke(lambda: (_protocol(request), transport(request)))
 
     def read():
@@ -1038,7 +1041,7 @@ def get_task_version(task_id: str, version: str, request: Request, user: Owner, 
 
 @router.get("/{task_id}/operations/{operation_id}")
 async def get_task_operation(
-    task_id: str, operation_id: str, request: Request, user: Owner, service: Tasks
+    task_id: str, operation_id: str, request: Request, user: TasksReadOwner, service: Tasks
 ):
     await _read_operation_request(request)
     return await run_in_threadpool(
@@ -1067,7 +1070,7 @@ async def _read_operation_request(request):
 
 @router.get("/{task_id}/operation-cancellations/{cancellation_id}")
 async def get_upload_cancellation(
-    task_id: str, cancellation_id: str, request: Request, user: Owner, service: Tasks
+    task_id: str, cancellation_id: str, request: Request, user: TasksReadOwner, service: Tasks
 ):
     await _read_operation_request(request)
     return await run_in_threadpool(
@@ -1076,7 +1079,7 @@ async def get_upload_cancellation(
 
 
 @router.post("/{task_id}/operation-cancellations")
-async def cancel_task_upload(task_id: str, request: Request, user: Owner, service: Tasks):
+async def cancel_task_upload(task_id: str, request: Request, user: TasksWriteOwner, service: Tasks):
     def protocol():
         _protocol(request)
         transport(request, operation=True)
@@ -1126,15 +1129,15 @@ async def _write_request(request, user, service, *, mode, task_id=None, response
 
 
 @router.post("")
-async def create_task(request: Request, response: Response, user: Owner, service: Tasks):
+async def create_task(request: Request, response: Response, user: TasksWriteOwner, service: Tasks):
     return await _write_request(request, user, service, mode="create", response=response)
 
 
 @router.put("/{task_id}")
-async def update_task(task_id: str, request: Request, user: Owner, service: Tasks):
+async def update_task(task_id: str, request: Request, user: TasksWriteOwner, service: Tasks):
     return await _write_request(request, user, service, mode="update", task_id=task_id)
 
 
 @router.post("/{task_id}/transitions")
-async def transition_task(task_id: str, request: Request, user: Owner, service: Tasks):
+async def transition_task(task_id: str, request: Request, user: TasksWriteOwner, service: Tasks):
     return await _write_request(request, user, service, mode="transition", task_id=task_id)

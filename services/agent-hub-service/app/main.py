@@ -27,6 +27,7 @@ from .native_transport_routes import connections_router as native_connections_ro
 from .native_transport_routes import get_branded_native_transport
 from .native_transport_routes import owner_router as native_transport_owner_router
 from .native_transport_routes import router as native_transport_router
+from .permissions import clear_permission_client_cache
 from .persistent_execution_routes import router as persistent_execution_router
 from .persistent_plan_routes import agent_router as persistent_plan_agent_router
 from .persistent_plan_routes import owner_router as persistent_plan_owner_router
@@ -80,6 +81,7 @@ async def _lifespan(_app: FastAPI):
         yield
     finally:
         close_shared_clients()
+        clear_permission_client_cache()
         await close_shared_async_clients()
 
 

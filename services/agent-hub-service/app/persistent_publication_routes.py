@@ -9,8 +9,9 @@ from starlette.concurrency import run_in_threadpool
 from folioview_shared.encrypted.errors import ContractError
 from folioview_shared.http import PrivateRoute
 
-from .api import Owner, _invoke, body
+from .api import _invoke, body
 from .catalogue import CatalogueService, get_sources
+from .permissions import AgentsReadOwner, AgentsWriteOwner
 from .persistent_publications import PersistentPublicationService
 from .persistent_routes import control_transport, resource_approval_enabled
 from .store import get_store
@@ -37,7 +38,9 @@ Service = Annotated[PersistentPublicationService, Depends(get_publications)]
 
 
 @router.get("/{vault_id}/tasks/{task_id}/authority")
-def authority(vault_id: str, task_id: str, request: Request, user: Owner, service: Service):
+def authority(
+    vault_id: str, task_id: str, request: Request, user: AgentsReadOwner, service: Service
+):
     _invoke(lambda: control_transport(request))
     return _invoke(lambda: service.task_state(user.uid, vault_id, task_id))
 
@@ -48,7 +51,7 @@ def receipt(
     connection_id: str,
     operation_id: str,
     request: Request,
-    user: Owner,
+    user: AgentsReadOwner,
     service: Service,
 ):
     _invoke(lambda: control_transport(request))
@@ -57,14 +60,14 @@ def receipt(
 
 @router.post("/{vault_id}/connections/{connection_id}/publications", status_code=201)
 async def publish(
-    vault_id: str, connection_id: str, request: Request, user: Owner, service: Service
+    vault_id: str, connection_id: str, request: Request, user: AgentsWriteOwner, service: Service
 ):
     return await _publish(vault_id, connection_id, request, user, service, resolve_resource=False)
 
 
 @router.post("/{vault_id}/connections/{connection_id}/resource-publications", status_code=201)
 async def publish_resource(
-    vault_id: str, connection_id: str, request: Request, user: Owner, service: Service
+    vault_id: str, connection_id: str, request: Request, user: AgentsWriteOwner, service: Service
 ):
     return await _publish(vault_id, connection_id, request, user, service, resolve_resource=True)
 
