@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "target": "user",
+  "configurationContract": "user-permission-callers.v1",
+  "terraformVariable": "permission_callers"
+}

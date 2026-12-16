@@ -62,8 +62,8 @@ run "legacy_profile_stays_closed" {
     error_message = "Use the closed User environment while Hub trust is absent."
   }
   assert {
-    condition     = length(local.workspace_invitation_environment) == 0 && length(local.workspace_invitation_secrets) == 0
-    error_message = "Existing User plans must not enable invitation management or reference any invitation secrets."
+    condition     = length(local.workspace_invitation_environment) == 0 && length(local.workspace_invitation_secrets) == 0 && length(local.permission_callers_environment) == 0
+    error_message = "Existing User plans must not enable invitation management, invitation secrets, or extra permission callers."
   }
 }
 
@@ -406,4 +406,90 @@ run "reject_reused_workload_subject" {
   }
 
   expect_failures = [var.private_rollout]
+}
+
+run "pin_config_permission_caller" {
+  command = plan
+  variables {
+    hub_trust = {
+      USER_SERVICE_AUDIENCE         = "https://user-api-111222333444.us-central1.run.app"
+      USER_DELEGATION_AUDIENCE      = "https://user-api-111222333444.us-central1.run.app/internal/v2"
+      USER_DELEGATION_ISSUER        = "https://agent-hub-api-111222333444.us-central1.run.app"
+      USER_TRUSTED_HUB_CALLERS      = jsonencode({ "111000111000111000111" = "alpha-hub-runtime@demo-user-alpha.iam.gserviceaccount.com" })
+      USER_PRIVATE_OWNER_AUDIENCE   = "https://user-api-111222333444.us-central1.run.app"
+      USER_PRIVATE_OWNER_WEB_CALLER = jsonencode({ "999888777666555444333" = "alpha-web-runtime@demo-user-alpha.iam.gserviceaccount.com" })
+    }
+    permission_callers = {
+      "115909004860419228588" = "alpha-config-runtime@demo-user-alpha.iam.gserviceaccount.com"
+    }
+  }
+
+  assert {
+    condition = (
+      jsondecode(local.environment.USER_TRUSTED_PERMISSION_CALLERS)["115909004860419228588"] == "alpha-config-runtime@demo-user-alpha.iam.gserviceaccount.com"
+    )
+    error_message = "User must inject USER_TRUSTED_PERMISSION_CALLERS when permission_callers is configured."
+  }
+}
+
+run "reject_self_permission_caller" {
+  command = plan
+  variables {
+    hub_trust = {
+      USER_SERVICE_AUDIENCE    = "https://user-api-111222333444.us-central1.run.app"
+      USER_DELEGATION_AUDIENCE = "https://user-api-111222333444.us-central1.run.app/internal/v2"
+      USER_DELEGATION_ISSUER   = "https://agent-hub-api-111222333444.us-central1.run.app"
+      USER_TRUSTED_HUB_CALLERS = jsonencode({ "111000111000111000111" = "alpha-hub-runtime@demo-user-alpha.iam.gserviceaccount.com" })
+    }
+    permission_callers = {
+      "555666777888999000111" = "alpha-user-runtime@demo-user-alpha.iam.gserviceaccount.com"
+    }
+  }
+
+  expect_failures = [var.permission_callers]
+}
+
+run "reject_foreign_project_permission_caller" {
+  command = plan
+  variables {
+    hub_trust = {
+      USER_SERVICE_AUDIENCE    = "https://user-api-111222333444.us-central1.run.app"
+      USER_DELEGATION_AUDIENCE = "https://user-api-111222333444.us-central1.run.app/internal/v2"
+      USER_DELEGATION_ISSUER   = "https://agent-hub-api-111222333444.us-central1.run.app"
+      USER_TRUSTED_HUB_CALLERS = jsonencode({ "111000111000111000111" = "alpha-hub-runtime@demo-user-alpha.iam.gserviceaccount.com" })
+    }
+    permission_callers = {
+      "115909004860419228588" = "alpha-config-runtime@other-project.iam.gserviceaccount.com"
+    }
+  }
+
+  expect_failures = [var.permission_callers]
+}
+
+run "reject_permission_caller_without_user_audience" {
+  command = plan
+  variables {
+    permission_callers = {
+      "115909004860419228588" = "alpha-config-runtime@demo-user-alpha.iam.gserviceaccount.com"
+    }
+  }
+
+  expect_failures = [var.permission_callers]
+}
+
+run "reject_hub_subject_in_permission_callers" {
+  command = plan
+  variables {
+    hub_trust = {
+      USER_SERVICE_AUDIENCE    = "https://user-api-111222333444.us-central1.run.app"
+      USER_DELEGATION_AUDIENCE = "https://user-api-111222333444.us-central1.run.app/internal/v2"
+      USER_DELEGATION_ISSUER   = "https://agent-hub-api-111222333444.us-central1.run.app"
+      USER_TRUSTED_HUB_CALLERS = jsonencode({ "111000111000111000111" = "alpha-hub-runtime@demo-user-alpha.iam.gserviceaccount.com" })
+    }
+    permission_callers = {
+      "111000111000111000111" = "alpha-config-runtime@demo-user-alpha.iam.gserviceaccount.com"
+    }
+  }
+
+  expect_failures = [var.permission_callers]
 }
